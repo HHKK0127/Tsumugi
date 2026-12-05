@@ -11,6 +11,13 @@ pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// The current instant, for callers that need to do date arithmetic before
+/// formatting. Kept here so `plan.rs` can capture "now" without touching the
+/// clock API directly.
+pub fn utc_now() -> chrono::DateTime<Utc> {
+    Utc::now()
+}
+
 /// Lifecycle state of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

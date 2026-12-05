@@ -144,6 +144,8 @@ src/
   models.rs      # enums and data structures
   project.rs     # project-root resolution
   store.rs       # task read/write operations
+  plan.rs        # pure dry-run plans (build + render + summary)
+  apply.rs       # the single writer: applies a Plan
   comments.rs    # TODO/FIXME scanner
   hash.rs        # dependency-free SHA-1
   formatting.rs  # Markdown rendering

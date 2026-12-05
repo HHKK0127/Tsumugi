@@ -1,0 +1,207 @@
+//! Apply a [`crate::plan::Plan`] to the store.
+//!
+//! This lives apart from `plan.rs` on purpose: the planning module stays pure
+//! (no writes, no activity logging, no direct clock reads). `commit` is the one
+//! place that touches the database, and it is a no-op for a dry-run plan.
+
+use std::collections::HashSet;
+
+use anyhow::{bail, Result};
+
+use crate::plan::{blocked_message, is_starting, CommentAction, CommitOutcome, Plan};
+use crate::store::{Store, TaskUpdate};
+
+/// Apply a plan. A dry-run plan commits nothing. Returns the real counts.
+pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
+    if plan.dry_run() {
+        return Ok(CommitOutcome::None);
+    }
+    match plan {
+        Plan::AutoArchive(plan) => {
+            let ids: Vec<String> = plan.targets.iter().map(|t| t.id.clone()).collect();
+            let archived = store.archive_tasks(plan.project_id, &ids)?;
+            Ok(CommitOutcome::AutoArchive { archived })
+        }
+        Plan::Sync(plan) => {
+            if plan.full {
+                let seen: HashSet<(String, String)> = plan.seen.iter().cloned().collect();
+                store.reconcile_sources(plan.project_id, &seen, true, plan.paths.as_deref())?;
+            } else {
+                for (old, new) in &plan.renames {
+                    store.rename_source_file(plan.project_id, old, new)?;
+                }
+            }
+
+            let (mut added, mut skipped_duplicate, mut skipped_tracked) = (0usize, 0usize, 0usize);
+            for comment in &plan.comments {
+                match &comment.action {
+                    CommentAction::New => {
+                        store.add_comment_task(
+                            plan.project_id,
+                            &comment.path,
+                            comment.line,
+                            &comment.kind,
+                            &comment.text,
+                        )?;
+                        added += 1;
+                    }
+                    CommentAction::AlreadyTracked => {
+                        if !plan.full {
+                            store.refresh_source(
+                                plan.project_id,
+                                &comment.path,
+                                &comment.hash,
+                                comment.line,
+                            )?;
+                        }
+                        skipped_tracked += 1;
+                    }
+                    CommentAction::Duplicate(_) => skipped_duplicate += 1,
+                }
+            }
+            for (file, hash) in &plan.missing {
+                store.mark_source_missing(plan.project_id, file, hash)?;
+            }
+            // Clearing revived sources happens here, once (inside `apply_stale`).
+            let stale_ids: Vec<String> = plan.stale.iter().map(|t| t.id.clone()).collect();
+            let stale = store.apply_stale(plan.project_id, &stale_ids, &plan.cleared)?;
+
+            let has_change = added > 0
+                || skipped_tracked > 0
+                || !plan.missing.is_empty()
+                || stale > 0
+                || !plan.renames.is_empty();
+            if has_change {
+                store.log_event(
+                    plan.project_id,
+                    None,
+                    "sync",
+                    Some(&format!(
+                        "added={added} removed={} skipped_duplicate={skipped_duplicate} skipped_tracked={skipped_tracked} stale={stale} from={} paths={}",
+                        plan.missing.len(),
+                        plan.from,
+                        plan.paths.as_ref().map(|v| v.join(",")).unwrap_or_default()
+                    )),
+                )?;
+            }
+
+            Ok(CommitOutcome::Sync {
+                added,
+                skipped_duplicate,
+                skipped_tracked,
+                removed: plan.missing.len(),
+                stale,
+                truncated: plan.truncated,
+            })
+        }
+        Plan::Delete(plan) => {
+            let mut deleted = 0usize;
+            for target in &plan.targets {
+                deleted += store.soft_delete_task(plan.project_id, &target.id, plan.with_subtasks)?;
+            }
+            Ok(CommitOutcome::Delete {
+                deleted,
+                already: plan.already_deleted.len(),
+            })
+        }
+        Plan::Purge(plan) => {
+            let mut purged = 0usize;
+            for target in &plan.targets {
+                purged += store.purge_task(plan.project_id, &target.id, true)?;
+            }
+            Ok(CommitOutcome::Purge { purged })
+        }
+        Plan::Restore(plan) => {
+            let mut restored = 0usize;
+            for target in &plan.targets {
+                restored += store.restore_task(plan.project_id, &target.id, plan.with_subtasks)?;
+            }
+            Ok(CommitOutcome::Restore { restored })
+        }
+        Plan::Update(plan) => {
+            let request = &plan.request;
+            // Re-check the start guard at commit time (the plan's check is advisory).
+            if is_starting(request) && !request.force {
+                if let Some(message) = blocked_message(store, plan.project_id, &plan.task_id)? {
+                    bail!("{message}");
+                }
+            }
+            let update = TaskUpdate {
+                title: request.title.clone(),
+                description: request.description.clone(),
+                status: request.status.clone(),
+                priority: request.priority.clone(),
+                due: request.due.clone(),
+                assignee: request.assignee.clone(),
+                add_tags: request.add_tags.clone(),
+                remove_tags: request.remove_tags.clone(),
+                set_tags: request.set_tags.clone(),
+                position: None,
+                blockers_add: request.blockers_add.clone(),
+                blockers_remove: request.blockers_remove.clone(),
+            };
+            match store.update_task(plan.project_id, &plan.task_id, update, request.expected_version)? {
+                crate::store::UpdateOutcome::Updated(_) => {
+                    Ok(CommitOutcome::Update { changed: plan.changes.len() })
+                }
+                crate::store::UpdateOutcome::NotFound => {
+                    bail!("error: task #{} not found", plan.task_id)
+                }
+                crate::store::UpdateOutcome::Conflict { current_version } => bail!(
+                    "conflict: task #{} was modified concurrently (current_version={current_version})",
+                    plan.task_id
+                ),
+            }
+        }
+        Plan::Import(plan) => {
+            let (mut added, mut skipped_duplicate, mut skipped_tracked) = (0usize, 0usize, 0usize);
+            for comment in &plan.comments {
+                match &comment.action {
+                    CommentAction::New => {
+                        store.add_comment_task(
+                            plan.project_id,
+                            &comment.path,
+                            comment.line,
+                            &comment.kind,
+                            &comment.text,
+                        )?;
+                        added += 1;
+                    }
+                    CommentAction::Duplicate(_) => {
+                        if plan.force {
+                            store.add_comment_task(
+                                plan.project_id,
+                                &comment.path,
+                                comment.line,
+                                &comment.kind,
+                                &comment.text,
+                            )?;
+                            added += 1;
+                        } else {
+                            skipped_duplicate += 1;
+                        }
+                    }
+                    CommentAction::AlreadyTracked => skipped_tracked += 1,
+                }
+            }
+            if added > 0 {
+                store.log_event(
+                    plan.project_id,
+                    None,
+                    "import",
+                    Some(&format!("added={added}")),
+                )?;
+            }
+            Ok(CommitOutcome::Import {
+                added,
+                skipped_duplicate,
+                skipped_tracked,
+                truncated: plan.truncated,
+            })
+        }
+        Plan::Merge(plan) => {
+            let moved_sources = store.merge_apply(&plan.materials)?;
+            Ok(CommitOutcome::Merge { moved_sources })
+        }
+    }
+}

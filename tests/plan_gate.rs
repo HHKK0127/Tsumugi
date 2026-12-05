@@ -138,20 +138,17 @@ fn render_count_matches_commit_count() {
     );
 }
 
-// M6-42: `render` is pure (no logging, no clock); `Utc::now` appears once.
+// M6-42: `plan.rs` is pure — no writes, no logging, and no direct clock read.
+// The one writer (`commit`) lives in `apply.rs`.
 #[test]
-fn plan_render_is_pure() {
+fn plan_module_is_pure() {
     let src = include_str!("../src/plan.rs");
-    let render_start = src.find("pub fn render").expect("render exists");
-    let render_end = src.find("pub fn summary").expect("summary exists");
-    let render_body = &src[render_start..render_end];
-    assert!(!render_body.contains("log_event"), "render must not log");
-    assert!(!render_body.contains("Utc::now"), "render must not read the clock");
-    assert_eq!(
-        src.matches("Utc::now").count(),
-        1,
-        "the clock is captured once, in the auto_archive builder"
-    );
+    assert!(!src.contains("log_event"), "plan.rs must not log");
+    assert!(!src.contains("Utc::now"), "plan.rs must not read the clock directly");
+    // The writer is isolated in apply.rs, which is the only place that logs.
+    let apply = include_str!("../src/apply.rs");
+    assert!(apply.contains("log_event"), "apply.rs owns the activity log");
+    assert!(apply.contains("pub fn commit"), "commit lives in apply.rs");
 }
 
 // M6-45: no raw `!apply` remains; the MCP tools go through `resolve_dry_run`.

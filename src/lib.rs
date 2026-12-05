@@ -11,6 +11,7 @@
 //! - [`formatting`] — rendering tasks as Markdown
 //! - [`server`]     — the MCP server and its tools
 
+pub mod apply;
 pub mod comments;
 pub mod config;
 pub mod db;
