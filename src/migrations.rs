@@ -473,7 +473,7 @@ fn migrate_v8(conn: &Connection) -> Result<()> {
                 defer_until        TEXT,
                 PRIMARY KEY (project_id, id),
                 FOREIGN KEY (project_id, parent_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
-                CHECK (archived_reason IS NULL OR archived_reason IN ('auto', 'source_removed', 'superseded'))
+                CHECK (archived_reason IS NULL OR archived_reason IN ('manual', 'auto', 'source_removed', 'superseded'))
             );
             "#,
         )?;

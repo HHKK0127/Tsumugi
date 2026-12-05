@@ -172,6 +172,30 @@ fn rebuild_preserves_schema_and_rows() {
     assert_eq!(relations, 1);
 }
 
+// B1-6: the CHECK allows a manual archive reason.
+#[test]
+fn manual_archived_reason_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    drop(v7(&path));
+    tsumugi::migrate::ensure_current(&path, false).unwrap();
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE tasks SET archived_reason = 'manual', status = 'archived' WHERE id = '1'",
+        [],
+    )
+    .unwrap();
+    let reason: String = conn
+        .query_row(
+            "SELECT archived_reason FROM tasks WHERE id = '1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason, "manual");
+}
+
 // B1-4: the 7 -> 8 migration writes a `backup/v8-*.db` snapshot.
 #[test]
 fn migration_creates_v8_snapshot() {

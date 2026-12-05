@@ -719,6 +719,10 @@ impl Store {
                     SET status = ?1,
                         updated_at = ?2,
                         version = version + 1,
+                        archived_reason = CASE
+                            WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
+                            ELSE archived_reason
+                        END,
                         completed_at = CASE
                             WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
                             ELSE NULL
