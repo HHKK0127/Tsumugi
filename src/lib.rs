@@ -27,6 +27,7 @@ pub mod migrate;
 pub mod migrations;
 pub mod models;
 pub mod ops;
+pub mod output;
 pub mod plan;
 pub mod project;
 pub mod server;

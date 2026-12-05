@@ -102,9 +102,21 @@ enum Command {
         /// Maximum number of records.
         #[arg(long, default_value_t = 50)]
         limit: usize,
-        /// Print raw JSONL records.
+        /// Skip this many records.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Single JSON object.
         #[arg(long)]
         json: bool,
+        /// One JSON object per line, ending with a summary.
+        #[arg(long)]
+        jsonl: bool,
+        /// Tab-separated fixed columns.
+        #[arg(long)]
+        porcelain: bool,
+        /// Select/order columns (comma separated).
+        #[arg(long, value_delimiter = ',')]
+        fields: Vec<String>,
         /// Truncate the log (appends resume afterwards).
         #[arg(long)]
         clear: bool,
@@ -346,21 +358,52 @@ fn run_command(
             since,
             code,
             limit,
+            offset,
             json,
+            jsonl,
+            porcelain,
+            fields,
             clear,
         } => {
+            use tsumugi::output::{self, Mode};
             let logger = tsumugi::errors::Logger::from_env();
             if clear {
                 logger.clear()?;
                 println!("cleared");
             } else {
-                let records = logger.read(since.as_deref(), code.as_deref(), limit)?;
-                if json {
-                    for record in &records {
-                        println!("{}", serde_json::to_string(record).unwrap_or_default());
+                let mode = match output::resolve_mode(json, jsonl, porcelain) {
+                    Ok(mode) => mode,
+                    Err(code) => {
+                        emit_output_error(json || jsonl, &code, "choose one output mode", None);
                     }
-                } else {
+                };
+                let valid = ["at", "code", "tool", "task_id", "message"];
+                if let Err((code, hint)) = output::validate_fields(&fields, &valid) {
+                    emit_output_error(mode.is_json_like(), &code, "unknown field", Some(&hint));
+                }
+                if mode == Mode::Default {
+                    let records = logger.read(since.as_deref(), code.as_deref(), limit + offset)?;
+                    let records: Vec<_> = records.into_iter().skip(offset).collect();
                     println!("{}", tsumugi::errors::render_human(&records));
+                } else {
+                    let all = logger.read(since.as_deref(), code.as_deref(), usize::MAX)?;
+                    let records: Vec<output::Record> = all
+                        .iter()
+                        .map(|r| {
+                            output::record(vec![
+                                ("at", serde_json::Value::from(r.at.clone())),
+                                ("code", serde_json::Value::from(r.code.clone())),
+                                ("tool", serde_json::Value::from(r.tool.clone())),
+                                (
+                                    "task_id",
+                                    r.task_id.clone().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+                                ),
+                                ("message", serde_json::Value::from(r.message.clone())),
+                            ])
+                        })
+                        .collect();
+                    let (slice, total, truncated) = output::paginate(records, Some(limit), Some(offset));
+                    println!("{}", output::render(mode, &slice, total, truncated, &fields));
                 }
             }
         }
@@ -481,9 +524,22 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
     Ok(())
 }
 
+/// Print a structured or plain output-contract error, then exit 1.
+fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&str>) -> ! {
+    if json_like {
+        if let Some(text) =
+            tsumugi::output::render_error(tsumugi::output::Mode::Json, code, message, hint)
+        {
+            println!("{text}");
+        }
+    } else {
+        eprintln!("error: {code}: {message}");
+    }
+    std::process::exit(1);
+}
+
 /// Doctor output for `triage export`, run in-process (never a subprocess).
-fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {
-    let logger = tsumugi::errors::Logger::from_env();
+fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {    let logger = tsumugi::errors::Logger::from_env();
     let ledger = tsumugi::errors::signatures_path();
     match tsumugi::doctor::run(db, root, config, &logger, &ledger, false) {
         Ok(diagnostics) => tsumugi::doctor::render(&diagnostics),
