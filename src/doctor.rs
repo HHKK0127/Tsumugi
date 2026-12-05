@@ -679,14 +679,20 @@ fn apply_fixes(
     }
 
     if codes.contains("BLOCKED_STATE_DRIFT") {
-        let ids = live_task_ids(&tx, project_id);
-        applied += crate::store::recompute_blocked_states(
+        // Recomputing every live task is complete (and safe): the closure of
+        // "everything" is everything.
+        let closure = crate::closure::Closure {
+            ids: live_task_ids(&tx, project_id),
+            truncated: false,
+        };
+        let outcome = crate::store::recompute_blocked_states(
             &tx,
             project_id,
-            &ids,
+            &closure,
             true,
             &crate::models::now_iso(),
         )?;
+        applied += outcome.changed;
     }
     tx.commit()?;
 

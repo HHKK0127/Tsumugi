@@ -380,6 +380,8 @@ pub struct Delete {
     pub descendants: Vec<Target>,
     /// Rows commit will actually soft-delete (targets + live descendants).
     pub total: usize,
+    /// Recompute set resolved at plan time (see [`Update::closure`]).
+    pub closure: crate::closure::Closure,
 }
 
 /// Plan for `purge` (hard delete).
@@ -394,6 +396,8 @@ pub struct Purge {
     pub unblocks: Vec<Target>,
     /// Rows commit will actually delete (targets + all descendants).
     pub total: usize,
+    /// Recompute set resolved at plan time.
+    pub closure: crate::closure::Closure,
 }
 
 /// Build the `delete_task` (soft delete) plan.
@@ -440,6 +444,7 @@ pub fn delete(
     all.sort();
     all.dedup();
     let total = store.count_live(project_id, &all)?;
+    let closure = store.resolve_closure(project_id, &all)?;
     Ok(Plan::Delete(Delete {
         project_id,
         dry_run,
@@ -448,6 +453,7 @@ pub fn delete(
         already_deleted,
         descendants,
         total,
+        closure,
     }))
 }
 
@@ -486,6 +492,8 @@ pub fn purge(
         })
         .collect();
     let total = targets.len() + counts.subtasks;
+    let seed_ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let closure = store.resolve_closure(project_id, &seed_ids)?;
     Ok(Plan::Purge(Purge {
         project_id,
         dry_run,
@@ -494,6 +502,7 @@ pub fn purge(
         counts,
         unblocks,
         total,
+        closure,
     }))
 }
 
@@ -521,6 +530,8 @@ pub struct Restore {
     pub already_active: Vec<String>,
     /// Rows commit will actually restore (targets + restorable descendants).
     pub total: usize,
+    /// Recompute set resolved at plan time.
+    pub closure: crate::closure::Closure,
 }
 
 /// One changed field, for the dry-run diff.
@@ -568,6 +579,9 @@ pub struct Update {
     pub warnings: Vec<String>,
     /// Predicted `(task_id, old, new)` blocked/todo transitions (read-only).
     pub transitions: Vec<(String, String, String)>,
+    /// The recompute set resolved at plan time. `commit` applies exactly these
+    /// ids and never re-derives the closure.
+    pub closure: crate::closure::Closure,
 }
 
 /// Build the `restore_task` plan.
@@ -625,6 +639,8 @@ pub fn restore(
     all.sort();
     all.dedup();
     let total = store.count_restorable(project_id, &all)?;
+    let seed_ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let closure = store.resolve_closure(project_id, &seed_ids)?;
     Ok(Plan::Restore(Restore {
         project_id,
         dry_run,
@@ -633,6 +649,7 @@ pub fn restore(
         descendants,
         already_active,
         total,
+        closure,
     }))
 }
 
@@ -767,10 +784,15 @@ pub fn update(
             }
         }
     }
-    let transitions = if seeds.is_empty() {
+    let closure = if seeds.is_empty() {
+        crate::closure::Closure::default()
+    } else {
+        store.resolve_closure(project_id, &seeds)?
+    };
+    let transitions = if closure.ids.is_empty() {
         Vec::new()
     } else {
-        store.simulate_blocked_changes(project_id, &seeds, &overlay)?
+        store.simulate_blocked_changes(project_id, &closure, &overlay)?
     };
 
     Ok(Plan::Update(Update {
@@ -781,6 +803,7 @@ pub fn update(
         changes,
         warnings,
         transitions,
+        closure,
     }))
 }
 

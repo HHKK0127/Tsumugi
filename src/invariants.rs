@@ -1,0 +1,347 @@
+//! Database invariants (spec F28).
+//!
+//! Each check is read-only and returns the offending rows. `run_all` is shared
+//! by `doctor --deep` and `sandbox`, so a violation surfaces the same way in
+//! both. Checks are intentionally low-noise: they only flag states the code
+//! cannot legitimately produce.
+
+use anyhow::Result;
+use rusqlite::Connection;
+
+use crate::migrations::SCHEMA_VERSION;
+
+/// One broken invariant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    /// Stable check name (e.g. `BLOCKERS_SELF_REFERENCE`).
+    pub check: &'static str,
+    pub project_id: i64,
+    /// Human-readable detail naming the offending rows.
+    pub detail: String,
+    /// A command that reproduces (or repairs) the broken state.
+    pub reproduce: &'static str,
+}
+
+impl Violation {
+    fn new(check: &'static str, project_id: i64, detail: String, reproduce: &'static str) -> Self {
+        Self {
+            check,
+            project_id,
+            detail,
+            reproduce,
+        }
+    }
+}
+
+type Rows = Vec<(i64, String)>;
+
+fn rows(conn: &Connection, sql: &str) -> Result<Rows> {
+    let mut stmt = conn.prepare(sql)?;
+    let collected = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Rows>>()?;
+    Ok(collected)
+}
+
+/// Every invariant, evaluated over the whole database.
+pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
+    let mut out = Vec::new();
+
+    check_schema_version(conn, &mut out)?;
+    collect(
+        conn,
+        &mut out,
+        "TASK_ORPHAN_PROJECT",
+        "SELECT t.project_id, t.id FROM tasks t
+          WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id)",
+        "re-run `tsumugi doctor --fix` after restoring from a backup",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "ARCHIVED_REASON_INVALID",
+        "SELECT project_id, id FROM tasks
+          WHERE archived_reason IS NOT NULL
+            AND archived_reason NOT IN ('manual','auto','source_removed','superseded')",
+        "restore the affected rows from a backup (`tsumugi backup --list`)",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "ARCHIVED_REASON_WITHOUT_ARCHIVE",
+        "SELECT project_id, id FROM tasks
+          WHERE archived_reason IS NOT NULL AND status <> 'archived'",
+        "`tsumugi doctor --fix` does not repair this; inspect the row",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "SUPERSEDED_NOT_ARCHIVED",
+        "SELECT project_id, id FROM tasks
+          WHERE superseded_by IS NOT NULL AND status <> 'archived'",
+        "inspect with `tsumugi doctor` and re-run the supersede",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "BLOCKER_SELF_REFERENCE",
+        "SELECT project_id, task_id FROM task_blockers WHERE task_id = blocker_id",
+        "delete the row: DELETE FROM task_blockers WHERE task_id = blocker_id",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "BLOCKER_DANGLING",
+        "SELECT b.project_id, b.task_id FROM task_blockers b
+          WHERE NOT EXISTS (
+                  SELECT 1 FROM tasks t
+                   WHERE t.project_id = b.project_id AND t.id = b.blocker_id)",
+        "delete the dangling edge",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "RELATION_SELF_REFERENCE",
+        "SELECT project_id, task_id FROM task_relations
+          WHERE project_id = related_project_id AND task_id = related_id",
+        "delete the self-relation",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "PARENT_PROJECT_MISMATCH",
+        "SELECT c.project_id, c.id FROM tasks c
+          JOIN tasks p ON p.project_id = c.project_id AND p.id = c.parent_id
+          WHERE c.project_id <> p.project_id",
+        "re-parent the row to a task in the same project",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "ID_SORT_EMPTY",
+        "SELECT project_id, id FROM tasks WHERE id_sort IS NULL OR id_sort = ''",
+        "run `tsumugi doctor --fix` (backfills id_sort)",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "ID_SORT_DUPLICATE",
+        "SELECT project_id, id FROM tasks
+          WHERE EXISTS (
+              SELECT 1 FROM tasks o
+               WHERE o.project_id = tasks.project_id
+                 AND o.id_sort = tasks.id_sort
+                 AND o.id <> tasks.id
+          )",
+        "run `tsumugi doctor --fix` (recomputes id_sort)",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "MERGED_WITHOUT_TARGET",
+        "SELECT project_id, id FROM tasks
+          WHERE status = 'merged' AND (merged_into IS NULL OR merged_from_status IS NULL)",
+        "restore from a backup; the merge was interrupted",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "ACTIVITY_ORPHAN_PROJECT",
+        "SELECT a.project_id, COALESCE(a.task_id, '') FROM activity_log a
+          WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = a.project_id)",
+        "delete the orphaned activity rows",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "SAVED_VIEW_EMPTY",
+        "SELECT project_id, name FROM saved_views WHERE name = '' OR query = ''",
+        "re-save the view with a non-empty name and query",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "SOURCE_ORPHAN",
+        "SELECT s.project_id, s.task_id FROM task_sources s
+          WHERE NOT EXISTS (
+              SELECT 1 FROM tasks t
+               WHERE t.project_id = s.project_id AND t.id = s.task_id)",
+        "run `tsumugi sync` to reconcile sources",
+    )?;
+    check_parent_cycles(conn, &mut out)?;
+    check_supersede_cycles(conn, &mut out)?;
+    check_blocked_drift(conn, &mut out)?;
+    check_ready_no_blocked(conn, &mut out)?;
+
+    Ok(out)
+}
+
+fn check_schema_version(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let version = crate::migrations::user_version(conn)?;
+    if version != SCHEMA_VERSION {
+        out.push(Violation::new(
+            "SCHEMA_VERSION_MISMATCH",
+            0,
+            format!("user_version={version}, expected {SCHEMA_VERSION}"),
+            "run `tsumugi migrate`",
+        ));
+    }
+    Ok(())
+}
+
+fn collect(
+    conn: &Connection,
+    out: &mut Vec<Violation>,
+    check: &'static str,
+    sql: &str,
+    reproduce: &'static str,
+) -> Result<()> {
+    let found = rows(conn, sql)?;
+    if !found.is_empty() {
+        let sample = found
+            .iter()
+            .take(3)
+            .map(|(pid, id)| {
+                if id.is_empty() {
+                    format!("p{pid}")
+                } else {
+                    format!("p{pid}/#{id}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push(Violation::new(
+            check,
+            found[0].0,
+            format!("{} row(s): {sample}", found.len()),
+            reproduce,
+        ));
+    }
+    Ok(())
+}
+
+/// A `parent_id` chain that loops back on itself.
+fn check_parent_cycles(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let sql = "WITH RECURSIVE walk(project_id, start, id, depth) AS (
+                   SELECT project_id, id, parent_id, 0 FROM tasks WHERE parent_id IS NOT NULL
+                   UNION ALL
+                   SELECT w.project_id, w.start, t.parent_id, w.depth + 1
+                     FROM walk w
+                     JOIN tasks t ON t.project_id = w.project_id AND t.id = w.id
+                    WHERE w.depth < 64 AND t.parent_id IS NOT NULL
+               )
+               SELECT project_id, start FROM walk WHERE id = start";
+    for (pid, id) in rows(conn, sql)? {
+        out.push(Violation::new(
+            "PARENT_CYCLE",
+            pid,
+            format!("#{id} is its own ancestor"),
+            "break the cycle by clearing parent_id on one of the rows",
+        ));
+    }
+    Ok(())
+}
+
+/// A `superseded_by` chain that loops back on itself.
+fn check_supersede_cycles(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let sql = "WITH RECURSIVE walk(project_id, start, id, depth) AS (
+                   SELECT project_id, id, superseded_by, 0 FROM tasks WHERE superseded_by IS NOT NULL
+                   UNION ALL
+                   SELECT w.project_id, w.start, t.superseded_by, w.depth + 1
+                     FROM walk w
+                     JOIN tasks t ON t.project_id = w.project_id AND t.id = w.id
+                    WHERE w.depth < 64 AND t.superseded_by IS NOT NULL
+               )
+               SELECT project_id, start FROM walk WHERE id = start";
+    for (pid, id) in rows(conn, sql)? {
+        out.push(Violation::new(
+            "SUPERSEDE_CYCLE",
+            pid,
+            format!("#{id} supersedes itself transitively"),
+            "clear superseded_by on one of the rows",
+        ));
+    }
+    Ok(())
+}
+
+/// `blocked`/`todo` disagreeing with the effective-blocker graph.
+fn check_blocked_drift(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let projects: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM projects")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for pid in projects {
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id_sort",
+            )?;
+            let rows = stmt
+                .query_map([pid], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let drift = crate::store::blocked_status_plan(conn, pid, &ids)?;
+        if !drift.is_empty() {
+            let sample = drift
+                .iter()
+                .take(3)
+                .map(|(id, old, new)| format!("#{id} {old}->{new}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push(Violation::new(
+                "BLOCKED_STATE_DRIFT",
+                pid,
+                format!("{} task(s): {sample}", drift.len()),
+                "run `tsumugi doctor --fix` or `tsumugi recompute --all`",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Semantic: a task that the `ready` query returns must not have an open
+/// effective blocker or an effective manual block.
+fn check_ready_no_blocked(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let projects: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM projects")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for pid in projects {
+        let ready: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks t
+                  WHERE t.project_id = ?1 AND t.status = 'todo' AND t.deleted_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM task_blockers b
+                        JOIN tasks bt ON bt.project_id = b.project_id AND bt.id = b.blocker_id
+                         WHERE b.project_id = t.project_id AND b.task_id = t.id
+                           AND bt.deleted_at IS NULL
+                           AND bt.status NOT IN ('done','archived','merged')
+                    )",
+            )?;
+            let rows = stmt
+                .query_map([pid], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for id in ready {
+            let open = !crate::store::unresolved_blockers_of(conn, pid, &id)?.is_empty();
+            let manual = crate::store::effective_manual_block(conn, pid, &id)?;
+            if open || manual {
+                out.push(Violation::new(
+                    "READY_CONTAINS_BLOCKED",
+                    pid,
+                    format!("#{id} is returned by `ready` but is blocked"),
+                    "run `tsumugi doctor --fix`",
+                ));
+            }
+        }
+    }
+    Ok(())
+}

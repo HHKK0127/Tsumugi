@@ -96,8 +96,12 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         Plan::Delete(plan) => {
             let mut deleted = 0usize;
             for target in &plan.targets {
-                deleted +=
-                    store.soft_delete_task(plan.project_id, &target.id, plan.with_subtasks)?;
+                deleted += store.soft_delete_task_with_closure(
+                    plan.project_id,
+                    &target.id,
+                    plan.with_subtasks,
+                    &plan.closure,
+                )?;
             }
             Ok(CommitOutcome::Delete {
                 deleted,
@@ -107,14 +111,24 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         Plan::Purge(plan) => {
             let mut purged = 0usize;
             for target in &plan.targets {
-                purged += store.purge_task(plan.project_id, &target.id, true)?;
+                purged += store.purge_task_with_closure(
+                    plan.project_id,
+                    &target.id,
+                    true,
+                    &plan.closure,
+                )?;
             }
             Ok(CommitOutcome::Purge { purged })
         }
         Plan::Restore(plan) => {
             let mut restored = 0usize;
             for target in &plan.targets {
-                restored += store.restore_task(plan.project_id, &target.id, plan.with_subtasks)?;
+                restored += store.restore_task_with_closure(
+                    plan.project_id,
+                    &target.id,
+                    plan.with_subtasks,
+                    &plan.closure,
+                )?;
             }
             Ok(CommitOutcome::Restore { restored })
         }
@@ -143,7 +157,13 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 relates_remove: request.relates_remove.clone(),
                 supersedes: request.supersedes.clone(),
             };
-            match store.update_task(plan.project_id, &plan.task_id, update, request.expected_version)? {
+            match store.update_task_with_closure(
+                plan.project_id,
+                &plan.task_id,
+                update,
+                request.expected_version,
+                &plan.closure,
+            )? {
                 crate::store::UpdateOutcome::Updated(_) => {
                     Ok(CommitOutcome::Update { changed: plan.changes.len() })
                 }

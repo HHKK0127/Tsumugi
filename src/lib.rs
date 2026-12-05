@@ -12,6 +12,7 @@
 //! - [`server`]     — the MCP server and its tools
 
 pub mod apply;
+pub mod closure;
 pub mod comments;
 pub mod config;
 pub mod db;
@@ -22,6 +23,7 @@ pub mod formatting;
 pub mod git;
 pub mod hash;
 pub mod hooks;
+pub mod invariants;
 pub mod legacy;
 pub mod migrate;
 pub mod migrations;
@@ -33,5 +35,6 @@ pub mod project;
 pub mod server;
 pub mod similarity;
 pub mod store;
+pub mod ulid;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

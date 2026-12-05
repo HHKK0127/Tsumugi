@@ -63,13 +63,18 @@ fn status(store: &Store, pid: i64, id: &str) -> String {
     store.get_task(pid, id).unwrap().unwrap().status
 }
 
-fn transitions(store: &Store, pid: i64) -> usize {
+/// The `recompute` activity rows (one per batch that changed something).
+fn transitions(store: &Store, pid: i64) -> Vec<store_activity::Row> {
     store
         .activity(pid, None, None, 1000)
         .unwrap()
-        .iter()
-        .filter(|row| row.action == "transition")
-        .count()
+        .into_iter()
+        .filter(|row| row.action == "recompute")
+        .collect()
+}
+
+mod store_activity {
+    pub use tsumugi::store::ActivityRow as Row;
 }
 
 // B4-1: adding a blocker moves todo -> blocked.
@@ -229,7 +234,7 @@ fn purge_blocker_unblocks() {
     assert_eq!(status(&store, pid, &a), "todo");
 }
 
-// B4-8: only rows whose state actually changes get a `transition` log row.
+// B4-8/B4-17-4: a recompute writes one batch row, only when something changed.
 #[test]
 fn transitions_log_only_changes() {
     let (store, _db, _dir) = setup();
@@ -241,13 +246,31 @@ fn transitions_log_only_changes() {
     store
         .add_blockers(pid, &a, std::slice::from_ref(&b))
         .unwrap();
-    assert_eq!(transitions(&store, pid), 1, "todo -> blocked logged once");
+    let rows = transitions(&store, pid);
+    assert_eq!(rows.len(), 1, "one batch row for the todo -> blocked move");
+    assert_eq!(rows[0].action, "recompute");
+    assert_eq!(rows[0].task_id, None, "batch row is not per-task");
+    let field = rows[0].field.clone().unwrap_or_default();
+    assert_eq!(field.len(), 26, "batch_id is a ULID: {field}");
+    assert!(
+        rows[0]
+            .new_value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("changed=1"),
+        "{:?}",
+        rows[0].new_value
+    );
 
-    // a is already blocked; a second blocker changes no state.
+    // a is already blocked; a second blocker changes no state -> no new row.
     store
         .add_blockers(pid, &a, std::slice::from_ref(&d))
         .unwrap();
-    assert_eq!(transitions(&store, pid), 1, "no log when nothing changed");
+    assert_eq!(
+        transitions(&store, pid).len(),
+        1,
+        "no log when nothing changed"
+    );
 }
 
 // B4-9: a dry-run plan predicts transitions but writes nothing.
@@ -273,7 +296,7 @@ fn dry_run_does_not_transition() {
     assert!(rendered.contains("transition"), "{rendered}");
     assert!(rendered.contains("todo -> blocked"), "{rendered}");
     assert_eq!(status(&store, pid, &a), "todo", "dry-run wrote a status");
-    assert_eq!(transitions(&store, pid), 0);
+    assert_eq!(transitions(&store, pid).len(), 0);
 }
 
 // B4-10: doctor reports both drift directions and `--fix` repairs them.

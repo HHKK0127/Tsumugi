@@ -11,6 +11,8 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B4 まで実装�
 - M10（エラーログ）✅ / M11（トリアージ・再発防止）✅
 - B1（マイグレーション8）✅ / B2（関係モデル）✅ / B3（実効ブロッカー）✅
 - B4（状態遷移）✅ — v9 で `tasks.blocked_manual` を追加。`blocked`/`todo` の自動遷移、`doctor` の `BLOCKED_STATE_DRIFT` と `--fix`。手動ブロックは**祖先から導出**して子孫へ伝播（列は自分の分だけ、子は `blocked_manual=0`）。dry-run は子孫まで書き込みなしで模擬し、表示件数を適用時の実変更件数と一致させる。
+- B4-16〜18 ✅ — 再計算範囲を**逆方向推移閉包（`task_blockers` 逆引き ∪ `parent_id` 子孫、深さ `RECOMPUTE_MAX_DEPTH=16`）**へ拡張（`src/closure.rs`）。閉包は plan で確定して `Plan` に素材として持たせ、apply は再導出しない（`closure::call_count` で固定）。打ち切りは `warn: recompute truncated at 16` を出し、`recompute --all` で復旧。`activity_log` は 1 バッチ 1 行（`action=recompute`、`batch_id`=ULID、`changed=N truncated=BOOL`）。
+- F28（不変条件）✅ — `src/invariants.rs` の `run_all` を `doctor --deep` が呼ぶ（読み取り専用、違反で exit 1）。`--deep` は既定より重い。
 
 ## TODO（未対応・意図的）
 

@@ -104,6 +104,9 @@ pub struct Store {
     /// When false, per-operation activity logging is suppressed (used by
     /// `sync`/`import`, which emit a single summary row instead).
     logging: Arc<std::sync::atomic::AtomicBool>,
+    /// Warnings raised by mutations since the last drain (e.g. a truncated
+    /// recompute). The CLI/MCP layers append them to the user-visible result.
+    warnings: Arc<Mutex<Vec<String>>>,
 }
 
 impl Store {
@@ -111,12 +114,36 @@ impl Store {
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
             logging: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            warnings: Arc::new(Mutex::new(Vec::new())),
         };
         // Thin the activity log once at startup, if it has grown large.
         if let Ok(conn) = store.conn.lock() {
             let _ = maybe_thin_activity(&conn);
         }
         store
+    }
+
+    /// Warnings raised since the last drain (the CLI/MCP layer appends them to
+    /// the user-visible result). Draining clears the buffer.
+    pub fn take_warnings(&self) -> Vec<String> {
+        match self.warnings.lock() {
+            Ok(mut warnings) => std::mem::take(&mut *warnings),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn warn(&self, message: String) {
+        if let Ok(mut warnings) = self.warnings.lock() {
+            if !warnings.iter().any(|w| w == &message) {
+                warnings.push(message);
+            }
+        }
+    }
+
+    fn note_recompute(&self, outcome: &Recompute) {
+        if outcome.truncated {
+            self.warn(crate::closure::truncated_warning(outcome.evaluated));
+        }
     }
 
     /// The database's `PRAGMA user_version` (the schema version on disk).
@@ -384,13 +411,14 @@ impl Store {
         }
         // A new task may already be blocked by a blocker or by an ancestor's
         // manual block; evaluate it once (it has no descendants yet).
-        recompute_blocked_states(
+        let outcome = recompute_seeds(
             &tx,
             project_id,
             std::slice::from_ref(&task_id),
             self.logging_on(),
             &ts,
         )?;
+        self.note_recompute(&outcome);
         self.log(
             &tx,
             project_id,
@@ -514,6 +542,29 @@ impl Store {
         task_id: &str,
         update: TaskUpdate,
         expected_version: Option<i64>,
+    ) -> Result<UpdateOutcome> {
+        self.update_task_inner(project_id, task_id, update, expected_version, None)
+    }
+
+    /// Plan-driven update: apply the closure resolved at plan time.
+    pub(crate) fn update_task_with_closure(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        update: TaskUpdate,
+        expected_version: Option<i64>,
+        closure: &crate::closure::Closure,
+    ) -> Result<UpdateOutcome> {
+        self.update_task_inner(project_id, task_id, update, expected_version, Some(closure))
+    }
+
+    fn update_task_inner(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        update: TaskUpdate,
+        expected_version: Option<i64>,
+        closure: Option<&crate::closure::Closure>,
     ) -> Result<UpdateOutcome> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -652,9 +703,10 @@ impl Store {
                 &format!("#{target} inherited={inherited}"),
             )?;
         }
-        // Recompute blocked/todo for anything this update could affect: the
-        // task itself (status or blocker edges) and, when superseding, the
-        // dependents of the archived target.
+        // Recompute blocked/todo for the closure of everything this update
+        // could affect: the task itself (status or blocker edges) and, when
+        // superseding, the archived target (whose dependents the closure finds
+        // by walking blocker edges in reverse).
         let mut seeds: Vec<String> = Vec::new();
         if update.status.is_some()
             || !update.blockers_add.is_empty()
@@ -664,11 +716,16 @@ impl Store {
             seeds.push(task_id.to_string());
         }
         if let Some(target) = &update.supersedes {
-            let target = clean_ref(target);
-            seeds.extend(direct_dependents(&tx, project_id, &target)?);
+            seeds.push(clean_ref(target));
         }
         if !seeds.is_empty() {
-            recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &ts)?;
+            let closure = match closure {
+                Some(closure) => closure.clone(),
+                None => crate::closure::reverse_closure(&tx, project_id, &seeds)?,
+            };
+            let outcome =
+                recompute_blocked_states(&tx, project_id, &closure, self.logging_on(), &ts)?;
+            self.note_recompute(&outcome);
         }
         let mut changed: Vec<&str> = Vec::new();
         if update.title.is_some() {
@@ -782,11 +839,6 @@ impl Store {
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
-        // Tasks blocked by anything we are completing may become ready.
-        let mut dependents: Vec<String> = Vec::new();
-        for id in &ids {
-            dependents.extend(direct_dependents(&tx, project_id, id)?);
-        }
         let ts = now_iso();
         let mut affected = 0usize;
         for id in &ids {
@@ -797,9 +849,10 @@ impl Store {
                 params![Status::Done.as_str(), ts, project_id, id],
             )?;
         }
-        if !dependents.is_empty() {
-            recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
-        }
+        // The closure walks blocker edges in reverse, so every task that was
+        // (transitively) blocked by the completed ones is re-evaluated.
+        let outcome = recompute_seeds(&tx, project_id, &ids, self.logging_on(), &ts)?;
+        self.note_recompute(&outcome);
         if let Some(reason) = reason {
             if !reason.trim().is_empty() {
                 self.log(
@@ -864,7 +917,8 @@ impl Store {
                 params![status.as_str(), ts, project_id, id],
             )?;
         }
-        recompute_blocked_states(&tx, project_id, &ids, self.logging_on(), &ts)?;
+        let outcome = recompute_seeds(&tx, project_id, &ids, self.logging_on(), &ts)?;
+        self.note_recompute(&outcome);
         self.log(
             &tx,
             project_id,
@@ -887,22 +941,42 @@ impl Store {
         task_id: &str,
         with_subtasks: bool,
     ) -> Result<usize> {
+        self.soft_delete_task_inner(project_id, task_id, with_subtasks, None)
+    }
+
+    /// Plan-driven soft delete: apply the closure resolved at plan time.
+    pub(crate) fn soft_delete_task_with_closure(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: &crate::closure::Closure,
+    ) -> Result<usize> {
+        self.soft_delete_task_inner(project_id, task_id, with_subtasks, Some(closure))
+    }
+
+    fn soft_delete_task_inner(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: Option<&crate::closure::Closure>,
+    ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = vec![task_id.to_string()];
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
-        // Deleting a blocker resolves it for its dependents.
-        let mut dependents: Vec<String> = Vec::new();
-        for id in &ids {
-            dependents.extend(direct_dependents(&tx, project_id, id)?);
-        }
         let ts = now_iso();
         let affected = set_deleted_at(&tx, project_id, &ids, Some(&ts))?;
-        if !dependents.is_empty() {
-            recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
-        }
+        // Deleting a blocker resolves it for its dependents (reverse closure).
+        let closure = match closure {
+            Some(closure) => closure.clone(),
+            None => crate::closure::reverse_closure(&tx, project_id, &ids)?,
+        };
+        let outcome = recompute_blocked_states(&tx, project_id, &closure, self.logging_on(), &ts)?;
+        self.note_recompute(&outcome);
         self.log(&tx, project_id, Some(task_id), "delete", None, None, None)?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
@@ -917,18 +991,39 @@ impl Store {
         task_id: &str,
         with_subtasks: bool,
     ) -> Result<usize> {
+        self.restore_task_inner(project_id, task_id, with_subtasks, None)
+    }
+
+    /// Plan-driven restore: apply the closure resolved at plan time.
+    pub(crate) fn restore_task_with_closure(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: &crate::closure::Closure,
+    ) -> Result<usize> {
+        self.restore_task_inner(project_id, task_id, with_subtasks, Some(closure))
+    }
+
+    fn restore_task_inner(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: Option<&crate::closure::Closure>,
+    ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = vec![task_id.to_string()];
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
-        // Restored tasks can be blockers again, and may themselves still be blocked.
-        let mut seeds = ids.clone();
-        for id in &ids {
-            seeds.extend(direct_dependents(&tx, project_id, id)?);
-        }
         let ts = now_iso();
+        // Resolve before the update: a deleted seed is still included.
+        let closure = match closure {
+            Some(closure) => closure.clone(),
+            None => crate::closure::reverse_closure(&tx, project_id, &ids)?,
+        };
         let mut affected = 0usize;
         for id in &ids {
             affected += tx.execute(
@@ -944,7 +1039,10 @@ impl Store {
                 params![ts, project_id, id],
             )?;
         }
-        recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &ts)?;
+        // Restored tasks can be blockers again; the reverse closure covers
+        // everything that was waiting on them.
+        let outcome = recompute_blocked_states(&tx, project_id, &closure, self.logging_on(), &ts)?;
+        self.note_recompute(&outcome);
         self.log(&tx, project_id, Some(task_id), "restore", None, None, None)?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
@@ -953,17 +1051,41 @@ impl Store {
 
     /// Permanently remove *task_id* (and optionally its descendants).
     pub fn purge_task(&self, project_id: i64, task_id: &str, with_subtasks: bool) -> Result<usize> {
+        self.purge_task_inner(project_id, task_id, with_subtasks, None)
+    }
+
+    /// Plan-driven purge: apply the closure resolved at plan time.
+    pub(crate) fn purge_task_with_closure(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: &crate::closure::Closure,
+    ) -> Result<usize> {
+        self.purge_task_inner(project_id, task_id, with_subtasks, Some(closure))
+    }
+
+    fn purge_task_inner(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        closure: Option<&crate::closure::Closure>,
+    ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = vec![task_id.to_string()];
         if with_subtasks {
-            let mut ids = vec![task_id.to_string()];
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
-            // Purging removes blocker rows via CASCADE; dependents may free up.
-            let mut dependents: Vec<String> = Vec::new();
-            for id in &ids {
-                dependents.extend(direct_dependents(&tx, project_id, id)?);
-            }
-            let ts = now_iso();
+        }
+        let ts = now_iso();
+        // Purging removes blocker rows via CASCADE, so resolve the closure while
+        // the edges still exist (plan time when driven by a plan).
+        let closure = match closure {
+            Some(closure) => closure.clone(),
+            None => crate::closure::reverse_closure(&tx, project_id, &ids)?,
+        };
+        let deleted = if with_subtasks {
             let mut deleted = 0usize;
             // Delete descendants before ancestors so ON DELETE CASCADE does not
             // remove a row just before we try to count it.
@@ -973,34 +1095,24 @@ impl Store {
                     params![project_id, id],
                 )?;
             }
-            if !dependents.is_empty() {
-                recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
-            }
-            self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
-            touch_project(&tx, project_id, &ts)?;
-            tx.commit()?;
-            Ok(deleted)
+            deleted
         } else {
-            let ts = now_iso();
-            let mut dependents = direct_dependents(&tx, project_id, task_id)?;
             // Children survive (re-parented), so their ancestor chain changes.
-            dependents.extend(descendant_ids(&tx, project_id, task_id)?);
             tx.execute(
                 "UPDATE tasks SET parent_id = NULL WHERE project_id = ?1 AND parent_id = ?2",
                 params![project_id, task_id],
             )?;
-            let deleted = tx.execute(
+            tx.execute(
                 "DELETE FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, task_id],
-            )?;
-            if !dependents.is_empty() {
-                recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
-            }
-            self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
-            touch_project(&tx, project_id, &ts)?;
-            tx.commit()?;
-            Ok(deleted)
-        }
+            )?
+        };
+        let outcome = recompute_blocked_states(&tx, project_id, &closure, self.logging_on(), &ts)?;
+        self.note_recompute(&outcome);
+        self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     pub fn add_note(&self, project_id: i64, task_id: &str, body: &str) -> Result<Option<Note>> {
@@ -2396,15 +2508,14 @@ impl Store {
             )?;
         }
 
-        // 8. recompute blocked state for dependents of the merged tasks, the
-        // re-parented children (their ancestor chain changed), and the keep task.
-        let mut seeds: Vec<String> = Vec::new();
-        for id in &materials.merge_ids {
-            seeds.extend(direct_dependents(&tx, project_id, id)?);
-        }
+        // 8. recompute blocked state for the merged tasks (their dependents are
+        // found by the reverse closure), the re-parented children (their
+        // ancestor chain changed), and the keep task.
+        let mut seeds: Vec<String> = materials.merge_ids.clone();
         seeds.extend(materials.children.iter().map(|(child, _, _)| child.clone()));
         seeds.push(materials.keep_id.clone());
-        recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &materials.now)?;
+        let outcome = recompute_seeds(&tx, project_id, &seeds, self.logging_on(), &materials.now)?;
+        self.note_recompute(&outcome);
 
         // 9. activity.
         self.log(
@@ -2558,14 +2669,53 @@ impl Store {
     /// `(task_id, old_status, new_status)` for every task whose state would
     /// change, including descendants. Used by dry-run output so it matches the
     /// rows `apply` will actually change.
-    pub fn simulate_blocked_changes(
+    /// Resolve the reverse dependency closure for *seeds* (see
+    /// [`crate::closure::reverse_closure`]).
+    pub fn resolve_closure(
         &self,
         project_id: i64,
         seeds: &[String],
+    ) -> Result<crate::closure::Closure> {
+        let conn = self.lock();
+        crate::closure::reverse_closure(&conn, project_id, seeds)
+    }
+
+    /// Recompute every live task's blocked/todo state (recovery path for a
+    /// truncated closure). Returns `(evaluated, changed, truncated)`.
+    pub fn recompute_all(&self, project_id: i64) -> Result<(usize, usize, bool)> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM tasks WHERE project_id = ?1 AND deleted_at IS NULL
+                  ORDER BY id_sort, id",
+            )?;
+            let rows = stmt
+                .query_map(params![project_id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let closure = crate::closure::reverse_closure(&tx, project_id, &ids)?;
+        let ts = now_iso();
+        let outcome = recompute_blocked_states(&tx, project_id, &closure, true, &ts)?;
+        tx.commit()?;
+        drop(guard);
+        self.note_recompute(&outcome);
+        Ok((outcome.evaluated, outcome.changed, outcome.truncated))
+    }
+
+    /// Simulate the blocked/todo recompute without writing. Returns
+    /// `(task_id, old_status, new_status)` for every task whose state would
+    /// change. The candidate set is exactly *closure* (resolved at plan time),
+    /// so a dry run and the commit see the same rows.
+    pub fn simulate_blocked_changes(
+        &self,
+        project_id: i64,
+        closure: &crate::closure::Closure,
         overlay: &BlockedOverlay,
     ) -> Result<Vec<(String, String, String)>> {
         let conn = self.lock();
-        simulate_blocked_changes_conn(&conn, project_id, seeds, overlay)
+        simulate_blocked_changes_conn(&conn, project_id, closure, overlay)
     }
 
     /// True when *task_id* or any ancestor is manually blocked.
@@ -2645,13 +2795,14 @@ impl Store {
         if !blockers.is_empty() {
             let ts = now_iso();
             let seed = task_id.to_string();
-            recompute_blocked_states(
+            let outcome = recompute_seeds(
                 &tx,
                 project_id,
                 std::slice::from_ref(&seed),
                 self.logging_on(),
                 &ts,
             )?;
+            self.note_recompute(&outcome);
         }
         tx.commit()?;
         Ok(())
@@ -2678,13 +2829,14 @@ impl Store {
         if !blockers.is_empty() {
             let ts = now_iso();
             let seed = task_id.to_string();
-            recompute_blocked_states(
+            let outcome = recompute_seeds(
                 &tx,
                 project_id,
                 std::slice::from_ref(&seed),
                 self.logging_on(),
                 &ts,
             )?;
+            self.note_recompute(&outcome);
         }
         tx.commit()?;
         Ok(())
@@ -2997,25 +3149,15 @@ fn direct_dependents(conn: &Connection, project_id: i64, blocker_id: &str) -> Re
     Ok(rows)
 }
 
-/// `seeds` plus every descendant, deduplicated, in a stable order.
-fn blocked_candidates(conn: &Connection, project_id: i64, seeds: &[String]) -> Result<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for seed in seeds {
-        if seen.insert(seed.clone()) {
-            out.push(seed.clone());
-        }
-        for descendant in descendant_ids(conn, project_id, seed)? {
-            if seen.insert(descendant.clone()) {
-                out.push(descendant);
-            }
-        }
-    }
-    Ok(out)
+/// Outcome of a blocked/todo recompute.
+pub(crate) struct Recompute {
+    pub changed: usize,
+    pub truncated: bool,
+    pub evaluated: usize,
 }
 
-/// Predict the `blocked`/`todo` transitions for *seeds* and their descendants
-/// without writing anything. Returns `(task_id, old_status, new_status)`.
+/// Predict the `blocked`/`todo` transitions for an already-resolved id set
+/// without writing anything.
 ///
 /// Rules (spec B4):
 /// - an open effective blocker, or an effective manual block (own or inherited
@@ -3029,10 +3171,10 @@ fn blocked_candidates(conn: &Connection, project_id: i64, seeds: &[String]) -> R
 pub(crate) fn blocked_status_plan(
     conn: &Connection,
     project_id: i64,
-    seeds: &[String],
+    ids: &[String],
 ) -> Result<Vec<(String, String, String)>> {
     let mut out = Vec::new();
-    for id in blocked_candidates(conn, project_id, seeds)? {
+    for id in ids {
         let row: Option<(String, Option<String>)> = conn
             .query_row(
                 "SELECT status, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
@@ -3046,28 +3188,45 @@ pub(crate) fn blocked_status_plan(
         if deleted.is_some() {
             continue;
         }
-        let has_open = !unresolved_blockers_conn(conn, project_id, &id)?.is_empty();
-        let manual = effective_manual_block(conn, project_id, &id)?;
+        let has_open = !unresolved_blockers_conn(conn, project_id, id)?.is_empty();
+        let manual = effective_manual_block(conn, project_id, id)?;
         let next = match status.as_str() {
             "todo" if has_open || manual => "blocked",
             "blocked" if !has_open && !manual => "todo",
             _ => continue,
         };
-        out.push((id, status, next.to_string()));
+        out.push((id.clone(), status, next.to_string()));
     }
     Ok(out)
 }
 
-/// Apply [`blocked_status_plan`]: update the changed rows and log one
-/// `transition` activity row each. Returns the number of rows changed.
-pub(crate) fn recompute_blocked_states(
+/// Resolve the closure for *seeds* and apply it (convenience for callers that
+/// are not driven by a plan).
+pub(crate) fn recompute_seeds(
     conn: &Connection,
     project_id: i64,
     seeds: &[String],
     log: bool,
     at: &str,
-) -> Result<usize> {
-    let plan = blocked_status_plan(conn, project_id, seeds)?;
+) -> Result<Recompute> {
+    let closure = crate::closure::reverse_closure(conn, project_id, seeds)?;
+    recompute_blocked_states(conn, project_id, &closure, log, at)
+}
+
+/// Apply [`blocked_status_plan`] to a resolved [`crate::closure::Closure`].
+/// The closure is material supplied by the caller (a plan or
+/// [`recompute_seeds`]); this function never re-derives it.
+///
+/// One `recompute` activity row summarises the batch (`batch_id`,
+/// `changed=N truncated=BOOL`); no per-task rows are written.
+pub(crate) fn recompute_blocked_states(
+    conn: &Connection,
+    project_id: i64,
+    closure: &crate::closure::Closure,
+    log: bool,
+    at: &str,
+) -> Result<Recompute> {
+    let plan = blocked_status_plan(conn, project_id, &closure.ids)?;
     let mut changed = 0usize;
     for (id, old, new) in plan {
         let n = conn.execute(
@@ -3079,21 +3238,29 @@ pub(crate) fn recompute_blocked_states(
         if n == 0 {
             continue;
         }
-        if log {
-            log_activity(
-                conn,
-                project_id,
-                Some(&id),
-                "transition",
-                None,
-                Some(&old),
-                Some(&new),
-                at,
-            )?;
-        }
         changed += 1;
     }
-    Ok(changed)
+    if log && changed > 0 {
+        let batch_id = crate::ulid::new_ulid();
+        log_activity(
+            conn,
+            project_id,
+            None,
+            "recompute",
+            Some(&batch_id),
+            None,
+            Some(&format!(
+                "changed={changed} truncated={}",
+                closure.truncated
+            )),
+            at,
+        )?;
+    }
+    Ok(Recompute {
+        changed,
+        truncated: closure.truncated,
+        evaluated: closure.ids.len(),
+    })
 }
 
 /// Read-only overlay for [`Store::simulate_blocked_changes`].
@@ -3227,7 +3394,7 @@ fn sim_blocker_open(
 fn simulate_blocked_changes_conn(
     conn: &Connection,
     project_id: i64,
-    seeds: &[String],
+    closure: &crate::closure::Closure,
     overlay: &BlockedOverlay,
 ) -> Result<Vec<(String, String, String)>> {
     let rows = load_sim_rows(conn, project_id)?;
@@ -3254,7 +3421,8 @@ fn simulate_blocked_changes_conn(
             .unwrap_or_else(|| rows.get(id).map(|r| r.manual).unwrap_or(false))
     };
 
-    let candidates = blocked_candidates(conn, project_id, seeds)?;
+    // Membership is the plan-resolved closure: the same set `commit` applies.
+    let candidates = closure.ids.clone();
     let mut state: HashMap<String, String> = candidates
         .iter()
         .filter_map(|id| rows.get(id).map(|r| (id.clone(), r.status.clone())))
@@ -3274,7 +3442,7 @@ fn simulate_blocked_changes_conn(
     // the loop converges quickly, but bound it for safety.
     let mut order = candidates.clone();
     order.sort_by_key(|id| sim_ancestors(id, &rows).len());
-    for _ in 0..16 {
+    for _ in 0..crate::closure::RECOMPUTE_MAX_DEPTH {
         let mut changed = false;
         for id in &order {
             let Some(current) = state.get(id).cloned() else {
@@ -3928,6 +4096,16 @@ fn unresolved_blockers_conn(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Effective unresolved blockers of *task_id* as `(id, inherited)` over a raw
+/// connection (shared by the invariant checks).
+pub(crate) fn unresolved_blockers_of(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+) -> Result<Vec<(String, bool)>> {
+    unresolved_blockers_conn(conn, project_id, task_id)
 }
 
 /// Insert a dependency edge, rejecting self-references and cycles.

@@ -137,6 +137,9 @@ enum Command {
         /// Apply the safe repairs (id_sort, self-merge, ledger, missing_since).
         #[arg(long)]
         fix: bool,
+        /// Also run the (slower) invariant checks; non-zero exit on a violation.
+        #[arg(long)]
+        deep: bool,
         /// Single JSON object.
         #[arg(long)]
         json: bool,
@@ -155,6 +158,13 @@ enum Command {
         /// Skip this many diagnostics.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+    },
+    /// Recompute every task's blocked/todo state (recovery; not for routine use).
+    #[command(name = "recompute")]
+    Recompute {
+        /// Recompute all live tasks (the only supported mode).
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -458,6 +468,7 @@ fn run_command(
         Command::Replay { sig, apply } => run_replay(&sig, apply, db_path)?,
         Command::Doctor {
             fix,
+            deep,
             json,
             jsonl,
             porcelain,
@@ -466,6 +477,7 @@ fn run_command(
             offset,
         } => run_doctor(
             fix,
+            deep,
             json,
             jsonl,
             porcelain,
@@ -475,8 +487,27 @@ fn run_command(
             root_override,
             db_path,
         )?,
+        Command::Recompute { all } => run_recompute(all, root_override, db_path)?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
+    Ok(())
+}
+
+/// `recompute --all`: recompute every live task's blocked/todo state.
+fn run_recompute(
+    all: bool,
+    root_override: Option<&str>,
+    db_path: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if !all {
+        anyhow::bail!("error: `recompute` requires --all (recovery mode only)");
+    }
+    let (store, _config, _root, project_id) = open(root_override, db_path)?;
+    let (evaluated, changed, truncated) = store.recompute_all(project_id)?;
+    for warning in store.take_warnings() {
+        eprintln!("{warning}");
+    }
+    println!("recomputed {evaluated} task(s): {changed} changed, truncated={truncated}");
     Ok(())
 }
 
@@ -655,6 +686,7 @@ fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {
 #[allow(clippy::too_many_arguments)]
 fn run_doctor(
     fix: bool,
+    deep: bool,
     json: bool,
     jsonl: bool,
     porcelain: bool,
@@ -692,7 +724,45 @@ fn run_doctor(
             output::render(mode, &slice, total, truncated, &fields)
         );
     }
-    if tsumugi::doctor::has_error(&diagnostics) {
+
+    // `--deep` runs the read-only invariant checks (F28). It is slower than the
+    // default diagnostics; a violation is a hard failure (exit non-zero).
+    let mut violations: Vec<tsumugi::invariants::Violation> = Vec::new();
+    if deep {
+        let conn = tsumugi::db::connect(&db)?;
+        violations = tsumugi::invariants::run_all(&conn)?;
+        if mode == Mode::Default {
+            if violations.is_empty() {
+                println!("ok INVARIANTS no violations");
+            } else {
+                for v in &violations {
+                    println!(
+                        "error {} (project {}): {} [repro: {}]",
+                        v.check, v.project_id, v.detail, v.reproduce
+                    );
+                }
+                println!("{} invariant violation(s)", violations.len());
+            }
+        } else {
+            for v in &violations {
+                let record = output::record(vec![
+                    ("level", serde_json::Value::from("error")),
+                    ("code", serde_json::Value::from(v.check)),
+                    ("message", serde_json::Value::from(v.detail.clone())),
+                    (
+                        "hint",
+                        serde_json::Value::from(format!(
+                            "project {}; repro: {}",
+                            v.project_id, v.reproduce
+                        )),
+                    ),
+                ]);
+                println!("{}", output::render(mode, &[record], 1, false, &fields));
+            }
+        }
+    }
+
+    if tsumugi::doctor::has_error(&diagnostics) || !violations.is_empty() {
         std::process::exit(1);
     }
     Ok(())
