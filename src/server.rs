@@ -471,6 +471,7 @@ pub struct TodoServer {
     store: Store,
     config: Arc<Mutex<Config>>,
     root_override: Option<String>,
+    db_path: PathBuf,
     logger: crate::errors::Logger,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -486,6 +487,7 @@ impl TodoServer {
             store: Store::new(conn),
             config: Arc::new(Mutex::new(Config::load())),
             root_override,
+            db_path: path,
             logger: crate::errors::Logger::from_env(),
             tool_router: Self::tool_router(),
         })
@@ -964,9 +966,17 @@ impl TodoServer {
             Ok(path) => path,
             Err(err) => return error_result(format!("error: {err}")),
         };
-        match crate::hooks::hook_install(std::path::Path::new(&root), &exe) {
-            Ok(crate::hooks::HookOutcome::Installed(path)) => {
-                text_result(format!("Installed pre-commit hook at {}.", path.display()))
+        match crate::hooks::hook_install(
+            std::path::Path::new(&root),
+            &exe,
+            &self.db_path,
+        ) {
+            Ok(crate::hooks::HookOutcome::Installed { path, locked }) => {
+                let mut message = format!("Installed pre-commit hook at {}.", path.display());
+                if !locked {
+                    message.push_str("\nwarn: flock not found; hook runs unserialized");
+                }
+                text_result(message)
             }
             Ok(crate::hooks::HookOutcome::Manual { manager, block }) => error_result(format!(
                 "error: {manager} detected; add the following to the manager's pre-commit hook:\n\n{block}"

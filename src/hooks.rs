@@ -17,19 +17,32 @@ const LEGACY_END: &str = "# opencode-todo end";
 /// Result of installing the hook.
 #[derive(Debug)]
 pub enum HookOutcome {
-    /// The hook was written (or updated).
-    Installed(std::path::PathBuf),
+    /// The hook was written (or updated). `locked` is false when `flock` was
+    /// unavailable and the block runs unserialized.
+    Installed { path: std::path::PathBuf, locked: bool },
     /// A foreign hook manager is present; the caller must add the block by hand.
     Manual { manager: &'static str, block: String },
 }
 
 /// The managed block, using the absolute path of `exe` (shell-quoted so paths
-/// containing spaces still work).
-pub fn hook_block(exe: &Path) -> String {
+/// containing spaces still work). When `use_lock` is set, the whole body is
+/// wrapped in an advisory `flock` on `<db>.hook.lock` so a concurrent agent
+/// write cannot make `sync` exceed its `busy_timeout`.
+pub fn hook_block(exe: &Path, db: &Path, use_lock: bool) -> String {
     let q = shell_quote(&exe.display().to_string());
     let marker = crate::ops::DEFERRED_MARKER;
+    let lock = shell_quote(&format!("{}.hook.lock", db.display()));
+    let guard = if use_lock {
+        format!(
+            "exec 9>{lock}\n\
+             flock -w \"${{TSUMUGI_HOOK_LOCK_TIMEOUT:-10}}\" 9 || {{ echo \"warn: lock timeout; skipping sync\" >&2; exit 0; }}\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "{BEGIN}\n\
+         {guard}\
          out=\"$({q} sync --apply --staged 2>&1 || true)\"\n\
          printf '%s\\n' \"$out\"\n\
          case \"$out\" in *\"{marker}\"*) {q} sync --full --apply || true ;; esac\n\
@@ -38,6 +51,18 @@ pub fn hook_block(exe: &Path) -> String {
          p=\"$({q} export-path)\" && [ -n \"$p\" ] && git add \"$p\" || true\n\
          {END}\n"
     )
+}
+
+/// Whether a `flock` executable is on `PATH`.
+pub fn flock_available() -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join("flock");
+                candidate.is_file()
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// POSIX single-quote a string, escaping embedded single quotes.
@@ -61,9 +86,21 @@ pub fn detect_foreign_manager(root: &Path) -> Option<&'static str> {
     None
 }
 
-/// Install (or update) the `pre-commit` hook.
-pub fn hook_install(root: &Path, exe: &Path) -> Result<HookOutcome> {
-    let block = hook_block(exe);
+/// Install (or update) the `pre-commit` hook, serializing with `flock` when it
+/// is available.
+pub fn hook_install(root: &Path, exe: &Path, db: &Path) -> Result<HookOutcome> {
+    hook_install_with(root, exe, db, flock_available())
+}
+
+/// Like [`hook_install`] but with an explicit `use_lock` (for testing the
+/// no-`flock` path).
+pub fn hook_install_with(
+    root: &Path,
+    exe: &Path,
+    db: &Path,
+    use_lock: bool,
+) -> Result<HookOutcome> {
+    let block = hook_block(exe, db, use_lock);
 
     if let Some(manager) = detect_foreign_manager(root) {
         return Ok(HookOutcome::Manual { manager, block });
@@ -98,7 +135,7 @@ pub fn hook_install(root: &Path, exe: &Path) -> Result<HookOutcome> {
         std::fs::set_permissions(&path, perms)?;
     }
 
-    Ok(HookOutcome::Installed(path))
+    Ok(HookOutcome::Installed { path, locked: use_lock })
 }
 
 /// Remove a `[begin..end]` block, tolerating a legacy block with no end marker
@@ -114,7 +151,7 @@ fn strip_block(content: &str, begin: &str, end: &str) -> String {
                 if next.trim_end() == end {
                     break;
                 }
-                if consumed > 12 {
+                if consumed > 40 {
                     break;
                 }
             }
@@ -129,25 +166,36 @@ fn strip_block(content: &str, begin: &str, end: &str) -> String {
 mod tests {
     use super::*;
 
+    fn db() -> std::path::PathBuf {
+        std::path::PathBuf::from("/tmp/x/todo.db")
+    }
+
     #[test]
     fn block_uses_absolute_path() {
-        let block = hook_block(Path::new("/opt/bin/tsumugi"));
+        let block = hook_block(Path::new("/opt/bin/tsumugi"), &db(), true);
         assert!(block.contains("'/opt/bin/tsumugi' sync --apply --staged"));
         assert!(block.starts_with(BEGIN));
         assert!(block.trim_end().ends_with(END));
         assert!(block.contains("[ -n \"$p\" ]"), "git add must be guarded");
         assert!(!block.contains("\ntsumugi sync")); // never a bare command
+        assert!(block.contains("flock -w"), "wrapped in flock");
+    }
+
+    #[test]
+    fn block_without_lock_has_no_flock() {
+        let block = hook_block(Path::new("/opt/bin/tsumugi"), &db(), false);
+        assert!(!block.contains("flock"), "{block}");
     }
 
     #[test]
     fn path_with_spaces_is_quoted() {
-        let block = hook_block(Path::new("/opt/my tools/tsumugi"));
+        let block = hook_block(Path::new("/opt/my tools/tsumugi"), &db(), true);
         assert!(block.contains("'/opt/my tools/tsumugi' sync"));
     }
 
     #[test]
     fn path_with_single_quote_is_escaped() {
-        let block = hook_block(Path::new("/opt/it's/tsumugi"));
+        let block = hook_block(Path::new("/opt/it's/tsumugi"), &db(), true);
         assert!(block.contains("'/opt/it'\\''s/tsumugi'"));
     }
 
@@ -158,8 +206,8 @@ mod tests {
         let hook = dir.path().join(".git/hooks/pre-commit");
         std::fs::write(&hook, "#!/bin/sh\necho existing\n").unwrap();
 
-        hook_install(dir.path(), Path::new("/opt/bin/tsumugi")).unwrap();
-        hook_install(dir.path(), Path::new("/opt/bin/tsumugi")).unwrap();
+        hook_install(dir.path(), Path::new("/opt/bin/tsumugi"), &db()).unwrap();
+        hook_install(dir.path(), Path::new("/opt/bin/tsumugi"), &db()).unwrap();
 
         let content = std::fs::read_to_string(&hook).unwrap();
         let markers = content.lines().filter(|l| l.trim_end() == BEGIN).count();
@@ -179,7 +227,7 @@ mod tests {
         )
         .unwrap();
 
-        hook_install(dir.path(), Path::new("/opt/bin/tsumugi")).unwrap();
+        hook_install(dir.path(), Path::new("/opt/bin/tsumugi"), &db()).unwrap();
         let content = std::fs::read_to_string(&hook).unwrap();
         assert!(!content.contains("# opencode-todo"), "legacy marker removed");
         let markers = content.lines().filter(|l| l.trim_end() == BEGIN).count();
@@ -190,7 +238,7 @@ mod tests {
     fn detects_husky() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".husky")).unwrap();
-        match hook_install(dir.path(), Path::new("/opt/bin/tsumugi")).unwrap() {
+        match hook_install(dir.path(), Path::new("/opt/bin/tsumugi"), &db()).unwrap() {
             HookOutcome::Manual { manager, block } => {
                 assert_eq!(manager, "husky");
                 assert!(block.contains("/opt/bin/tsumugi"));

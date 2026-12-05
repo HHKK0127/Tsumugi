@@ -316,6 +316,26 @@ fn check_id_sort(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) 
     if n > 0 {
         out.push(Diagnostic::error("ID_SORT_EMPTY", format!("{n} task(s) with empty id_sort")));
     }
+    // A child's `id_sort` must extend its parent's (`<parent>.<...>`).
+    let mismatch: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tasks c
+               JOIN tasks p ON p.project_id = c.project_id AND p.id = c.parent_id
+              WHERE c.project_id = ?1 AND c.parent_id IS NOT NULL
+                AND c.id_sort NOT LIKE p.id_sort || '.%'",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if mismatch > 0 {
+        out.push(
+            Diagnostic::warn(
+                "ID_SORT_MISMATCH",
+                format!("{mismatch} task(s) whose id_sort does not extend the parent's"),
+            )
+            .with_hint("recompute ordering with: update_task (re-parent) or a repair pass"),
+        );
+    }
 }
 
 fn check_sources(

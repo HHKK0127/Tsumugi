@@ -191,7 +191,11 @@ fn import_force_apply_creates_duplicate() {
 #[test]
 fn deferred_marker_is_stable() {
     assert_eq!(tsumugi::ops::DEFERRED_MARKER, "comments deferred");
-    let block = tsumugi::hooks::hook_block(Path::new("/opt/bin/tsumugi"));
+    let block = tsumugi::hooks::hook_block(
+        Path::new("/opt/bin/tsumugi"),
+        Path::new("/tmp/x/todo.db"),
+        true,
+    );
     assert!(
         block.contains(tsumugi::ops::DEFERRED_MARKER),
         "the hook must grep for the marker"

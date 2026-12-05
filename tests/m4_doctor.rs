@@ -360,6 +360,26 @@ fn export_includes_doctor() {
     assert!(export.contains("## Reproduce"), "{export}");
 }
 
+// M4-10 / M4-11: a broken parent/child id_sort prefix is reported; a healthy
+// hierarchy is not.
+#[test]
+fn id_sort_mismatch_is_reported() {
+    let f = healthy();
+    let store = Store::new(db::connect(&f.db).unwrap());
+    let pid = store
+        .ensure_project(f.root.to_str().unwrap(), None)
+        .unwrap();
+    store
+        .add_task(pid, "child", None, None, None, None, None, &[], Some("1"), None, None)
+        .unwrap();
+    assert!(!codes(&diagnose(&f, false)).contains(&"ID_SORT_MISMATCH"), "healthy hierarchy");
+    Connection::open(&f.db)
+        .unwrap()
+        .execute("UPDATE tasks SET id_sort = '999999.000001' WHERE id = '1.1'", [])
+        .unwrap();
+    assert!(codes(&diagnose(&f, false)).contains(&"ID_SORT_MISMATCH"));
+}
+
 /// Unused import guard: `Path` is used by helpers above.
 #[allow(dead_code)]
 fn _uses(_: &Path) {}
