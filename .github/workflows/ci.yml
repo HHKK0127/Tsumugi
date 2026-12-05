@@ -27,3 +27,17 @@ jobs:
         run: cargo test --all-targets
       - name: Publish dry-run
         run: cargo publish --dry-run
+
+  # Verify the declared MSRV (Cargo.toml `rust-version`) actually builds.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.89"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (MSRV)
+        run: cargo build --all-targets
+      - name: Test (MSRV)
+        run: cargo test --all-targets

@@ -2772,7 +2772,7 @@ fn log_activity(
 fn maybe_thin_activity(conn: &Connection) -> Result<()> {
     static WRITES: AtomicUsize = AtomicUsize::new(0);
     let writes = WRITES.fetch_add(1, Ordering::Relaxed);
-    if writes % 100 != 0 {
+    if !writes.is_multiple_of(100) {
         return Ok(());
     }
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM activity_log", [], |r| r.get(0))?;

@@ -4,14 +4,18 @@
 
 ## 現況
 
-SPEC v10 の第2段まで実装済み（`#27`〜`#31`）。
+Part A（M3・M4・M2・M5・M10・M11）まで実装済み。Part B（関係モデル）が次。
 
-- `#27` sync_comments / hook_install
-- `#28` auto_archive ＋ CLI（sync / auto_archive / export / export-path）
-- `#29` activity
-- `#30` views
-- `#31` export format 2 / import_markdown
-- 次: `#32` 最終レビューゲート（受け入れ 1〜39）
+- M1（移行前バックアップ）✅ / M6（dry-run 統一・8ツール）✅
+- M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅
+- M10（エラーログ）✅ / M11（トリアージ・再発防止）✅
+- 次: Part A ゲート → Part B（マイグレーション8 → 関係モデル → 可視化）
+
+## TODO（未対応・意図的）
+
+- **`critical_path`**: M5 の対象一覧にあるが、ツール本体は **B8 で新設**する。B8 実装時に `json?: bool` を付けて閉じる。**現状は M5 未完了の1件**（ゲート表で「完了」と誤読しないこと）。
+- **`json` 経路の `total`**: 全件を実体化して件数を数えている。同じ WHERE で `SELECT COUNT(*)` を別に打てば行を作らずに済む（`list_tasks` が数千件のときに効く）。性能最適化として保留。
+- **B1（マイグレーション8）**: `tasks` 再構築は `sqlite_master` の前後 diff（`'superseded'` 追加のみ）・インデックス/トリガ再作成・行数一致・`foreign_key_check` 空・`integrity_check` ok・`backup/v8-*.db` 生成で検証する。
 
 ## 拡張バックログ v1（別紙）
 

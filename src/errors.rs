@@ -196,7 +196,7 @@ impl Logger {
         };
         let _ = self.append(&record);
         let n = WRITES.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % RETAIN_EVERY == 0 {
+        if n.is_multiple_of(RETAIN_EVERY) {
             let _ = self.retain();
         }
     }
