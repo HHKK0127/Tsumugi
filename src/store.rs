@@ -707,7 +707,10 @@ impl Store {
             return Ok(StartOutcome::NotFound);
         }
         if !force {
-            let blockers = unresolved_blockers_conn(&tx, project_id, task_id)?;
+            let blockers: Vec<String> = unresolved_blockers_conn(&tx, project_id, task_id)?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
             if !blockers.is_empty() {
                 return Ok(StartOutcome::Blocked(blockers));
             }
@@ -2439,8 +2442,21 @@ impl Store {
     // ---------------------------------------------------------------- //
     // dependencies (blockers) & ready
     // ---------------------------------------------------------------- //
-    /// Blockers of *task_id* whose own status is still open.
+    /// Blockers of *task_id* whose own status is still open (ids only).
     pub fn unresolved_blockers(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .unresolved_blockers_detailed(project_id, task_id)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Effective unresolved blockers of *task_id* as `(id, inherited)`.
+    pub fn unresolved_blockers_detailed(
+        &self,
+        project_id: i64,
+        task_id: &str,
+    ) -> Result<Vec<(String, bool)>> {
         let conn = self.lock();
         unresolved_blockers_conn(&conn, project_id, task_id)
     }
@@ -2521,22 +2537,13 @@ impl Store {
     }
 
     /// Tasks that are `todo`, live, and not blocked by an open task (spec 3.5).
+    /// Tasks that are `todo`, live, and have no unresolved *effective* blocker
+    /// (direct or inherited from an ancestor). The recursive CTE is expanded
+    /// once for the whole project and reused via `open_blocker`, so there is no
+    /// per-row correlated subquery.
     pub fn ready_tasks(&self, project_id: i64, limit: usize) -> Result<Vec<Task>> {
         let conn = self.lock();
-        let sql = format!(
-            "SELECT {COLUMNS} FROM tasks
-              WHERE project_id = ?1 AND status = 'todo' AND deleted_at IS NULL
-                AND NOT EXISTS (
-                    SELECT 1 FROM task_blockers b
-                      JOIN tasks bt ON bt.project_id = b.project_id AND bt.id = b.blocker_id
-                     WHERE b.project_id = tasks.project_id AND b.task_id = tasks.id
-                       AND bt.deleted_at IS NULL
-                       AND bt.status NOT IN ('done','archived','merged'))
-              ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
-                                    WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
-                       COALESCE(due, '9999'), id_sort
-              LIMIT ?2"
-        );
+        let sql = ready_sql();
         let mut stmt = conn.prepare(&sql)?;
         let mut tasks = stmt
             .query_map(params![project_id, limit as i64], row_to_task)?
@@ -2546,6 +2553,47 @@ impl Store {
             task.notes = fetch_notes(&conn, project_id, &task.id)?;
         }
         Ok(tasks)
+    }
+
+    /// `EXPLAIN QUERY PLAN` for the ready query (used to prove there is no
+    /// per-row correlated subquery).
+    pub fn ready_query_plan(&self, project_id: i64) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", ready_sql()))?;
+        let rows = stmt
+            .query_map(params![project_id, 50i64], |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Every effective blocker edge: `(task_id, blocker_id, inherited)` where
+    /// `inherited` is true when the blocker comes from an ancestor.
+    pub fn effective_blockers(&self, project_id: i64) -> Result<Vec<(String, String, bool)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "WITH RECURSIVE eff(task_id, blocker_id, inherited, depth) AS (
+                 SELECT task_id, blocker_id, 0, 0
+                   FROM task_blockers WHERE project_id = ?1
+                 UNION
+                 SELECT e.task_id, b.blocker_id, 1, e.depth + 1
+                   FROM eff e
+                   JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
+                   JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
+                  WHERE e.depth < 16
+             )
+             SELECT task_id, blocker_id, MIN(inherited)
+               FROM eff GROUP BY task_id, blocker_id",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     // ---------------------------------------------------------------- //
@@ -3281,21 +3329,66 @@ fn clean_ref(value: &str) -> String {
 }
 
 /// Blockers of *task_id* whose own status is still open (deleted = satisfied).
+/// The `ready` query: a task is ready when no *effective* blocker is open.
+/// The CTE is expanded once; `open_blocker` is reused via `NOT IN`.
+fn ready_sql() -> String {
+    format!(
+        "WITH RECURSIVE eff(task_id, blocker_id, depth) AS (
+             SELECT task_id, blocker_id, 0
+               FROM task_blockers WHERE project_id = ?1
+             UNION
+             SELECT e.task_id, b.blocker_id, e.depth + 1
+               FROM eff e
+               JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
+               JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
+              WHERE e.depth < 16
+         ),
+         open_blocker AS (
+             SELECT DISTINCT eff.task_id AS tid
+               FROM eff
+               JOIN tasks bt ON bt.project_id = ?1 AND bt.id = eff.blocker_id
+              WHERE bt.deleted_at IS NULL
+                AND bt.status NOT IN ('done','archived','merged')
+         )
+         SELECT {COLUMNS} FROM tasks
+          WHERE project_id = ?1 AND status = 'todo' AND deleted_at IS NULL
+            AND id NOT IN (SELECT tid FROM open_blocker)
+          ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                                WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
+                   COALESCE(due, '9999'), id_sort
+          LIMIT ?2"
+    )
+}
+
 fn unresolved_blockers_conn(
     conn: &Connection,
     project_id: i64,
     task_id: &str,
-) -> Result<Vec<String>> {
+) -> Result<Vec<(String, bool)>> {
     let mut stmt = conn.prepare(
-        "SELECT b.blocker_id FROM task_blockers b
-           JOIN tasks bt ON bt.project_id = b.project_id AND bt.id = b.blocker_id
-          WHERE b.project_id = ?1 AND b.task_id = ?2
+        "WITH RECURSIVE eff(task_id, blocker_id, inherited, depth) AS (
+             SELECT task_id, blocker_id, 0, 0
+               FROM task_blockers WHERE project_id = ?1
+             UNION
+             SELECT e.task_id, b.blocker_id, 1, e.depth + 1
+               FROM eff e
+               JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
+               JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
+              WHERE e.depth < 16
+         )
+         SELECT eff.blocker_id, MIN(eff.inherited)
+           FROM eff
+           JOIN tasks bt ON bt.project_id = ?1 AND bt.id = eff.blocker_id
+          WHERE eff.task_id = ?2
             AND bt.deleted_at IS NULL
             AND bt.status NOT IN ('done','archived','merged')
-          ORDER BY b.blocker_id",
+          GROUP BY eff.blocker_id
+          ORDER BY eff.blocker_id",
     )?;
     let rows = stmt
-        .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+        .query_map(params![project_id, task_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

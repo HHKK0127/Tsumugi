@@ -1163,15 +1163,24 @@ pub(crate) fn blocked_message(
     project_id: i64,
     task_id: &str,
 ) -> Result<Option<String>> {
-    let blockers = store.unresolved_blockers(project_id, task_id)?;
+    let blockers = store.unresolved_blockers_detailed(project_id, task_id)?;
     if blockers.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(format!(
-            "blocked by {} (use force=true to override)",
-            hash_ids(&blockers)
-        )))
+        return Ok(None);
     }
+    let list = blockers
+        .iter()
+        .map(|(id, inherited)| {
+            if *inherited {
+                format!("#{id} (inherited)")
+            } else {
+                format!("#{id}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(Some(format!(
+        "blocked by {list} (use force=true to override)"
+    )))
 }
 
 /// Comment listing is capped in the dry-run output.
