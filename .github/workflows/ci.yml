@@ -5,18 +5,23 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      # fetch-depth: 0 fetches every ref instead of a single-SHA want, which is
-      # what failed with "couldn't find remote ref <SHA>".
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -27,25 +32,25 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - name: Publish dry-run
-        run: cargo publish --dry-run
+        run: cargo publish --locked --dry-run
 
   # Verify the declared MSRV (Cargo.toml `rust-version`) actually builds.
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
       - name: Build (MSRV)
-        run: cargo build --all-targets
+        run: cargo build --locked --all-targets
       - name: Test (MSRV)
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
