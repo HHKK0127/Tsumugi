@@ -12,7 +12,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # fetch-depth: 0 fetches every ref instead of a single-SHA want, which is
+      # what failed with "couldn't find remote ref <SHA>".
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
           # Keep in sync with rust-toolchain.toml.
@@ -32,7 +37,10 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.89"
