@@ -151,9 +151,9 @@ pub fn target_count(plan: &Plan) -> usize {
     match plan {
         Plan::AutoArchive(plan) => plan.targets.len(),
         Plan::Sync(plan) => plan.comments.len(),
-        Plan::Delete(plan) => plan.targets.len(),
-        Plan::Purge(plan) => plan.targets.len(),
-        Plan::Restore(plan) => plan.targets.len(),
+        Plan::Delete(plan) => plan.total,
+        Plan::Purge(plan) => plan.total,
+        Plan::Restore(plan) => plan.total,
         Plan::Update(_) => 1,
         Plan::Import(plan) => plan.comments.len(),
         Plan::Merge(plan) => plan.materials.merge_ids.len(),
@@ -343,6 +343,8 @@ pub struct Delete {
     pub already_deleted: Vec<String>,
     /// Descendants that would also be soft-deleted.
     pub descendants: Vec<Target>,
+    /// Rows commit will actually soft-delete (targets + live descendants).
+    pub total: usize,
 }
 
 /// Plan for `purge` (hard delete).
@@ -355,6 +357,8 @@ pub struct Purge {
     pub counts: crate::store::PurgeCounts,
     /// Other tasks that would be unblocked.
     pub unblocks: Vec<Target>,
+    /// Rows commit will actually delete (targets + all descendants).
+    pub total: usize,
 }
 
 /// Build the `delete_task` (soft delete) plan.
@@ -374,13 +378,17 @@ pub fn delete(
                 already_deleted.push(id.clone());
             } else {
                 if with_subtasks {
-                    descendants.extend(store.descendants_of(project_id, id)?.into_iter().map(
-                        |(id, title)| Target {
-                            id,
-                            title,
-                            completed_at: None,
-                        },
-                    ));
+                    descendants.extend(
+                        store
+                            .descendants_of(project_id, id)?
+                            .into_iter()
+                            .filter(|d| d.deleted_at.is_none())
+                            .map(|d| Target {
+                                id: d.id,
+                                title: d.title,
+                                completed_at: None,
+                            }),
+                    );
                 }
                 targets.push(Target {
                     id: id.clone(),
@@ -390,6 +398,13 @@ pub fn delete(
             }
         }
     }
+    // Exactly the rows `soft_delete_task` will touch: live targets + live
+    // descendants (deduplicated).
+    let mut all: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    all.extend(descendants.iter().map(|d| d.id.clone()));
+    all.sort();
+    all.dedup();
+    let total = store.count_live(project_id, &all)?;
     Ok(Plan::Delete(Delete {
         project_id,
         dry_run,
@@ -397,6 +412,7 @@ pub fn delete(
         targets,
         already_deleted,
         descendants,
+        total,
     }))
 }
 
@@ -434,6 +450,7 @@ pub fn purge(
             completed_at: None,
         })
         .collect();
+    let total = targets.len() + counts.subtasks;
     Ok(Plan::Purge(Purge {
         project_id,
         dry_run,
@@ -441,6 +458,7 @@ pub fn purge(
         targets,
         counts,
         unblocks,
+        total,
     }))
 }
 
@@ -466,6 +484,8 @@ pub struct Restore {
     pub descendants: Vec<Target>,
     /// Ids that were neither deleted nor archived (no-op success).
     pub already_active: Vec<String>,
+    /// Rows commit will actually restore (targets + restorable descendants).
+    pub total: usize,
 }
 
 /// One changed field, for the dry-run diff.
@@ -527,13 +547,17 @@ pub fn restore(
                 continue;
             }
             if with_subtasks {
-                descendants.extend(store.descendants_of(project_id, id)?.into_iter().map(
-                    |(id, title)| Target {
-                        id,
-                        title,
-                        completed_at: None,
-                    },
-                ));
+                descendants.extend(
+                    store
+                        .descendants_of(project_id, id)?
+                        .into_iter()
+                        .filter(|d| d.deleted_at.is_some() || d.status == "archived")
+                        .map(|d| Target {
+                            id: d.id,
+                            title: d.title,
+                            completed_at: None,
+                        }),
+                );
             }
             let from = match (is_deleted, is_archived) {
                 (true, true) => "deleted+archived",
@@ -549,6 +573,13 @@ pub fn restore(
             });
         }
     }
+    // Exactly the rows `restore_task` will touch: restorable targets +
+    // restorable descendants (deduplicated).
+    let mut all: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    all.extend(descendants.iter().map(|d| d.id.clone()));
+    all.sort();
+    all.dedup();
+    let total = store.count_restorable(project_id, &all)?;
     Ok(Plan::Restore(Restore {
         project_id,
         dry_run,
@@ -556,6 +587,7 @@ pub fn restore(
         targets,
         descendants,
         already_active,
+        total,
     }))
 }
 
@@ -610,11 +642,33 @@ pub fn update(
         diff("assignee", &current.assignee, &request.assignee);
     }
 
+    // Drop scalar fields whose requested value already matches the stored one,
+    // so the commit's UPDATE only mentions genuinely changed columns.
+    let mut effective = request;
+    if effective.title.as_deref() == Some(current.title.as_str()) {
+        effective.title = None;
+    }
+    if effective.description == current.description {
+        effective.description = None;
+    }
+    if effective.status.as_deref() == Some(current.status.as_str()) {
+        effective.status = None;
+    }
+    if effective.priority.as_deref() == Some(current.priority.as_str()) {
+        effective.priority = None;
+    }
+    if effective.due == current.due {
+        effective.due = None;
+    }
+    if effective.assignee == current.assignee {
+        effective.assignee = None;
+    }
+
     Ok(Plan::Update(Update {
         project_id,
         dry_run,
         task_id: task_id.to_string(),
-        request,
+        request: effective,
         changes,
     }))
 }
@@ -774,7 +828,7 @@ pub fn render(plan: &Plan) -> String {
             }
             out.push_str(&format!(
                 "delete_task: {} to delete, {} already deleted; restore_task to undo\n",
-                plan.targets.len(),
+                plan.total,
                 plan.already_deleted.len()
             ));
             for target in &plan.targets {
@@ -798,7 +852,7 @@ pub fn render(plan: &Plan) -> String {
             }
             out.push_str(&format!(
                 "purge: {} task(s) (irreversible)\n",
-                plan.targets.len()
+                plan.total
             ));
             for target in &plan.targets {
                 out.push_str(&format!("- #{} {}\n", target.id, target.title));
@@ -833,7 +887,7 @@ pub fn render(plan: &Plan) -> String {
             }
             out.push_str(&format!(
                 "restore_task: {} to restore, {} already active\n",
-                plan.targets.len(),
+                plan.total,
                 plan.already_active.len()
             ));
             for target in &plan.targets {

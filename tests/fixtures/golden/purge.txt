@@ -1,0 +1,8 @@
+== purge dry-run ==
+dry-run
+purge: 2 task(s) (irreversible)
+- #4 gone
+cascade: task_sources=0 task_aliases=0 task_blockers=0 notes=1 subtasks=1
+aliases lost: 0 (duplicate guard forgets these titles)
+== purge apply ==
+purge: 2 task(s)

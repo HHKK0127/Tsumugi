@@ -70,6 +70,74 @@ fn all_eight_dry_runs_leave_db_untouched() {
     assert_eq!(combined(dir.path()), before, "dry-runs must not write");
 }
 
+// M6-43 supplement: render's count equals commit's real count for the three
+// tools whose commit spans descendants (delete / purge / restore).
+#[test]
+fn render_count_matches_commit_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(db::connect(&dir.path().join("t.db")).unwrap());
+    let pid = store
+        .ensure_project(dir.path().to_str().unwrap(), None)
+        .unwrap();
+    // A parent with a child, for delete and purge.
+    let parent = store
+        .add_task(pid, "parent", None, None, None, None, None, &[], None, None, None)
+        .unwrap();
+    store
+        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .unwrap();
+    // A separate deleted parent with a deleted child, for restore.
+    let gone = store
+        .add_task(pid, "gone", None, None, None, None, None, &[], None, None, None)
+        .unwrap();
+    store
+        .add_task(pid, "gone-child", None, None, None, None, None, &[], Some(&gone.id), None, None)
+        .unwrap();
+    store.soft_delete_task(pid, &gone.id, true).unwrap();
+
+    // delete: "N to delete" (rendered before commit) == commit's deleted count.
+    let del_dry = plan::delete(&store, pid, std::slice::from_ref(&parent.id), true, true).unwrap();
+    let del_text = plan::render(&del_dry);
+    let del = plan::delete(&store, pid, std::slice::from_ref(&parent.id), true, false).unwrap();
+    let del_n = match plan::commit(&store, &del).unwrap() {
+        plan::CommitOutcome::Delete { deleted, .. } => deleted,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(del_n, 2, "delete must count target + descendant");
+    assert!(
+        del_text.contains(&format!("{del_n} to delete")),
+        "dry-run `{del_text}` vs commit {del_n}"
+    );
+
+    // restore: "N to restore" (rendered before commit) == restored count.
+    let res_dry = plan::restore(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
+    let res_text = plan::render(&res_dry);
+    let res = plan::restore(&store, pid, std::slice::from_ref(&gone.id), true, false).unwrap();
+    let res_n = match plan::commit(&store, &res).unwrap() {
+        plan::CommitOutcome::Restore { restored } => restored,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(res_n, 2, "restore must count target + descendant");
+    assert!(
+        res_text.contains(&format!("{res_n} to restore")),
+        "dry-run `{res_text}` vs commit {res_n}"
+    );
+
+    // purge: "N task(s)" (rendered before commit) == purged count.
+    let pur_dry = plan::purge(&store, pid, std::slice::from_ref(&parent.id), false, true).unwrap();
+    let pur_text = plan::render(&pur_dry);
+    let pur = plan::purge(&store, pid, std::slice::from_ref(&parent.id), false, false).unwrap();
+    let pur_n = match plan::commit(&store, &pur).unwrap() {
+        plan::CommitOutcome::Purge { purged } => purged,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(pur_n, 2, "purge must count target + descendant");
+    assert!(
+        pur_text.contains(&format!("purge: {pur_n} task(s)")),
+        "dry-run `{pur_text}` vs commit {pur_n}"
+    );
+}
+
 // M6-42: `render` is pure (no logging, no clock); `Utc::now` appears once.
 #[test]
 fn plan_render_is_pure() {

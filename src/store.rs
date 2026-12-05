@@ -1121,17 +1121,24 @@ impl Store {
     }
 
     /// Descendants of a task as `(id, title)` (read-only).
-    pub fn descendants_of(&self, project_id: i64, id: &str) -> Result<Vec<(String, String)>> {
+    /// Descendants of *id* (id, title, deleted_at, status) so callers can tell
+    /// which ones an operation will actually touch.
+    pub fn descendants_of(&self, project_id: i64, id: &str) -> Result<Vec<Descendant>> {
         let conn = self.lock();
         let ids = descendant_ids(&conn, project_id, id)?;
         let mut out = Vec::with_capacity(ids.len());
         for did in ids {
-            let title: String = conn.query_row(
-                "SELECT title FROM tasks WHERE project_id = ?1 AND id = ?2",
+            let row: (String, Option<String>, String) = conn.query_row(
+                "SELECT title, deleted_at, status FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, did],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            out.push((did, title));
+            out.push(Descendant {
+                id: did,
+                title: row.0,
+                deleted_at: row.1,
+                status: row.2,
+            });
         }
         Ok(out)
     }
@@ -1181,6 +1188,41 @@ impl Store {
             notes,
             subtasks,
         })
+    }
+
+    /// Rows among `ids` that are currently live (not soft-deleted). Used to
+    /// predict exactly how many rows a `delete` will affect.
+    pub fn count_live(&self, project_id: i64, ids: &[String]) -> Result<usize> {
+        self.count_matching(project_id, ids, "deleted_at IS NULL")
+    }
+
+    /// Rows among `ids` that can be restored (soft-deleted or archived). Used
+    /// to predict exactly how many rows a `restore` will affect.
+    pub fn count_restorable(&self, project_id: i64, ids: &[String]) -> Result<usize> {
+        self.count_matching(project_id, ids, "(deleted_at IS NOT NULL OR status = 'archived')")
+    }
+
+    fn count_matching(&self, project_id: i64, ids: &[String], guard: &str) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = (0..ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let conn = self.lock();
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project_id];
+        for id in ids {
+            args.push(id);
+        }
+        let n: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND {guard} AND id IN ({placeholders})"
+            ),
+            args.as_slice(),
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     /// Other live tasks that list one of `ids` as a blocker (would be unblocked).
@@ -2702,6 +2744,15 @@ pub struct PurgeCounts {
     pub blockers: usize,
     pub notes: usize,
     pub subtasks: usize,
+}
+
+/// A descendant task with the state needed to predict an operation's effect.
+#[derive(Debug, Clone)]
+pub struct Descendant {
+    pub id: String,
+    pub title: String,
+    pub deleted_at: Option<String>,
+    pub status: String,
 }
 
 /// A single activity-log entry.

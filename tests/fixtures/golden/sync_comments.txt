@@ -1,0 +1,6 @@
+== sync_comments dry-run ==
+dry-run
+sync: added=1 skipped_duplicate=0 skipped_tracked=0 removed=0 stale=0 truncated=0
+- new a.rs:1 TODO alpha
+== sync_comments apply ==
+sync: added=1 skipped_duplicate=0 skipped_tracked=0 removed=0 stale=0 truncated=0

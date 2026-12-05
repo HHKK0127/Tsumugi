@@ -1,0 +1,6 @@
+== import_comments dry-run ==
+dry-run
+import_comments: new=1 duplicate=0 already_tracked=0 truncated=0
+- new a.rs:1 TODO alpha
+== import_comments apply ==
+import_comments: added=1 skipped_duplicate=0 skipped_tracked=0 truncated=0

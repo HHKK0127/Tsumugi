@@ -87,6 +87,10 @@ cargo clippy -- -D warnings      # lint
 cargo build --release
 ```
 
+> **ゴールデン出力**: `tests/fixtures/golden/*.txt` は8ツールの dry-run / apply 出力を
+> 正規化（時刻→`<ts>`、root→`<root>`）して固定したものです。意図して変えたときだけ
+> `UPDATE_GOLDEN=1 cargo test --test golden` で更新し、`git diff` で差分を確認してください。
+
 > **CRLF の注意**: `docs/todo.md` は常に `\n` で書き出し、読み込み時に `\r` を除去して
 > `unchanged` を判定します。Windows 側で `core.autocrlf=true` を使う場合は、
 > `.gitattributes` に `docs/todo.md text eol=lf` を登録してください。

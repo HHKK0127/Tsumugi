@@ -1,0 +1,7 @@
+== restore_task dry-run ==
+dry-run
+restore_task: 2 to restore, 0 already active
+- #4 gone: deleted -> todo
+- descendant: #4.1 child of gone
+== restore_task apply ==
+restore_task: 2 task(s)

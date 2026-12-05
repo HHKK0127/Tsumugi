@@ -44,7 +44,7 @@ fn delete_and_purge_dry_run_list_impact() {
     let del = plan::delete(&store, pid, std::slice::from_ref(&parent.id), true, true).unwrap();
     let del_text = plan::render(&del);
     assert!(del_text.starts_with("dry-run"));
-    assert!(del_text.contains("1 to delete, 0 already deleted"), "{del_text}");
+    assert!(del_text.contains("2 to delete, 0 already deleted"), "{del_text}");
     assert!(del_text.contains("restore_task to undo"), "{del_text}");
     assert!(del_text.contains("- descendant: #1.1 child"), "{del_text}");
 

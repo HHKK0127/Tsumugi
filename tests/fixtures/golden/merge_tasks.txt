@@ -1,0 +1,15 @@
+== merge_tasks dry-run ==
+dry-run
+merge_tasks: 1 task(s) -> #1 keep
+- sources: 1
+- notes: 1
+- children: 1 (reparent)
+- tags +b
+- due: 2026-12-10 (from #2)
+- priority: high
+- from: #2 status=todo
+- child: #2.1 child
+- source src/b.rs:7
+- unmerge #2 to undo
+== merge_tasks apply ==
+merge_tasks: merged 1 into #1 (sources moved=1)

@@ -1,0 +1,6 @@
+== auto_archive dry-run ==
+dry-run
+auto_archive: 1 task(s)
+- #3 done-old (done: <ts>)
+== auto_archive apply ==
+auto_archive: 1 task(s)

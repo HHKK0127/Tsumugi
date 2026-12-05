@@ -1,0 +1,6 @@
+== update_task dry-run ==
+dry-run
+update_task #1: 1 change(s)
+- priority: medium -> high
+== update_task apply ==
+update_task #1: 1 field(s) changed

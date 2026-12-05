@@ -1,0 +1,7 @@
+== delete_task dry-run ==
+dry-run
+delete_task: 2 to delete, 0 already deleted; restore_task to undo
+- #2 bee
+- descendant: #2.1 child
+== delete_task apply ==
+delete_task: 2 task(s) (0 already deleted)
