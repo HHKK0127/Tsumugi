@@ -128,6 +128,8 @@ pub struct ErrorRecord {
     pub backtrace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<String>,
+    #[serde(default)]
+    pub args_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
     #[serde(default)]
@@ -143,6 +145,7 @@ pub struct RecordInput<'a> {
     pub message: &'a str,
     pub task_id: Option<&'a str>,
     pub args: Option<&'a str>,
+    pub args_truncated: bool,
     pub project_root: Option<&'a str>,
     pub backtrace: Option<&'a str>,
     pub schema_version: u32,
@@ -186,6 +189,7 @@ impl Logger {
             task_id: input.task_id.map(str::to_string),
             backtrace,
             args: input.args.map(str::to_string),
+            args_truncated: input.args_truncated,
             project_root: input.project_root.map(str::to_string),
             sigv: SIGV,
             schema_version: input.schema_version,
@@ -339,6 +343,7 @@ pub fn install_panic_hook(logger: Logger) {
             message: &message,
             task_id: None,
             args: None,
+            args_truncated: false,
             project_root: None,
             backtrace: Some(&backtrace),
             schema_version: 0,
@@ -443,35 +448,67 @@ fn fit_record(record: &ErrorRecord) -> String {
     line
 }
 
-/// Normalise tool arguments for storage: redact secrets and cut long strings,
-/// but keep ids/paths intact so the record can be replayed.
-pub fn normalize_args(args: &serde_json::Value) -> Option<String> {
+/// Normalised tool arguments, plus whether any value was truncated.
+#[derive(Debug)]
+pub struct NormalizedArgs {
+    pub json: String,
+    pub truncated: bool,
+}
+
+/// A key is secret if it mentions one of these (or ends in `_key`).
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("authorization")
+        || lower.contains("cookie")
+        || lower.contains("key")
+}
+
+/// Serialise tool arguments for storage: real values (so the record can be
+/// replayed), secret keys redacted, long strings cut to 80 chars.
+pub fn normalize_args(args: &serde_json::Value) -> Option<NormalizedArgs> {
     let serde_json::Value::Object(map) = args else {
         return None;
     };
+    let mut truncated = false;
     let mut out = serde_json::Map::new();
     for (key, value) in map {
-        out.insert(key.clone(), normalize_arg_value(key, value));
+        out.insert(key.clone(), normalize_arg_value(key, value, &mut truncated));
     }
-    serde_json::to_string(&serde_json::Value::Object(out)).ok()
+    serde_json::to_string(&serde_json::Value::Object(out))
+        .ok()
+        .map(|json| NormalizedArgs { json, truncated })
 }
 
-fn normalize_arg_value(key: &str, value: &serde_json::Value) -> serde_json::Value {
-    let lower = key.to_lowercase();
-    if lower.contains("token") || lower.contains("key") || lower.contains("secret") {
+fn normalize_arg_value(
+    key: &str,
+    value: &serde_json::Value,
+    truncated: &mut bool,
+) -> serde_json::Value {
+    if is_secret_key(key) {
         return serde_json::Value::String("***".to_string());
     }
     match value {
         serde_json::Value::String(s) => {
-            serde_json::Value::String(truncate_chars(s, MAX_ARG_STRING_CHARS))
+            if s.chars().count() > MAX_ARG_STRING_CHARS {
+                *truncated = true;
+                serde_json::Value::String(truncate_chars(s, MAX_ARG_STRING_CHARS))
+            } else {
+                serde_json::Value::String(s.clone())
+            }
         }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(|v| normalize_arg_value(key, v)).collect())
-        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|v| normalize_arg_value(key, v, truncated))
+                .collect(),
+        ),
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
-                out.insert(k.clone(), normalize_arg_value(k, v));
+                out.insert(k.clone(), normalize_arg_value(k, v, truncated));
             }
             serde_json::Value::Object(out)
         }

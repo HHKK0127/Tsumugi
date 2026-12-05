@@ -119,6 +119,16 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Diagnose the database, project, and error log.
+    #[command(name = "doctor")]
+    Doctor {
+        /// Apply the safe repairs (id_sort, self-merge, ledger, missing_since).
+        #[arg(long)]
+        fix: bool,
+        /// Print one JSON object per diagnostic.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -354,15 +364,16 @@ fn run_command(
                 }
             }
         }
-        Command::Triage(args) => run_triage(args)?,
+        Command::Triage(args) => run_triage(args, db_path)?,
         Command::Replay { sig, apply } => run_replay(&sig, apply, db_path)?,
+        Command::Doctor { fix, json } => run_doctor(fix, json, root_override, db_path)?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
     Ok(())
 }
 
 /// `triage`, `triage show|resolve|wontfix|export`.
-fn run_triage(args: TriageArgs) -> anyhow::Result<()> {
+fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> {
     use tsumugi::errors;
     let logger = errors::Logger::from_env();
     let ledger_path = errors::signatures_path();
@@ -411,7 +422,12 @@ fn run_triage(args: TriageArgs) -> anyhow::Result<()> {
                 .get(&sig)
                 .ok_or_else(|| anyhow::anyhow!("error: unknown signature {sig}"))?;
             let records = errors::occurrences(&logger, &sig, 1_000)?;
-            let doctor = doctor_text(&config::db_path());
+            let config = Config::load();
+            let cwd = std::env::current_dir()?;
+            let home = config::home_dir();
+            let (root, _) = project::resolve_project_root(None, &cwd, &home, &config);
+            let db = db_path.unwrap_or_else(config::db_path);
+            let doctor = doctor_text(&db, &root, &config);
             print!("{}", errors::render_export(entry, &records, &doctor));
         }
     }
@@ -444,6 +460,9 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
+    if latest.args_truncated {
+        eprintln!("warn: args truncated; not an exact replay");
+    }
     if let Some(map) = args.as_object_mut() {
         if apply {
             // Let the tool write: drop any recorded dry-run and ask to apply.
@@ -462,7 +481,38 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
     Ok(())
 }
 
-/// Doctor output for `triage export` (replaced by the real doctor in M4).
-fn doctor_text(_db: &Path) -> String {
-    "run `tsumugi doctor` for the current state".to_string()
+/// Doctor output for `triage export`, run in-process (never a subprocess).
+fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {
+    let logger = tsumugi::errors::Logger::from_env();
+    let ledger = tsumugi::errors::signatures_path();
+    match tsumugi::doctor::run(db, root, config, &logger, &ledger, false) {
+        Ok(diagnostics) => tsumugi::doctor::render(&diagnostics),
+        Err(err) => format!("doctor: failed ({err})"),
+    }
+}
+
+/// `doctor [--fix] [--json]`.
+fn run_doctor(
+    fix: bool,
+    json: bool,
+    root_override: Option<&str>,
+    db_path: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let db = db_path.unwrap_or_else(config::db_path);
+    let config = Config::load();
+    let cwd = std::env::current_dir()?;
+    let home = config::home_dir();
+    let (root, _) = project::resolve_project_root(root_override, &cwd, &home, &config);
+    let logger = tsumugi::errors::Logger::from_env();
+    let ledger = tsumugi::errors::signatures_path();
+    let diagnostics = tsumugi::doctor::run(&db, &root, &config, &logger, &ledger, fix)?;
+    if json {
+        println!("{}", tsumugi::doctor::render_json(&diagnostics));
+    } else {
+        println!("{}", tsumugi::doctor::render(&diagnostics));
+    }
+    if tsumugi::doctor::has_error(&diagnostics) {
+        std::process::exit(1);
+    }
+    Ok(())
 }

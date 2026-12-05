@@ -1327,13 +1327,14 @@ impl TodoServer {
             _ => return,
         };
         let root = self.resolve(None).ok().map(|(_, root, _)| root);
-        let args_str = args.and_then(crate::errors::normalize_args);
+        let normalized = args.and_then(crate::errors::normalize_args);
         self.logger.record(crate::errors::RecordInput {
             tool,
             code,
             message: &message,
             task_id: task_id.as_deref(),
-            args: args_str.as_deref(),
+            args: normalized.as_ref().map(|n| n.json.as_str()),
+            args_truncated: normalized.as_ref().map(|n| n.truncated).unwrap_or(false),
             project_root: root.as_deref(),
             backtrace: None,
             schema_version: self.store.schema_version(),

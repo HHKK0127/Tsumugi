@@ -21,6 +21,7 @@ fn record(logger: &Logger, tool: &str, code: ErrorCode, message: &str) {
         message,
         task_id: None,
         args: None,
+        args_truncated: false,
         project_root: None,
         backtrace: None,
         schema_version: 7,
@@ -37,6 +38,7 @@ fn sig_of(message: &str) -> String {
         task_id: None,
         backtrace: None,
         args: None,
+        args_truncated: false,
         project_root: None,
         sigv: 1,
         schema_version: 7,
@@ -77,7 +79,7 @@ fn distinct_failures_are_distinct() {
     let mut a = ErrorRecord {
         at: "t".into(), actor: "a".into(), tool: "x".into(), code: "INTERNAL".into(),
         message: "boom".into(), task_id: None, backtrace: Some("   0: crate::a::b\n      at ./src/a.rs:1:2".into()),
-        args: None, project_root: None, sigv: 1, schema_version: 7,
+        args: None, args_truncated: false, project_root: None, sigv: 1, schema_version: 7,
     };
     let sig_a = errors::signature(&a);
     a.backtrace = Some("   0: crate::c::d\n      at ./src/c.rs:9:9".into());
@@ -140,6 +142,7 @@ fn corrupt_ledger_is_recovered() {
 fn args_secrets_are_redacted() {
     let args = serde_json::json!({"token": "abc", "api_key": "xyz", "secret": "s", "title": "ok"});
     let normalized = errors::normalize_args(&args).unwrap();
+    let normalized = normalized.json;
     assert!(normalized.contains("\"***\""), "{normalized}");
     assert!(!normalized.contains("abc"));
     assert!(!normalized.contains("xyz"));
@@ -223,6 +226,7 @@ fn replay_fixture(dir: &Path, root: &Path) -> (String, std::path::PathBuf, std::
         message: "boom",
         task_id: Some("1"),
         args: Some(r#"{"task_ids":["1"]}"#),
+        args_truncated: false,
         project_root: Some(root.to_str().unwrap()),
         backtrace: None,
         schema_version: 7,
@@ -278,6 +282,7 @@ fn replay_fails_when_project_gone() {
         message: "boom",
         task_id: None,
         args: Some(r#"{"task_ids":["1"]}"#),
+        args_truncated: false,
         project_root: Some("/definitely/gone/project"),
         backtrace: None,
         schema_version: 7,
