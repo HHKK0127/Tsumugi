@@ -208,11 +208,19 @@ fn relates_is_symmetric() {
 
     // Both directions are stored, so each task sees the other.
     assert!(
-        store.relations(pid, &a).unwrap().contains(&b),
+        store
+            .relations(pid, &a)
+            .unwrap()
+            .iter()
+            .any(|(rp, rid)| *rp == pid && rid == &b),
         "forward link missing"
     );
     assert!(
-        store.relations(pid, &b).unwrap().contains(&a),
+        store
+            .relations(pid, &b)
+            .unwrap()
+            .iter()
+            .any(|(rp, rid)| *rp == pid && rid == &a),
         "backward link missing"
     );
 }
@@ -284,6 +292,106 @@ fn relation_activity_rows() {
         )
         .unwrap();
     assert_eq!(relation_activity(&store, pid), 1);
+}
+
+// B2-10: cross-project relates is stored four columns wide, both directions,
+// and doctor sees no asymmetry.
+#[test]
+fn cross_project_relates_is_four_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let store = Store::new(db::connect(&db).unwrap());
+    let p1 = store.ensure_project("/p1", None).unwrap();
+    let p2 = store.ensure_project("/p2", None).unwrap();
+    let a = add(&store, p1, "a"); // 1 in p1
+    add(&store, p2, "filler"); // 1 in p2
+    let b = add(&store, p2, "b"); // 2 in p2
+    store
+        .update_task(
+            p1,
+            &a,
+            TaskUpdate {
+                relates_add: vec![b.clone()],
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+
+    assert!(store
+        .relations(p1, &a)
+        .unwrap()
+        .iter()
+        .any(|(rp, rid)| *rp == p2 && rid == &b));
+    assert!(store
+        .relations(p2, &b)
+        .unwrap()
+        .iter()
+        .any(|(rp, rid)| *rp == p1 && rid == &a));
+
+    let logger = tsumugi::errors::Logger::with_path(dir.path().join("errors.log"));
+    let ledger = dir.path().join("errors.signatures.json");
+    let diags = tsumugi::doctor::run(
+        &db,
+        std::path::Path::new("/p1"),
+        &tsumugi::config::Config::default(),
+        &logger,
+        &ledger,
+        false,
+    )
+    .unwrap();
+    assert!(
+        !diags.iter().any(|d| d.code == "RELATION_ASYMMETRIC"),
+        "unexpected asymmetry"
+    );
+}
+
+// B2-11: superseding inherits the target's blockers, excluding the replacement.
+#[test]
+fn supersede_inherits_blockers() {
+    let store = store();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let x = add(&store, pid, "x");
+    let b = add(&store, pid, "b");
+    let a = add(&store, pid, "a");
+    store
+        .add_blockers(pid, &b, std::slice::from_ref(&x))
+        .unwrap();
+    store
+        .add_blockers(pid, &b, std::slice::from_ref(&a))
+        .unwrap();
+
+    let plan = plan::update(
+        &store,
+        pid,
+        &a,
+        UpdateRequest {
+            supersedes: Some(b.clone()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    assert!(
+        plan::render(&plan).contains("warn: inherited 1 blocker(s)"),
+        "{}",
+        plan::render(&plan)
+    );
+
+    store
+        .update_task(
+            pid,
+            &a,
+            TaskUpdate {
+                supersedes: Some(b.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let blockers = store.blockers_of(pid, &a).unwrap();
+    assert!(blockers.contains(&x), "x must be inherited");
+    assert!(!blockers.contains(&a), "self must be excluded");
 }
 
 /// Unused import guard.

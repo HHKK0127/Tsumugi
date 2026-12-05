@@ -627,8 +627,14 @@ impl Store {
         }
         if let Some(target) = &update.supersedes {
             let target = clean_ref(target);
-            supersede_task(&tx, project_id, task_id, &target)?;
-            log_relation(&tx, project_id, task_id, "supersedes", &target)?;
+            let (_warned, inherited) = supersede_task(&tx, project_id, task_id, &target)?;
+            log_relation(
+                &tx,
+                project_id,
+                task_id,
+                "supersedes",
+                &format!("#{target} inherited={inherited}"),
+            )?;
         }
         let mut changed: Vec<&str> = Vec::new();
         if update.title.is_some() {
@@ -2439,6 +2445,19 @@ impl Store {
         unresolved_blockers_conn(&conn, project_id, task_id)
     }
 
+    /// All direct blockers of a task (raw edges, not only unresolved ones).
+    pub fn blockers_of(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT blocker_id FROM task_blockers
+              WHERE project_id = ?1 AND task_id = ?2 ORDER BY blocker_id",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// The status of a task, or `None` if it does not exist.
     pub fn task_status(&self, project_id: i64, id: &str) -> Result<Option<String>> {
         let conn = self.lock();
@@ -2451,15 +2470,16 @@ impl Store {
             .optional()?)
     }
 
-    /// Informational `relates` links of a task (both directions are stored).
-    pub fn relations(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+    /// Informational `relates` links of a task as `(related_project_id, related_id)`.
+    pub fn relations(&self, project_id: i64, task_id: &str) -> Result<Vec<(i64, String)>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT related_id FROM task_relations
-              WHERE project_id = ?1 AND task_id = ?2 ORDER BY related_id",
+            "SELECT related_project_id, related_id FROM task_relations
+              WHERE project_id = ?1 AND task_id = ?2
+              ORDER BY related_project_id, related_id",
         )?;
         let rows = stmt
-            .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+            .query_map(params![project_id, task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -3349,28 +3369,46 @@ fn log_relation(
     Ok(())
 }
 
-/// Insert a symmetric `relates` pair (both directions) with `OR IGNORE`.
-fn add_relation(conn: &Connection, project_id: i64, task_id: &str, related_id: &str) -> Result<()> {
-    let related_project: Option<i64> = conn
+/// Resolve a related task's project. Same project wins; a unique other
+/// project is used; anything else is ambiguous.
+fn resolve_related(conn: &Connection, project_id: i64, related_id: &str) -> Result<i64> {
+    let here: Option<i64> = conn
         .query_row(
-            "SELECT project_id FROM tasks WHERE id = ?1 ORDER BY project_id LIMIT 1",
-            params![related_id],
+            "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, related_id],
             |r| r.get(0),
         )
         .optional()?;
-    let Some(related_project) = related_project else {
-        bail!("error: related task #{related_id} not found");
-    };
+    if here.is_some() {
+        return Ok(project_id);
+    }
+    let mut stmt =
+        conn.prepare("SELECT project_id FROM tasks WHERE id = ?1 ORDER BY project_id")?;
+    let projects: Vec<i64> = stmt
+        .query_map(params![related_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match projects.as_slice() {
+        [] => bail!("error: related task #{related_id} not found"),
+        [only] => Ok(*only),
+        _ => bail!("error: related id #{related_id} is ambiguous (exists in multiple projects)"),
+    }
+}
+
+/// Insert a symmetric `relates` pair (both directions, four columns each).
+fn add_relation(conn: &Connection, project_id: i64, task_id: &str, related_id: &str) -> Result<()> {
+    let related_project = resolve_related(conn, project_id, related_id)?;
     if related_project == project_id && task_id == related_id {
         bail!("error: cannot relate #{task_id} to itself");
     }
     conn.execute(
-        "INSERT OR IGNORE INTO task_relations(project_id, task_id, related_id) VALUES(?1, ?2, ?3)",
-        params![project_id, task_id, related_id],
+        "INSERT OR IGNORE INTO task_relations
+             (project_id, task_id, related_project_id, related_id) VALUES(?1, ?2, ?3, ?4)",
+        params![project_id, task_id, related_project, related_id],
     )?;
     conn.execute(
-        "INSERT OR IGNORE INTO task_relations(project_id, task_id, related_id) VALUES(?1, ?2, ?3)",
-        params![related_project, related_id, task_id],
+        "INSERT OR IGNORE INTO task_relations
+             (project_id, task_id, related_project_id, related_id) VALUES(?1, ?2, ?3, ?4)",
+        params![related_project, related_id, project_id, task_id],
     )?;
     Ok(())
 }
@@ -3381,18 +3419,25 @@ fn remove_relation(
     task_id: &str,
     related_id: &str,
 ) -> Result<()> {
+    let related_project = resolve_related(conn, project_id, related_id)?;
     conn.execute(
         "DELETE FROM task_relations
-          WHERE (project_id = ?1 AND task_id = ?2 AND related_id = ?3)
-             OR (task_id = ?3 AND related_id = ?2)",
-        params![project_id, task_id, related_id],
+          WHERE (project_id = ?1 AND task_id = ?2 AND related_project_id = ?3 AND related_id = ?4)
+             OR (project_id = ?3 AND task_id = ?4 AND related_project_id = ?1 AND related_id = ?2)",
+        params![project_id, task_id, related_project, related_id],
     )?;
     Ok(())
 }
 
-/// Archive `target` as superseded by `task_id`. Returns true when the target
-/// was `in_progress` (the caller should warn).
-fn supersede_task(conn: &Connection, project_id: i64, task_id: &str, target: &str) -> Result<bool> {
+/// Archive `target` as superseded by `task_id`, moving the target's blockers to
+/// `task_id` (excluding `task_id` itself). Returns `(was_in_progress,
+/// inherited_count)`.
+fn supersede_task(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    target: &str,
+) -> Result<(bool, usize)> {
     if task_id == target {
         bail!("error: cannot supersede #{task_id} with itself");
     }
@@ -3427,7 +3472,29 @@ fn supersede_task(conn: &Connection, project_id: i64, task_id: &str, target: &st
           WHERE project_id = ?3 AND id = ?4",
         params![task_id, now_iso(), project_id, target],
     )?;
-    Ok(warned)
+
+    // Inherit the target's blockers so the replacement is not falsely ready.
+    let blockers: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT blocker_id FROM task_blockers WHERE project_id = ?1 AND task_id = ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, target], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let mut inherited = 0usize;
+    for blocker in blockers {
+        if blocker == task_id || blocker == target {
+            continue;
+        }
+        inherited += conn.execute(
+            "INSERT OR IGNORE INTO task_blockers(project_id, task_id, blocker_id)
+             VALUES(?1, ?2, ?3)",
+            params![project_id, task_id, blocker],
+        )?;
+    }
+    Ok((warned, inherited))
 }
 
 fn add_blocker(conn: &Connection, project_id: i64, task_id: &str, blocker_id: &str) -> Result<()> {

@@ -505,13 +505,20 @@ fn migrate_v8(conn: &Connection) -> Result<()> {
                 WHERE defer_until IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_tasks_superseded ON tasks(project_id, superseded_by);
 
-            CREATE TABLE IF NOT EXISTS task_relations (
-                project_id INTEGER NOT NULL,
-                task_id    TEXT    NOT NULL,
-                related_id TEXT    NOT NULL,
-                PRIMARY KEY (project_id, task_id, related_id)
+            DROP TABLE IF EXISTS task_relations;
+            CREATE TABLE task_relations (
+                project_id         INTEGER NOT NULL,
+                task_id            TEXT    NOT NULL,
+                related_project_id INTEGER NOT NULL,
+                related_id         TEXT    NOT NULL,
+                PRIMARY KEY (project_id, task_id, related_project_id, related_id),
+                FOREIGN KEY (project_id, task_id)
+                    REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (related_project_id, related_id)
+                    REFERENCES tasks(project_id, id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS idx_relations_related ON task_relations(related_id);
+            CREATE INDEX IF NOT EXISTS idx_relations_related
+                ON task_relations(related_project_id, related_id);
             "#,
         )?;
 

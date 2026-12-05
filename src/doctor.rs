@@ -95,6 +95,7 @@ pub fn run(
     check_project_is_home(root, &mut diagnostics);
     check_export_parent(root, config, &mut diagnostics);
     check_stale(&conn, project_id, &mut diagnostics);
+    check_relations(&conn, &mut diagnostics);
     check_errors(logger, ledger_path, &mut diagnostics);
 
     if fix {
@@ -482,6 +483,28 @@ fn check_stale(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) {
             )
             .with_hint("purge them when you are sure"),
         );
+    }
+}
+
+fn check_relations(conn: &Connection, out: &mut Vec<Diagnostic>) {
+    let asym: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_relations r
+              WHERE NOT EXISTS (
+                SELECT 1 FROM task_relations s
+                 WHERE s.project_id = r.related_project_id
+                   AND s.task_id = r.related_id
+                   AND s.related_project_id = r.project_id
+                   AND s.related_id = r.task_id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if asym > 0 {
+        out.push(Diagnostic::warn(
+            "RELATION_ASYMMETRIC",
+            format!("{asym} relates row(s) without their reverse"),
+        ));
     }
 }
 

@@ -711,9 +711,15 @@ pub fn update(
         effective.assignee = None;
     }
 
-    // Superseding an in_progress task is allowed but flagged.
+    // Superseding an in_progress task is allowed but flagged; blockers of the
+    // target are inherited by the replacement.
     let mut warnings = Vec::new();
     if let Some(target) = &effective.supersedes {
+        let blockers = store.blockers_of(project_id, target)?;
+        let inherited = blockers.iter().filter(|b| b.as_str() != task_id).count();
+        if inherited > 0 {
+            warnings.push(format!("warn: inherited {inherited} blocker(s)"));
+        }
         if store.task_status(project_id, target)?.as_deref() == Some("in_progress") {
             warnings.push("warn: superseded an in_progress task".to_string());
         }
