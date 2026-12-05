@@ -65,6 +65,9 @@ struct AddTaskArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ListTasksArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     /// Filter to a single status or a comma-separated list (todo, in_progress, ...).
     #[serde(default)]
     status: Option<String>,
@@ -103,6 +106,9 @@ struct ProjectArg {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ActiveTasksArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     /// Maximum number of tasks to return (default 50; 0 = unlimited).
     #[serde(default)]
     limit: Option<usize>,
@@ -122,6 +128,9 @@ struct ActiveTasksArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct StatsArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     /// Output format: "markdown" (default) or "json".
     #[serde(default)]
     format: Option<String>,
@@ -193,6 +202,9 @@ struct ReadyArgs {
     /// Maximum tasks to return (default 20).
     #[serde(default)]
     limit: Option<usize>,
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -303,6 +315,9 @@ struct ImportCommentsArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct FindDuplicatesArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     /// Minimum similarity to report (default: the tuned suggest threshold).
     #[serde(default)]
     threshold: Option<f64>,
@@ -431,12 +446,18 @@ struct ViewsArgs {
     name: Option<String>,
     #[serde(default)]
     query: Option<String>,
+    /// Return the M5 output contract (single JSON object); only for `list`.
+    #[serde(default)]
+    json: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ActivityArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     /// Only entries for this task.
     #[serde(default)]
     task_id: Option<String>,
@@ -594,6 +615,17 @@ impl TodoServer {
             let total = tasks.len();
             let offset = args.offset.unwrap_or(0);
             let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+            if args.json {
+                let mut records = Vec::new();
+                flatten_records(&shown, &mut records);
+                return text_result(crate::output::render(
+                    crate::output::Mode::Json,
+                    &records,
+                    total,
+                    shown.len() < total,
+                    &[],
+                ));
+            }
             let mut body =
                 formatting::render_tree(&shown, Some(&format!("## View `{query}` in `{root}`")));
             if let Some(note) = paging_note(offset, shown.len(), total) {
@@ -625,6 +657,17 @@ impl TodoServer {
         let total = tasks.len();
         let offset = args.offset.unwrap_or(0);
         let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        if args.json {
+            let mut records = Vec::new();
+            flatten_records(&shown, &mut records);
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &records,
+                total,
+                shown.len() < total,
+                &[],
+            ));
+        }
         if wants_json(&args.format) {
             return json_result(json!({
                 "project": root,
@@ -668,6 +711,17 @@ impl TodoServer {
         let total = tasks.len();
         let offset = args.offset.unwrap_or(0);
         let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        if args.json {
+            let mut records = Vec::new();
+            flatten_records(&shown, &mut records);
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &records,
+                total,
+                shown.len() < total,
+                &[],
+            ));
+        }
         if wants_json(&args.format) {
             return json_result(json!({
                 "project": root,
@@ -1015,6 +1069,58 @@ impl TodoServer {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(50);
         let task_id = args.task_id.as_deref().map(clean_id);
+        if args.json {
+            let rows = self
+                .store
+                .activity(
+                    project_id,
+                    task_id.as_deref(),
+                    args.since.as_deref(),
+                    usize::MAX,
+                )
+                .map_err(internal)?;
+            let records: Vec<crate::output::Record> = rows
+                .iter()
+                .map(|row| {
+                    use serde_json::Value;
+                    crate::output::record(vec![
+                        ("at", Value::from(row.at.clone())),
+                        ("actor", Value::from(row.actor.clone())),
+                        ("action", Value::from(row.action.clone())),
+                        (
+                            "field",
+                            row.field.clone().map(Value::from).unwrap_or(Value::Null),
+                        ),
+                        (
+                            "old_value",
+                            row.old_value
+                                .clone()
+                                .map(Value::from)
+                                .unwrap_or(Value::Null),
+                        ),
+                        (
+                            "new_value",
+                            row.new_value
+                                .clone()
+                                .map(Value::from)
+                                .unwrap_or(Value::Null),
+                        ),
+                        (
+                            "task_id",
+                            row.task_id.clone().map(Value::from).unwrap_or(Value::Null),
+                        ),
+                    ])
+                })
+                .collect();
+            let (slice, total, truncated) = crate::output::paginate(records, Some(limit), None);
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &slice,
+                total,
+                truncated,
+                &[],
+            ));
+        }
         let rows = self
             .store
             .activity(project_id, task_id.as_deref(), args.since.as_deref(), limit)
@@ -1063,6 +1169,26 @@ impl TodoServer {
             }
             "list" => {
                 let rows = self.store.view_list(project_id).map_err(internal)?;
+                if args.json {
+                    let records: Vec<crate::output::Record> = rows
+                        .iter()
+                        .map(|(name, query)| {
+                            use serde_json::Value;
+                            crate::output::record(vec![
+                                ("name", Value::from(name.clone())),
+                                ("query", Value::from(query.clone())),
+                            ])
+                        })
+                        .collect();
+                    let total = records.len();
+                    return text_result(crate::output::render(
+                        crate::output::Mode::Json,
+                        &records,
+                        total,
+                        false,
+                        &[],
+                    ));
+                }
                 if rows.is_empty() {
                     return text_result("No saved views.");
                 }
@@ -1151,6 +1277,32 @@ impl TodoServer {
         let cfg = SimConfig::default();
         let threshold = args.threshold.unwrap_or(cfg.suggest_threshold);
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT);
+        if args.json {
+            let pairs = self
+                .store
+                .find_duplicates(project_id, &cfg, threshold, usize::MAX)
+                .map_err(internal)?;
+            let records: Vec<crate::output::Record> = pairs
+                .iter()
+                .map(|p| {
+                    use serde_json::Value;
+                    crate::output::record(vec![
+                        ("score", Value::from(p.score)),
+                        ("a", Value::from(p.a.clone())),
+                        ("b", Value::from(p.b.clone())),
+                        ("same_file", Value::from(p.same_file)),
+                    ])
+                })
+                .collect();
+            let (slice, total, truncated) = crate::output::paginate(records, Some(limit), None);
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &slice,
+                total,
+                truncated,
+                &[],
+            ));
+        }
         let pairs = self
             .store
             .find_duplicates(project_id, &cfg, threshold, limit)
@@ -1227,10 +1379,24 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(20);
-        let tasks = self
+        // Fetch everything so `total` is the real count; the default path then
+        // takes the first `limit` (identical to before).
+        let all = self
             .store
-            .ready_tasks(project_id, limit)
+            .ready_tasks(project_id, usize::MAX)
             .map_err(internal)?;
+        if args.json {
+            let records: Vec<crate::output::Record> = all.iter().map(task_record).collect();
+            let (slice, total, truncated) = crate::output::paginate(records, Some(limit), None);
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &slice,
+                total,
+                truncated,
+                &[],
+            ));
+        }
+        let tasks: Vec<_> = all.into_iter().take(limit).collect();
         if tasks.is_empty() {
             return text_result(format!("Nothing ready in `{root}`."));
         }
@@ -1247,6 +1413,26 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let data = self.store.stats(project_id).map_err(internal)?;
+        if args.json {
+            let mut records = Vec::new();
+            for (key, count) in &data.by_status {
+                records.push(stats_record("status", key, *count));
+            }
+            for (key, count) in &data.open_by_priority {
+                records.push(stats_record("priority", key, *count));
+            }
+            for (key, count) in &data.tags {
+                records.push(stats_record("tag", key, *count));
+            }
+            let total = records.len();
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &records,
+                total,
+                false,
+                &[],
+            ));
+        }
         if wants_json(&args.format) {
             return json_result(json!({"project": root, "stats": data}));
         }
@@ -1313,22 +1499,38 @@ impl TodoServer {
         Parameters(args): Parameters<ErrorsArgs>,
     ) -> Result<CallToolResult, McpError> {
         let limit = args.limit.unwrap_or(50);
+        let read_limit = if args.json { usize::MAX } else { limit };
         match self
             .logger
-            .read(args.since.as_deref(), args.code.as_deref(), limit)
+            .read(args.since.as_deref(), args.code.as_deref(), read_limit)
         {
             Ok(records) => {
                 if args.json {
-                    let text = records
+                    let recs: Vec<crate::output::Record> = records
                         .iter()
-                        .map(|r| serde_json::to_string(r).unwrap_or_default())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    text_result(if text.is_empty() {
-                        "no errors".to_string()
-                    } else {
-                        text
-                    })
+                        .map(|r| {
+                            use serde_json::Value;
+                            crate::output::record(vec![
+                                ("at", Value::from(r.at.clone())),
+                                ("code", Value::from(r.code.clone())),
+                                ("tool", Value::from(r.tool.clone())),
+                                (
+                                    "task_id",
+                                    r.task_id.clone().map(Value::from).unwrap_or(Value::Null),
+                                ),
+                                ("message", Value::from(r.message.clone())),
+                            ])
+                        })
+                        .collect();
+                    let (slice, total, truncated) =
+                        crate::output::paginate(recs, Some(limit), None);
+                    text_result(crate::output::render(
+                        crate::output::Mode::Json,
+                        &slice,
+                        total,
+                        truncated,
+                        &[],
+                    ))
                 } else {
                     text_result(crate::errors::render_human(&records))
                 }
@@ -1421,6 +1623,64 @@ fn text_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
 
 fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// A task as an ordered M5 output record (used by the `json` modes).
+fn task_record(task: &crate::models::Task) -> crate::output::Record {
+    use serde_json::Value;
+    crate::output::record(vec![
+        ("id", Value::from(task.id.clone())),
+        ("title", Value::from(task.title.clone())),
+        ("status", Value::from(task.status.clone())),
+        ("priority", Value::from(task.priority.clone())),
+        (
+            "due",
+            task.due.clone().map(Value::from).unwrap_or(Value::Null),
+        ),
+        (
+            "assignee",
+            task.assignee
+                .clone()
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "parent_id",
+            task.parent_id
+                .clone()
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        ),
+        ("tags", Value::from(task.tags.clone())),
+        ("created_at", Value::from(task.created_at.clone())),
+        ("updated_at", Value::from(task.updated_at.clone())),
+        (
+            "completed_at",
+            task.completed_at
+                .clone()
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        ),
+        ("version", Value::from(task.version)),
+    ])
+}
+
+/// A `stats` row: one `(dimension, key, count)`.
+fn stats_record(dimension: &str, key: &str, count: i64) -> crate::output::Record {
+    use serde_json::Value;
+    crate::output::record(vec![
+        ("dimension", Value::from(dimension)),
+        ("key", Value::from(key)),
+        ("count", Value::from(count)),
+    ])
+}
+
+/// Flatten a task tree into M5 records (parents first).
+fn flatten_records(tasks: &[crate::models::Task], out: &mut Vec<crate::output::Record>) {
+    for task in tasks {
+        out.push(task_record(task));
+        flatten_records(&task.children, out);
+    }
 }
 
 /// The first text block of a tool result (used for error logging).

@@ -1,0 +1,183 @@
+//! M5: the MCP `json: true` output contract.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use tsumugi::errors::{ErrorCode, Logger, RecordInput};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_tsumugi")
+}
+
+fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json::Value) -> String {
+    let mut child = Command::new(bin())
+        .env("TSUMUGI_DB", db)
+        .env("TSUMUGI_ERROR_LOG", log)
+        .current_dir(project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let init = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "t", "version": "1"}}
+    });
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": tool, "arguments": args}
+    });
+    writeln!(stdin, "{init}").unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(stdin, "{call}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+            if value.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                return value["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn run_cli(cwd: &Path, envs: &[(&str, &str)], args: &[&str]) -> String {
+    let mut cmd = Command::new(bin());
+    cmd.current_dir(cwd).args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let log = dir.path().join("errors.log");
+    (dir, db, log)
+}
+
+// ready: `json:true` returns the M5 envelope; default stays Markdown.
+#[test]
+fn ready_json_and_default() {
+    let (dir, db, log) = setup();
+    for title in ["a", "b"] {
+        call_tool(
+            dir.path(),
+            &db,
+            &log,
+            "add_task",
+            serde_json::json!({"title": title}),
+        );
+    }
+    let json = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "ready",
+        serde_json::json!({"json": true}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["total"], 2);
+    assert_eq!(value["truncated"], false);
+    let keys: Vec<&str> = value["records"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys[0], "id");
+    assert!(keys.contains(&"title"));
+
+    let default = call_tool(dir.path(), &db, &log, "ready", serde_json::json!({}));
+    assert!(default.contains("## Ready"), "{default}");
+}
+
+// stats / errors: json envelopes.
+#[test]
+fn stats_and_errors_json() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "a"}),
+    );
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "update_task",
+        serde_json::json!({"task_id": "1", "status": "nope", "dry_run": true}),
+    );
+
+    let stats = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "stats",
+        serde_json::json!({"json": true}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&stats).unwrap();
+    assert_eq!(value["v"], 1);
+    assert!(value["total"].as_u64().unwrap() >= 1);
+
+    let errors = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "errors",
+        serde_json::json!({"json": true}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&errors).unwrap();
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["total"], 1);
+    assert_eq!(value["records"][0]["code"], "VALIDATION");
+}
+
+// M5-11: MCP `json:true` equals CLI `--json` for the same explicit args.
+#[test]
+fn mcp_json_matches_cli_json() {
+    let (dir, db, log) = setup();
+    // One error record so `errors` has something to show.
+    Logger::with_path(&log).record(RecordInput {
+        tool: "merge_tasks",
+        code: ErrorCode::VersionConflict,
+        message: "conflict on #12",
+        task_id: Some("12"),
+        args: Some(r#"{"keep_id":"12"}"#),
+        args_truncated: false,
+        project_root: None,
+        backtrace: None,
+        schema_version: 7,
+    });
+    let envs = [
+        ("TSUMUGI_DB", db.to_str().unwrap()),
+        ("TSUMUGI_ERROR_LOG", log.to_str().unwrap()),
+    ];
+    let cli = run_cli(dir.path(), &envs, &["errors", "--json", "--limit", "50"]);
+    let mcp = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "errors",
+        serde_json::json!({"json": true, "limit": 50}),
+    );
+    assert_eq!(cli, mcp, "CLI --json and MCP json:true must match");
+    assert!(cli.contains("\"code\":\"VERSION_CONFLICT\""), "{cli}");
+}
