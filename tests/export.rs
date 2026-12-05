@@ -454,3 +454,40 @@ fn gid_capped_output_is_stable() {
     let second = export::export_markdown(&store, pid, &root, &cfg, false, false).unwrap();
     assert!(!second.changed, "capped output must be stable");
 }
+
+// The gid/idw header values are monotonic non-decreasing across re-exports
+// (they only shrink under `--reflow`). This keeps the "ids never get narrower"
+// property that used to be implied by the schema-level id invariants.
+#[test]
+fn gid_and_idw_never_shrink_without_reflow() {
+    fn header_value(content: &str, key: &str) -> usize {
+        content
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("<!-- {key}: ")))
+            .and_then(|rest| rest.trim_end_matches("-->").trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    let (store, _d, root, pid) = setup();
+    let cfg = Config::default();
+    for i in 0..9 {
+        add(&store, pid, &format!("task {i}"));
+    }
+    export::export_markdown(&store, pid, &root, &cfg, false, false).unwrap();
+    let first = std::fs::read_to_string(export_path(&root, &cfg)).unwrap();
+    let (mut gid, mut idw) = (header_value(&first, "gid"), header_value(&first, "idw"));
+
+    for batch in 0..3 {
+        for i in 0..40 {
+            add(&store, pid, &format!("batch {batch} task {i}"));
+        }
+        export::export_markdown(&store, pid, &root, &cfg, false, false).unwrap();
+        let content = std::fs::read_to_string(export_path(&root, &cfg)).unwrap();
+        let next_gid = header_value(&content, "gid");
+        let next_idw = header_value(&content, "idw");
+        assert!(next_gid >= gid, "gid shrank: {gid} -> {next_gid}");
+        assert!(next_idw >= idw, "idw shrank: {idw} -> {next_idw}");
+        gid = next_gid;
+        idw = next_idw;
+    }
+}

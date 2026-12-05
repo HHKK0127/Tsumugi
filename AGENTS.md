@@ -35,6 +35,11 @@ own.
 Acceptance items are numbered `B4-16-1` (part-item). **Never reuse a number**;
 retire a superseded item by marking it replaced, not by overwriting it.
 
+## Pending swaps
+
+- When B6 lands `claim`/`why`, update the MCP `instructions` in `src/server.rs`:
+  `start_task` -> `claim`, and point blocked reasons at `why`.
+
 ## Invariants
 
 `src/invariants.rs` is the single source of truth; `doctor --deep` and

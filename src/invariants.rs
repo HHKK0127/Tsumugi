@@ -161,6 +161,24 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     collect(
         conn,
         &mut out,
+        "SAVED_VIEW_DUPLICATE_NAME",
+        "SELECT project_id, MIN(name) FROM saved_views
+          GROUP BY project_id, lower(trim(name)) HAVING COUNT(*) > 1",
+        "delete or rename one of the colliding views",
+    )?;
+    check_saved_views_runnable(conn, &mut out)?;
+    collect(
+        conn,
+        &mut out,
+        "POSITION_DUPLICATE",
+        "SELECT project_id, MIN(id) FROM tasks
+          WHERE deleted_at IS NULL
+          GROUP BY project_id, COALESCE(parent_id, ''), position HAVING COUNT(*) > 1",
+        "run `tsumugi doctor --fix` (recomputes positions)",
+    )?;
+    collect(
+        conn,
+        &mut out,
         "SOURCE_ORPHAN",
         "SELECT s.project_id, s.task_id FROM task_sources s
           WHERE NOT EXISTS (
@@ -344,4 +362,73 @@ fn check_ready_no_blocked(conn: &Connection, out: &mut Vec<Violation>) -> Result
         }
     }
     Ok(())
+}
+
+/// A saved view's query is stored but has no execution engine yet, so this is
+/// a conservative structural check: a query that is empty, contains control
+/// characters, or has unbalanced quotes/brackets can never be valid under any
+/// grammar. When a view-execution language lands, replace this with a real
+/// parse/run and keep the same violation code.
+fn check_saved_views_runnable(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT project_id, name, query FROM saved_views")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (pid, name, query) in rows {
+        if let Some(reason) = query_unrunnable(&query) {
+            out.push(Violation::new(
+                "SAVED_VIEW_UNRUNNABLE",
+                pid,
+                format!("view {name:?}: {reason}"),
+                "re-save the view with a valid query",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `None` when the string is plausibly a query; `Some(reason)` otherwise.
+fn query_unrunnable(query: &str) -> Option<&'static str> {
+    if query.trim().is_empty() {
+        return Some("query is empty");
+    }
+    if query.chars().any(|c| c.is_control()) {
+        return Some("query contains a control character");
+    }
+    let mut depth = [0i32; 3];
+    let mut quote: Option<char> = None;
+    for c in query.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' => depth[0] += 1,
+            ')' => depth[0] -= 1,
+            '[' => depth[1] += 1,
+            ']' => depth[1] -= 1,
+            '{' => depth[2] += 1,
+            '}' => depth[2] -= 1,
+            _ => {}
+        }
+        if depth.iter().any(|d| *d < 0) {
+            return Some("unbalanced brackets");
+        }
+    }
+    if quote.is_some() {
+        return Some("unterminated quote");
+    }
+    if depth.iter().any(|d| *d != 0) {
+        return Some("unbalanced brackets");
+    }
+    None
 }

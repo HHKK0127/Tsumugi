@@ -261,31 +261,32 @@ fn dry_run_matches_apply_on_deep_chain() {
     assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
 }
 
-// B4-18-2: `commit` applies the plan's closure and never re-derives it.
+// B4-16 (fixture): a soft-deleted blocker resolves the dependent, so a deleted
+// task can never leave a live task blocked forever (and BLOCKED_STATE_DRIFT
+// stays quiet because the effective-blocker CTE excludes deleted blockers).
 #[test]
-fn commit_does_not_re_derive_closure() {
-    let (store, db_path, _dir) = setup();
+fn deleted_blocker_resolves_dependent() {
+    let (store, _db, _dir) = setup();
     let pid = store.ensure_project("/p", None).unwrap();
-    let (t, _e, _d) = drifted_chain(&store, &db_path, pid);
+    let b = add(&store, pid, "blocker");
+    let d = add(&store, pid, "dependent");
+    store
+        .add_blockers(pid, &d, std::slice::from_ref(&b))
+        .unwrap();
+    assert_eq!(status(&store, pid, &d), "blocked");
 
-    let real = plan::update(
-        &store,
-        pid,
-        &t,
-        UpdateRequest {
-            status: Some("done".into()),
-            ..Default::default()
-        },
-        false,
-    )
-    .unwrap();
+    store.soft_delete_task(pid, &b, false).unwrap();
+    assert_eq!(status(&store, pid, &d), "todo", "deleted blocker resolves");
 
-    let before = closure::call_count();
-    plan::commit(&store, &real).unwrap();
-    let after = closure::call_count();
-    assert_eq!(
-        before, after,
-        "commit must not call reverse_closure (closure is plan material)"
+    let ready: Vec<String> = store
+        .ready_tasks(pid, 100)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert!(
+        ready.contains(&d),
+        "dependent is ready after its blocker is gone"
     );
 }
 

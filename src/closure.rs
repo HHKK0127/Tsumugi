@@ -12,7 +12,6 @@
 //! the closure is reported as truncated so callers can warn instead of
 //! silently leaving stale `blocked`/`todo` states behind.
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
@@ -24,23 +23,19 @@ pub const RECOMPUTE_MAX_DEPTH: u8 = 16;
 /// Prefix of the warning emitted when the closure is truncated.
 pub const RECOMPUTE_TRUNCATED: &str = "warn: recompute truncated at 16";
 
-// Per-thread call counter (tests run in parallel; a global would cross-talk).
-thread_local! {
-    static CLOSURE_CALLS: Cell<usize> = const { Cell::new(0) };
-}
+/// Process-wide call counter. A global (not thread-local) so it is observable
+/// no matter which worker runs `commit`; tests that read it run in their own
+/// test binary so parallel tests cannot move it.
+static CLOSURE_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-/// A process-wide counter, kept only so a stray global use is detectable.
-static GLOBAL_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-/// How many times [`reverse_closure`] has run on this thread. Used by tests to
-/// prove that `apply` never re-derives the closure.
+/// How many times [`reverse_closure`] has run in this process.
 pub fn call_count() -> usize {
-    CLOSURE_CALLS.with(Cell::get)
+    CLOSURE_CALLS.load(Ordering::Relaxed)
 }
 
-/// Total calls across all threads (diagnostics only).
-pub fn global_call_count() -> usize {
-    GLOBAL_CALLS.load(Ordering::Relaxed)
+/// Reset the counter (tests only).
+pub fn reset_counter() {
+    CLOSURE_CALLS.store(0, Ordering::Relaxed);
 }
 
 /// A resolved recompute set.
@@ -67,8 +62,7 @@ pub fn truncated_warning(evaluated: usize) -> String {
 /// set. Every other deleted task is excluded; archived tasks are included
 /// because they still occupy their parent slot.
 pub fn reverse_closure(conn: &Connection, project_id: i64, seeds: &[String]) -> Result<Closure> {
-    CLOSURE_CALLS.with(|c| c.set(c.get() + 1));
-    GLOBAL_CALLS.fetch_add(1, Ordering::Relaxed);
+    CLOSURE_CALLS.fetch_add(1, Ordering::Relaxed);
     if seeds.is_empty() {
         return Ok(Closure::default());
     }
