@@ -1,0 +1,247 @@
+//! Shared operations used by both the MCP tools and the CLI.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use crate::comments;
+use crate::config::Config;
+use crate::store::{Store, Task};
+
+/// Comment keywords to match, falling back to the built-in defaults.
+pub fn effective_kinds(config: &Config) -> Vec<String> {
+    if config.comment_kinds.is_empty() {
+        comments::DEFAULT_KINDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        config.comment_kinds.clone()
+    }
+}
+
+/// Marker the pre-commit hook greps for. Changing this string silently breaks
+/// the hook, so it is a constant with a test pinning its value.
+pub const DEFERRED_MARKER: &str = "comments deferred";
+
+/// Sync TODO comments from git (or a full worktree scan) as a plan.
+///
+/// Builds a read-only plan, renders it for a dry run, or commits it (which
+/// writes one `sync` summary row) otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn sync(
+    store: &Store,
+    project_id: i64,
+    root: &Path,
+    config: &Config,
+    from: &str,
+    dry_run: bool,
+    paths: Option<&[String]>,
+    full: bool,
+) -> Result<String> {
+    let plan = crate::plan::sync(store, project_id, root, config, from, dry_run, paths, full)?;
+    if dry_run {
+        Ok(crate::plan::render(&plan))
+    } else {
+        let outcome = crate::plan::commit(store, &plan)?;
+        let mut out = crate::plan::summary(&plan, &outcome);
+        if let crate::plan::CommitOutcome::Sync { truncated, .. } = &outcome {
+            if *truncated > 0 {
+                out.push_str(&format!(
+                    "\nwarn: {truncated} {DEFERRED_MARKER}; run sync --full"
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Archive `done` tasks older than `config.auto_archive_days`, rendering the
+/// plan (a `dry-run` prefix when `dry_run`). Commits unless `dry_run`.
+pub fn auto_archive(
+    store: &Store,
+    project_id: i64,
+    config: &Config,
+    dry_run: bool,
+) -> Result<String> {
+    match config.auto_archive_days {
+        Some(days) => {
+            let plan = crate::plan::auto_archive(store, project_id, days, dry_run)?;
+            if dry_run {
+                return Ok(crate::plan::render(&plan));
+            }
+            let outcome = crate::plan::commit(store, &plan)?;
+            Ok(crate::plan::summary(&plan, &outcome))
+        }
+        None => Ok(if dry_run {
+            "dry-run\nauto_archive: 0 task(s)".to_string()
+        } else {
+            "auto_archive: 0 task(s)".to_string()
+        }),
+    }
+}
+
+/// Where the exported Markdown lives.
+pub fn export_path(root: &Path, config: &Config) -> PathBuf {
+    match &config.export_path {
+        Some(path) => PathBuf::from(path),
+        None => root.join("docs/todo.md"),
+    }
+}
+
+fn flatten(tasks: Vec<crate::store::Task>, out: &mut Vec<crate::store::Task>) {
+    for mut task in tasks {
+        let children = std::mem::take(&mut task.children);
+        out.push(task);
+        flatten(children, out);
+    }
+}
+
+// ---------------------------------------------------------------------- //
+// saved views (spec 3.6)
+// ---------------------------------------------------------------------- //
+#[derive(Default)]
+struct ViewQuery {
+    statuses: Vec<String>,
+    tags: Vec<String>,
+    owners: Vec<String>,
+    paths: Vec<String>,
+    words: Vec<String>,
+    excludes: Vec<String>,
+    flags: Vec<String>,
+}
+
+fn parse_query(query: &str) -> ViewQuery {
+    let mut parsed = ViewQuery::default();
+    for token in query.split_whitespace() {
+        if let Some(v) = token.strip_prefix("status:") {
+            parsed
+                .statuses
+                .extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_lowercase()));
+        } else if let Some(v) = token.strip_prefix("tag:") {
+            parsed.tags.extend(
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.trim_start_matches('#').to_lowercase()),
+            );
+        } else if let Some(v) = token.strip_prefix('@') {
+            parsed.owners.push(v.to_lowercase());
+        } else if let Some(v) = token.strip_prefix("path:") {
+            parsed.paths.push(v.to_string());
+        } else if let Some(v) = token.strip_prefix("is:") {
+            parsed.flags.push(v.to_lowercase());
+        } else if let Some(v) = token.strip_prefix('-') {
+            if !v.is_empty() {
+                parsed.excludes.push(v.to_lowercase());
+            }
+        } else {
+            parsed.words.push(token.to_lowercase());
+        }
+    }
+    parsed
+}
+
+/// Run a saved-view query string and return the matching tasks.
+pub fn run_view(store: &Store, project_id: i64, query: &str) -> Result<Vec<Task>> {
+    let parsed = parse_query(query);
+    let tree = store.list_tasks(project_id, None, None, true, None, false)?;
+    let mut all = Vec::new();
+    flatten(tree, &mut all);
+    all.sort_by(|a, b| a.id_sort.cmp(&b.id_sort));
+
+    let actor = crate::store::current_actor().to_lowercase();
+    let today = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let mut out = Vec::new();
+    for task in all {
+        if matches_query(store, project_id, &task, &parsed, &actor, &today)? {
+            out.push(task);
+        }
+    }
+    Ok(out)
+}
+
+fn matches_query(
+    store: &Store,
+    project_id: i64,
+    task: &Task,
+    query: &ViewQuery,
+    actor: &str,
+    today: &str,
+) -> Result<bool> {
+    if !query.statuses.is_empty() && !query.statuses.iter().any(|s| s == &task.status) {
+        return Ok(false);
+    }
+    if !query.tags.is_empty() && !task.tags.iter().any(|t| query.tags.contains(t)) {
+        return Ok(false);
+    }
+    if !query.owners.is_empty() {
+        let assignee = task.assignee.clone().unwrap_or_default().to_lowercase();
+        if !query.owners.iter().any(|o| o == &assignee) {
+            return Ok(false);
+        }
+    }
+    if !query.paths.is_empty() {
+        let files = store.task_source_files(project_id, &task.id)?;
+        if !query
+            .paths
+            .iter()
+            .any(|p| files.iter().any(|f| f.starts_with(p)))
+        {
+            return Ok(false);
+        }
+    }
+    let title = task.title.to_lowercase();
+    if !query.words.iter().all(|w| title.contains(w)) {
+        return Ok(false);
+    }
+    if query.excludes.iter().any(|w| title.contains(w)) {
+        return Ok(false);
+    }
+    for flag in &query.flags {
+        match flag.as_str() {
+            "overdue" => {
+                let overdue = task
+                    .due
+                    .as_deref()
+                    .map(|d| d < today)
+                    .unwrap_or(false);
+                if !overdue {
+                    return Ok(false);
+                }
+            }
+            "due" => {
+                let soon = (chrono::Utc::now().date_naive() + chrono::Duration::days(7))
+                    .format("%Y-%m-%d")
+                    .to_string();
+                match task.due.as_deref() {
+                    Some(due) if due <= soon.as_str() => {}
+                    _ => return Ok(false),
+                }
+            }
+            "stale" => {
+                if !store.task_has_missing_source(project_id, &task.id)? {
+                    return Ok(false);
+                }
+            }
+            "mine" => {
+                let assignee = task.assignee.clone().unwrap_or_default().to_lowercase();
+                if assignee != *actor {
+                    return Ok(false);
+                }
+            }
+            "new" => {
+                let week_ago = (chrono::Utc::now() - chrono::Duration::days(7))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                if task.created_at < week_ago {
+                    return Ok(false);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
+}

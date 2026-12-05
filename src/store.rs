@@ -1,0 +1,3000 @@
+//! All task read/write operations, backed by a shared SQLite connection.
+//!
+//! Writes run inside `BEGIN IMMEDIATE` transactions so that read-modify-write
+//! sequences are atomic, and every task carries a `version` column for
+//! optimistic locking. Deletion is soft (`deleted_at`) so it can be undone.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use anyhow::{anyhow, bail, Result};
+use chrono::{Duration, SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+pub use crate::models::Task;
+use crate::models::{now_iso, Note, Priority, Status, OPEN_STATUSES};
+use crate::similarity::{SimConfig, SimInput};
+
+/// Column list shared by every `SELECT` that feeds [`row_to_task`]. Keep the
+/// order in sync with that function.
+const COLUMNS: &str = "id, title, description, status, priority, due, assignee, parent_id, \
+                       position, created_at, updated_at, completed_at, version, deleted_at, \
+                       id_sort, merged_into, merged_from_status, merged_from_parent, \
+                       merged_from_sort, archived_reason";
+
+/// A project row plus its task counts.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProjectRow {
+    pub id: i64,
+    pub root: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub open_count: i64,
+    pub total_count: i64,
+}
+
+/// Fields that may be changed by [`Store::update_task`].
+#[derive(Default)]
+pub struct TaskUpdate {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub due: Option<String>,
+    pub assignee: Option<String>,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+    pub set_tags: Option<Vec<String>>,
+    pub position: Option<i64>,
+    pub blockers_add: Vec<String>,
+    pub blockers_remove: Vec<String>,
+}
+
+/// Result of an [`Store::update_task`] call.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum UpdateOutcome {
+    Updated(Task),
+    NotFound,
+    /// The caller's `expected_version` did not match; retry after re-reading.
+    Conflict { current_version: i64 },
+}
+
+/// Result of an [`Store::start_task`] call.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum StartOutcome {
+    Started(Task),
+    NotFound,
+    /// The task has open blockers; start is refused unless forced.
+    Blocked(Vec<String>),
+}
+
+/// Aggregated counts returned by [`Store::stats`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Stats {
+    pub total: i64,
+    pub open: i64,
+    pub done: i64,
+    pub archived: i64,
+    pub deleted: i64,
+    pub by_status: std::collections::BTreeMap<String, i64>,
+    pub open_by_priority: std::collections::BTreeMap<String, i64>,
+    pub tags: Vec<(String, i64)>,
+}
+
+/// High-level task store. Cheaply cloneable; the connection is shared.
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+    /// When false, per-operation activity logging is suppressed (used by
+    /// `sync`/`import`, which emit a single summary row instead).
+    logging: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Store {
+    pub fn new(conn: Connection) -> Self {
+        let store = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            logging: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        // Thin the activity log once at startup, if it has grown large.
+        if let Ok(conn) = store.conn.lock() {
+            let _ = maybe_thin_activity(&conn);
+        }
+        store
+    }
+
+    /// Enable or disable per-operation activity logging.
+    pub fn set_logging(&self, on: bool) {
+        self.logging.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn logging_on(&self) -> bool {
+        self.logging.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().expect("store mutex poisoned")
+    }
+
+    /// Log one activity row (no-op when logging is suppressed).
+    #[allow(clippy::too_many_arguments)]
+    fn log(
+        &self,
+        conn: &Connection,
+        project_id: i64,
+        task_id: Option<&str>,
+        action: &str,
+        field: Option<&str>,
+        old_value: Option<&str>,
+        new_value: Option<&str>,
+    ) -> Result<()> {
+        if !self.logging_on() {
+            return Ok(());
+        }
+        log_activity(conn, project_id, task_id, action, field, old_value, new_value, &now_iso())?;
+        maybe_thin_activity(conn)?;
+        Ok(())
+    }
+
+    /// Log a summary row unconditionally (used by `sync`/`import`).
+    pub fn log_event(
+        &self,
+        project_id: i64,
+        task_id: Option<&str>,
+        action: &str,
+        new_value: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.lock();
+        log_activity(&conn, project_id, task_id, action, None, None, new_value, &now_iso())?;
+        maybe_thin_activity(&conn)?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- //
+    // projects
+    // ---------------------------------------------------------------- //
+    /// Return the project id for *root*, creating the row on first use.
+    pub fn ensure_project(&self, root: &str, name: Option<&str>) -> Result<i64> {
+        let conn = self.lock();
+        if let Some(id) = conn
+            .query_row("SELECT id FROM projects WHERE root = ?1", [root], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let ts = now_iso();
+        let name = name
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| default_project_name(root));
+        conn.execute(
+            "INSERT INTO projects(root, name, created_at, updated_at) VALUES(?1, ?2, ?3, ?4)",
+            params![root, name, ts, ts],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT p.id, p.root, p.name, p.created_at, p.updated_at,
+                    (SELECT COUNT(*) FROM tasks t
+                      WHERE t.project_id = p.id AND t.deleted_at IS NULL
+                        AND t.status NOT IN ('done','archived')) AS open_count,
+                    (SELECT COUNT(*) FROM tasks t
+                      WHERE t.project_id = p.id AND t.deleted_at IS NULL) AS total_count
+               FROM projects p
+              ORDER BY p.updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ProjectRow {
+                    id: row.get(0)?,
+                    root: row.get(1)?,
+                    name: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                    open_count: row.get(5)?,
+                    total_count: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ---------------------------------------------------------------- //
+    // creation
+    // ---------------------------------------------------------------- //
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task(
+        &self,
+        project_id: i64,
+        title: &str,
+        description: Option<&str>,
+        status: Option<&str>,
+        priority: Option<&str>,
+        due: Option<&str>,
+        assignee: Option<&str>,
+        tags: &[String],
+        parent_id: Option<&str>,
+        note: Option<&str>,
+        source: Option<(&str, i64, &str, &str)>,
+    ) -> Result<Task> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("title must not be empty"));
+        }
+        let parsed_status = match status {
+            Some(value) => Status::parse(value).map_err(|e| anyhow!(e))?,
+            None => Status::Todo,
+        };
+        let parsed_priority = match priority {
+            Some(value) => Priority::parse(value).map_err(|e| anyhow!(e))?,
+            None => Priority::Medium,
+        };
+
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(parent) = parent_id {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, parent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(anyhow!("parent task {parent:?} not found"));
+            }
+        }
+
+        let task_id = match parent_id {
+            Some(parent) => next_child_id(&tx, project_id, parent)?,
+            None => next_top_id(&tx, project_id)?,
+        };
+        let ts = now_iso();
+        let position = next_position(&tx, project_id, parent_id)?;
+        let completed_at = parsed_status.is_done().then(|| ts.clone());
+
+        tx.execute(
+            "INSERT INTO tasks(project_id, id, id_sort, parent_id, title, description, status, priority,
+                               due, assignee, position, created_at, updated_at, completed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                project_id,
+                task_id,
+                crate::migrations::id_sort_key(&task_id),
+                parent_id,
+                title,
+                description,
+                parsed_status.as_str(),
+                parsed_priority.as_str(),
+                due,
+                assignee,
+                position,
+                ts,
+                ts,
+                completed_at,
+            ],
+        )?;
+        write_tags(&tx, project_id, &task_id, tags)?;
+        insert_alias(&tx, project_id, &task_id, title)?;
+        if let Some(body) = note {
+            tx.execute(
+                "INSERT INTO notes(project_id, task_id, body, created_at) VALUES(?1, ?2, ?3, ?4)",
+                params![project_id, task_id, body, ts],
+            )?;
+        }
+        if let Some((path, line, kind, raw_text)) = source {
+            let hash = comment_hash(path, raw_text);
+            tx.execute(
+                "INSERT OR IGNORE INTO task_sources
+                     (project_id, task_id, file, line, kind, hash, last_seen)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![project_id, task_id, path, line, kind, hash, ts],
+            )?;
+        }
+        self.log(&tx, project_id, Some(&task_id), "add", None, None, Some(title))?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        drop(guard);
+
+        self.get_task(project_id, &task_id)?
+            .ok_or_else(|| anyhow!("task vanished after insert"))
+    }
+
+    // ---------------------------------------------------------------- //
+    // reads
+    // ---------------------------------------------------------------- //
+    pub fn get_task(&self, project_id: i64, task_id: &str) -> Result<Option<Task>> {
+        let conn = self.lock();
+        let base = conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM tasks WHERE project_id = ?1 AND id = ?2"
+                ),
+                params![project_id, task_id],
+                row_to_task,
+            )
+            .optional()?;
+        match base {
+            Some(mut task) => {
+                task.tags = fetch_tags(&conn, project_id, &task.id)?;
+                task.notes = fetch_notes(&conn, project_id, &task.id)?;
+                Ok(Some(task))
+            }
+            None => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_tasks(
+        &self,
+        project_id: i64,
+        statuses: Option<&[String]>,
+        tag: Option<&str>,
+        include_done: bool,
+        parent_id: Option<&str>,
+        include_deleted: bool,
+    ) -> Result<Vec<Task>> {
+        let effective = normalise_statuses(statuses, include_done);
+        let conn = self.lock();
+
+        let mut sql = format!("SELECT {COLUMNS} FROM tasks WHERE project_id = ?1");
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id)];
+        if !include_deleted {
+            sql.push_str(" AND deleted_at IS NULL");
+        }
+        if let Some(statuses) = &effective {
+            let placeholders = (0..statuses.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            sql.push_str(&format!(" AND status IN ({placeholders})"));
+            for status in statuses {
+                args.push(Box::new(status.clone()));
+            }
+        }
+        if let Some(tag) = tag {
+            sql.push_str(&format!(
+                " AND id IN (SELECT task_id FROM tags WHERE project_id = ?1 AND tag = ?{})",
+                args.len() + 1
+            ));
+            args.push(Box::new(tag.to_string()));
+        }
+        sql.push_str(" ORDER BY position, id_sort");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        let mut tasks = stmt
+            .query_map(param_refs.as_slice(), row_to_task)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        for task in tasks.iter_mut() {
+            task.tags = fetch_tags(&conn, project_id, &task.id)?;
+            task.notes = fetch_notes(&conn, project_id, &task.id)?;
+        }
+
+        Ok(build_tree(tasks, parent_id))
+    }
+
+    pub fn get_active_tasks(&self, project_id: i64) -> Result<Vec<Task>> {
+        let open: Vec<String> = OPEN_STATUSES.iter().map(|s| s.to_string()).collect();
+        let tree = self.list_tasks(project_id, Some(&open), None, false, None, false)?;
+        let mut flat = flatten(tree);
+        flat.sort_by(|a, b| {
+            let pa = Priority::parse(&a.priority).map(|p| p.rank()).unwrap_or(9);
+            let pb = Priority::parse(&b.priority).map(|p| p.rank()).unwrap_or(9);
+            pa.cmp(&pb)
+                .then_with(|| {
+                    a.due
+                        .clone()
+                        .unwrap_or_else(|| "9999".into())
+                        .cmp(&b.due.clone().unwrap_or_else(|| "9999".into()))
+                })
+                .then_with(|| a.id_sort.cmp(&b.id_sort))
+        });
+        Ok(flat)
+    }
+
+    // ---------------------------------------------------------------- //
+    // mutations
+    // ---------------------------------------------------------------- //
+    /// Apply *update* to a task.
+    ///
+    /// When `expected_version` is `Some`, the write only succeeds if the task's
+    /// current version matches; otherwise [`UpdateOutcome::Conflict`] is
+    /// returned so the caller can re-read and retry.
+    pub fn update_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        update: TaskUpdate,
+        expected_version: Option<i64>,
+    ) -> Result<UpdateOutcome> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let current_version: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_version) = current_version else {
+            return Ok(UpdateOutcome::NotFound);
+        };
+        if let Some(expected) = expected_version {
+            if expected != current_version {
+                return Ok(UpdateOutcome::Conflict { current_version });
+            }
+        }
+
+        let ts = now_iso();
+        let mut sets: Vec<String> = vec!["updated_at = ?1".into(), "version = version + 1".into()];
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(ts.clone())];
+
+        if let Some(title) = &update.title {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(anyhow!("title must not be empty"));
+            }
+            sets.push(format!("title = ?{}", args.len() + 1));
+            args.push(Box::new(title.to_string()));
+        }
+        if let Some(description) = &update.description {
+            sets.push(format!("description = ?{}", args.len() + 1));
+            args.push(Box::new(opt_text(description)));
+        }
+        if let Some(priority) = &update.priority {
+            let parsed = Priority::parse(priority).map_err(|e| anyhow!(e))?;
+            sets.push(format!("priority = ?{}", args.len() + 1));
+            args.push(Box::new(parsed.as_str().to_string()));
+        }
+        if let Some(due) = &update.due {
+            sets.push(format!("due = ?{}", args.len() + 1));
+            args.push(Box::new(opt_text(due)));
+        }
+        if let Some(assignee) = &update.assignee {
+            sets.push(format!("assignee = ?{}", args.len() + 1));
+            args.push(Box::new(opt_text(assignee)));
+        }
+        if let Some(position) = update.position {
+            sets.push(format!("position = ?{}", args.len() + 1));
+            args.push(Box::new(position));
+        }
+        if let Some(status) = &update.status {
+            let parsed = Status::parse(status).map_err(|e| anyhow!(e))?;
+            sets.push(format!("status = ?{}", args.len() + 1));
+            args.push(Box::new(parsed.as_str().to_string()));
+            if parsed.is_done() {
+                sets.push(format!("completed_at = COALESCE(completed_at, ?{})", args.len() + 1));
+                args.push(Box::new(ts.clone()));
+            } else {
+                sets.push("completed_at = NULL".into());
+            }
+        }
+
+        let set_clause = sets.join(", ");
+        let project_idx = args.len() + 1;
+        let id_idx = args.len() + 2;
+        let version_idx = args.len() + 3;
+        args.push(Box::new(project_id));
+        args.push(Box::new(task_id.to_string()));
+        args.push(Box::new(current_version));
+        let param_refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        tx.execute(
+            &format!(
+                "UPDATE tasks SET {set_clause} \
+                  WHERE project_id = ?{project_idx} AND id = ?{id_idx} AND version = ?{version_idx}"
+            ),
+            param_refs.as_slice(),
+        )?;
+
+        if let Some(set_tags) = &update.set_tags {
+            tx.execute(
+                "DELETE FROM tags WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+            )?;
+            write_tags(&tx, project_id, task_id, set_tags)?;
+        }
+        write_tags(&tx, project_id, task_id, &update.add_tags)?;
+        for tag in &update.remove_tags {
+            tx.execute(
+                "DELETE FROM tags WHERE project_id = ?1 AND task_id = ?2 AND tag = ?3",
+                params![project_id, task_id, normalise_tag(tag)],
+            )?;
+        }
+        for blocker in &update.blockers_add {
+            add_blocker(&tx, project_id, task_id, &clean_ref(blocker))?;
+        }
+        for blocker in &update.blockers_remove {
+            tx.execute(
+                "DELETE FROM task_blockers
+                  WHERE project_id = ?1 AND task_id = ?2 AND blocker_id = ?3",
+                params![project_id, task_id, clean_ref(blocker)],
+            )?;
+        }
+        let mut changed: Vec<&str> = Vec::new();
+        if update.title.is_some() {
+            changed.push("title");
+        }
+        if update.description.is_some() {
+            changed.push("description");
+        }
+        if update.status.is_some() {
+            changed.push("status");
+        }
+        if update.priority.is_some() {
+            changed.push("priority");
+        }
+        if update.due.is_some() {
+            changed.push("due");
+        }
+        if update.assignee.is_some() {
+            changed.push("assignee");
+        }
+        if !update.add_tags.is_empty() || !update.remove_tags.is_empty() || update.set_tags.is_some() {
+            changed.push("tags");
+        }
+        if !update.blockers_add.is_empty() || !update.blockers_remove.is_empty() {
+            changed.push("blockers");
+        }
+        self.log(
+            &tx,
+            project_id,
+            Some(task_id),
+            "update",
+            None,
+            None,
+            Some(&changed.join(",")),
+        )?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        drop(guard);
+
+        Ok(UpdateOutcome::Updated(
+            self.get_task(project_id, task_id)?
+                .ok_or_else(|| anyhow!("task vanished after update"))?,
+        ))
+    }
+
+    /// Mark a task in progress, refusing when it has open blockers (spec 3.5).
+    ///
+    /// The blocker check and the status update run in the same `IMMEDIATE`
+    /// transaction so a concurrent completion cannot slip between them.
+    pub fn start_task(&self, project_id: i64, task_id: &str, force: bool) -> Result<StartOutcome> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(StartOutcome::NotFound);
+        }
+        if !force {
+            let blockers = unresolved_blockers_conn(&tx, project_id, task_id)?;
+            if !blockers.is_empty() {
+                return Ok(StartOutcome::Blocked(blockers));
+            }
+        }
+        let ts = now_iso();
+        tx.execute(
+            "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2, version = version + 1
+              WHERE project_id = ?3 AND id = ?4",
+            params![Status::InProgress.as_str(), ts, project_id, task_id],
+        )?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        drop(guard);
+        Ok(StartOutcome::Started(
+            self.get_task(project_id, task_id)?
+                .ok_or_else(|| anyhow!("task vanished after start"))?,
+        ))
+    }
+
+    /// Complete *task_id*; return the number of tasks affected.
+    ///
+    /// `reason` is recorded in the activity log when supplied (see spec 3.9).
+    pub fn complete_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        reason: Option<&str>,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = vec![task_id.to_string()];
+        if with_subtasks {
+            ids.extend(descendant_ids(&tx, project_id, task_id)?);
+        }
+        let ts = now_iso();
+        let mut affected = 0usize;
+        for id in &ids {
+            affected += tx.execute(
+                "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2,
+                                  version = version + 1
+                  WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
+                params![Status::Done.as_str(), ts, project_id, id],
+            )?;
+        }
+        if let Some(reason) = reason {
+            if !reason.trim().is_empty() {
+                self.log(&tx, project_id, Some(task_id), "complete", None, None, Some(reason))?;
+            } else {
+                self.log(&tx, project_id, Some(task_id), "complete", None, None, None)?;
+            }
+        } else {
+            self.log(&tx, project_id, Some(task_id), "complete", None, None, None)?;
+        }
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Move *task_id* (and optionally its descendants) to an arbitrary status.
+    ///
+    /// `completed_at` is stamped for `done`/`archived` and cleared otherwise,
+    /// which is what makes archive/unarchive round-trip cleanly.
+    pub fn set_status(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        status: Status,
+        with_subtasks: bool,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = vec![task_id.to_string()];
+        if with_subtasks {
+            ids.extend(descendant_ids(&tx, project_id, task_id)?);
+        }
+        let ts = now_iso();
+        let mut affected = 0usize;
+        for id in &ids {
+            affected += tx.execute(
+                "UPDATE tasks
+                    SET status = ?1,
+                        updated_at = ?2,
+                        version = version + 1,
+                        completed_at = CASE
+                            WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
+                            ELSE NULL
+                        END
+                  WHERE project_id = ?3 AND id = ?4",
+                params![status.as_str(), ts, project_id, id],
+            )?;
+        }
+        self.log(&tx, project_id, Some(task_id), "status", None, None, Some(status.as_str()))?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Soft-delete *task_id* (and optionally its descendants). Returns the
+    /// number of tasks marked deleted.
+    pub fn soft_delete_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = vec![task_id.to_string()];
+        if with_subtasks {
+            ids.extend(descendant_ids(&tx, project_id, task_id)?);
+        }
+        let ts = now_iso();
+        let affected = set_deleted_at(&tx, project_id, &ids, Some(&ts))?;
+        self.log(&tx, project_id, Some(task_id), "delete", None, None, None)?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Undo a soft delete and/or archive on *task_id* (and optionally its
+    /// descendants). Restored tasks become `todo` with no `archived_reason`.
+    pub fn restore_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = vec![task_id.to_string()];
+        if with_subtasks {
+            ids.extend(descendant_ids(&tx, project_id, task_id)?);
+        }
+        let ts = now_iso();
+        let mut affected = 0usize;
+        for id in &ids {
+            affected += tx.execute(
+                "UPDATE tasks
+                    SET deleted_at = NULL,
+                        archived_reason = NULL,
+                        status = CASE WHEN status = 'archived' THEN 'todo' ELSE status END,
+                        updated_at = ?1,
+                        version = version + 1
+                  WHERE project_id = ?2 AND id = ?3
+                    AND (deleted_at IS NOT NULL OR status = 'archived')",
+                params![ts, project_id, id],
+            )?;
+        }
+        self.log(&tx, project_id, Some(task_id), "restore", None, None, None)?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Permanently remove *task_id* (and optionally its descendants).
+    pub fn purge_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if with_subtasks {
+            let mut ids = vec![task_id.to_string()];
+            ids.extend(descendant_ids(&tx, project_id, task_id)?);
+            let ts = now_iso();
+            let mut deleted = 0usize;
+            // Delete descendants before ancestors so ON DELETE CASCADE does not
+            // remove a row just before we try to count it.
+            for id in ids.iter().rev() {
+                deleted += tx.execute(
+                    "DELETE FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                )?;
+            }
+            self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
+            touch_project(&tx, project_id, &ts)?;
+            tx.commit()?;
+            Ok(deleted)
+        } else {
+            tx.execute(
+                "UPDATE tasks SET parent_id = NULL WHERE project_id = ?1 AND parent_id = ?2",
+                params![project_id, task_id],
+            )?;
+            let deleted = tx.execute(
+                "DELETE FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+            )?;
+            self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
+            touch_project(&tx, project_id, &now_iso())?;
+            tx.commit()?;
+            Ok(deleted)
+        }
+    }
+
+    pub fn add_note(&self, project_id: i64, task_id: &str, body: &str) -> Result<Option<Note>> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let ts = now_iso();
+        tx.execute(
+            "INSERT INTO notes(project_id, task_id, body, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![project_id, task_id, body, ts],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET updated_at = ?1, version = version + 1
+              WHERE project_id = ?2 AND id = ?3",
+            params![ts, project_id, task_id],
+        )?;
+        self.log(
+            &tx,
+            project_id,
+            Some(task_id),
+            "note",
+            None,
+            None,
+            Some(&format!("len={}", body.chars().count())),
+        )?;
+        touch_project(&tx, project_id, &ts)?;
+        tx.commit()?;
+        Ok(Some(Note {
+            body: body.to_string(),
+            created_at: ts,
+        }))
+    }
+
+    pub fn has_source(&self, project_id: i64, path: &str, line: i64) -> Result<bool> {
+        let conn = self.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM task_sources
+                  WHERE project_id = ?1 AND file = ?2 AND line = ?3 LIMIT 1",
+                params![project_id, path, line],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// True when a source with this file + hash is already tracked.
+    pub fn source_exists(&self, project_id: i64, file: &str, hash: &str) -> Result<bool> {
+        let conn = self.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM task_sources
+                  WHERE project_id = ?1 AND file = ?2 AND hash = ?3 LIMIT 1",
+                params![project_id, file, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    // ---------------------------------------------------------------- //
+    // duplicate detection & merging
+    // ---------------------------------------------------------------- //
+    /// Return the task id registered for a normalised title, if any.
+    pub fn lookup_alias(&self, project_id: i64, title: &str) -> Result<Option<String>> {
+        let alias = crate::similarity::normalize(title);
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT task_id FROM task_aliases WHERE project_id = ?1 AND alias = ?2 LIMIT 1",
+                params![project_id, alias],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    // ---------------------------------------------------------------- //
+    // comment ingestion (shared by import_comments and sync_comments)
+    // ---------------------------------------------------------------- //
+    /// Classify a source comment: already tracked / duplicate title / new.
+    ///
+    /// Shared by `import_comments` and `sync_comments` so the same comment can
+    /// never be recorded through two different code paths.
+    pub fn plan_comment(&self, project_id: i64, file: &str, text: &str) -> Result<CommentPlan> {
+        let hash = comment_hash(file, text);
+        let conn = self.lock();
+        let tracked: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM task_sources
+                  WHERE project_id = ?1 AND file = ?2 AND hash = ?3 LIMIT 1",
+                params![project_id, file, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if tracked.is_some() {
+            return Ok(CommentPlan::AlreadyTracked);
+        }
+        let alias = crate::similarity::normalize(text);
+        if !alias.is_empty() {
+            if let Some(id) = conn
+                .query_row(
+                    "SELECT task_id FROM task_aliases WHERE project_id = ?1 AND alias = ?2 LIMIT 1",
+                    params![project_id, alias],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                return Ok(CommentPlan::Duplicate(id));
+            }
+        }
+        Ok(CommentPlan::New)
+    }
+
+    /// Create a task for a source comment (shared entry point).
+    pub fn add_comment_task(
+        &self,
+        project_id: i64,
+        file: &str,
+        line: i64,
+        kind: &str,
+        text: &str,
+    ) -> Result<String> {
+        let title = if text.trim().is_empty() {
+            format!("{kind} in {file}:{line}")
+        } else {
+            text.to_string()
+        };
+        let tags = vec!["imported".to_string(), kind.to_lowercase()];
+        let task = self.add_task(
+            project_id,
+            &title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &tags,
+            None,
+            None,
+            Some((file, line, kind, text)),
+        )?;
+        Ok(task.id)
+    }
+
+    /// Refresh `last_seen` (and line) for an existing source, clearing the
+    /// `missing_since` marker because the comment is present again.
+    pub fn refresh_source(
+        &self,
+        project_id: i64,
+        file: &str,
+        hash: &str,
+        line: i64,
+    ) -> Result<usize> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE task_sources SET last_seen = ?1, line = ?2, missing_since = NULL
+              WHERE project_id = ?3 AND file = ?4 AND hash = ?5",
+            params![now_iso(), line, project_id, file, hash],
+        )?;
+        Ok(n)
+    }
+
+    /// Mark a source as missing (`missing_since = now` if not already set).
+    pub fn mark_source_missing(&self, project_id: i64, file: &str, hash: &str) -> Result<usize> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE task_sources SET missing_since = COALESCE(missing_since, ?1)
+              WHERE project_id = ?2 AND file = ?3 AND hash = ?4",
+            params![now_iso(), project_id, file, hash],
+        )?;
+        Ok(n)
+    }
+
+    /// Read-only: which tasks are ready to archive, and which missing sources
+    /// have reappeared on disk (so `missing_since` can be cleared).
+    pub fn stale_plan(
+        &self,
+        project_id: i64,
+        root: &Path,
+        kinds: &[String],
+        stale_days: u32,
+    ) -> Result<StalePlan> {
+        let cutoff = (Utc::now() - Duration::days(stale_days as i64))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let conn = self.lock();
+
+        let sources: Vec<SourceRow> = {
+            let mut stmt = conn.prepare(
+                "SELECT task_id, file, hash, missing_since FROM task_sources WHERE project_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![project_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let tasks: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM tasks
+                  WHERE project_id = ?1 AND deleted_at IS NULL AND status != 'archived'",
+            )?;
+            let rows = stmt
+                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        use std::collections::HashMap;
+        let mut by_task: HashMap<&str, Vec<&SourceRow>> = HashMap::new();
+        for row in &sources {
+            by_task.entry(row.0.as_str()).or_default().push(row);
+        }
+
+        let mut rescan_cache: HashMap<(String, String), bool> = HashMap::new();
+        let mut stale: Vec<(String, String)> = Vec::new();
+        let mut cleared: Vec<(String, String)> = Vec::new();
+        for (task_id, title) in &tasks {
+            let Some(rows) = by_task.get(task_id.as_str()) else {
+                continue;
+            };
+            if rows.is_empty() {
+                continue;
+            }
+            let mut all_missing_stale = true;
+            for (_tid, file, hash, missing_since) in rows.iter() {
+                match missing_since {
+                    None => {
+                        all_missing_stale = false;
+                        break;
+                    }
+                    Some(m) if m.as_str() >= cutoff.as_str() => {
+                        all_missing_stale = false;
+                        break;
+                    }
+                    Some(_) => {
+                        let key = (file.clone(), hash.clone());
+                        let present = *rescan_cache
+                            .entry(key)
+                            .or_insert_with(|| file_contains_hash(root, file, hash, kinds));
+                        if present {
+                            cleared.push((file.clone(), hash.clone()));
+                            all_missing_stale = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if all_missing_stale {
+                stale.push((task_id.clone(), title.clone()));
+            }
+        }
+        Ok(StalePlan { stale, cleared })
+    }
+
+    /// Apply a stale plan: clear revived sources, then archive the given tasks.
+    pub fn apply_stale(
+        &self,
+        project_id: i64,
+        stale_ids: &[String],
+        cleared: &[(String, String)],
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ts = now_iso();
+        for (file, hash) in cleared {
+            tx.execute(
+                "UPDATE task_sources SET missing_since = NULL
+                  WHERE project_id = ?1 AND file = ?2 AND hash = ?3",
+                params![project_id, file, hash],
+            )?;
+        }
+        let mut affected = 0usize;
+        for id in stale_ids {
+            affected += tx.execute(
+                "UPDATE tasks SET status = 'archived', archived_reason = 'source_removed',
+                    updated_at = ?1, version = version + 1
+                  WHERE project_id = ?2 AND id = ?3",
+                params![ts, project_id, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Clear `missing_since` for one source (a comment that is present again).
+    pub fn clear_missing_source(&self, project_id: i64, file: &str, hash: &str) -> Result<usize> {
+        let conn = self.lock();
+        Ok(conn.execute(
+            "UPDATE task_sources SET missing_since = NULL
+              WHERE project_id = ?1 AND file = ?2 AND hash = ?3",
+            params![project_id, file, hash],
+        )?)
+    }
+
+    /// Title and `deleted_at` for one task (read-only).
+    pub fn task_brief(&self, project_id: i64, id: &str) -> Result<Option<(String, Option<String>)>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT title, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Title, status, `deleted_at` and `archived_reason` for one task (read-only).
+    #[allow(clippy::type_complexity)]
+    pub fn task_state(
+        &self,
+        project_id: i64,
+        id: &str,
+    ) -> Result<Option<(String, String, Option<String>, Option<String>)>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT title, status, deleted_at, archived_reason
+                   FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?)
+    }
+
+    /// Descendant ids of a task (read-only).
+    pub fn descendant_ids_of(&self, project_id: i64, id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        descendant_ids(&conn, project_id, id)
+    }
+
+    /// Descendants of a task as `(id, title)` (read-only).
+    pub fn descendants_of(&self, project_id: i64, id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        let ids = descendant_ids(&conn, project_id, id)?;
+        let mut out = Vec::with_capacity(ids.len());
+        for did in ids {
+            let title: String = conn.query_row(
+                "SELECT title FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, did],
+                |r| r.get(0),
+            )?;
+            out.push((did, title));
+        }
+        Ok(out)
+    }
+
+    /// Count what a hard purge would CASCADE-delete for `ids` (and descendants).
+    pub fn purge_counts(&self, project_id: i64, ids: &[String]) -> Result<PurgeCounts> {
+        let mut all: Vec<String> = ids.to_vec();
+        for id in ids {
+            all.extend(self.descendant_ids_of(project_id, id)?);
+        }
+        all.sort();
+        all.dedup();
+        let subtasks = all.len().saturating_sub(ids.len());
+        if all.is_empty() {
+            return Ok(PurgeCounts::default());
+        }
+        let placeholders = (0..all.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let conn = self.lock();
+        let count = |sql: &str| -> Result<usize> {
+            let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project_id];
+            for id in &all {
+                args.push(id);
+            }
+            let n: i64 = conn.query_row(sql, args.as_slice(), |r| r.get(0))?;
+            Ok(n as usize)
+        };
+        let sources = count(&format!(
+            "SELECT COUNT(*) FROM task_sources WHERE project_id = ?1 AND task_id IN ({placeholders})"
+        ))?;
+        let aliases = count(&format!(
+            "SELECT COUNT(*) FROM task_aliases WHERE project_id = ?1 AND task_id IN ({placeholders})"
+        ))?;
+        let blockers = count(&format!(
+            "SELECT COUNT(*) FROM task_blockers
+              WHERE project_id = ?1 AND (task_id IN ({placeholders}) OR blocker_id IN ({placeholders}))"
+        ))?;
+        let notes = count(&format!(
+            "SELECT COUNT(*) FROM notes WHERE project_id = ?1 AND task_id IN ({placeholders})"
+        ))?;
+        Ok(PurgeCounts {
+            sources,
+            aliases,
+            blockers,
+            notes,
+            subtasks,
+        })
+    }
+
+    /// Other live tasks that list one of `ids` as a blocker (would be unblocked).
+    pub fn task_unblocks(&self, project_id: i64, ids: &[String]) -> Result<Vec<(String, String)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT t.id, t.title FROM task_blockers b
+               JOIN tasks t ON t.project_id = b.project_id AND t.id = b.task_id
+              WHERE b.project_id = ?1 AND b.blocker_id IN ({placeholders})
+                AND t.deleted_at IS NULL
+              ORDER BY t.id_sort"
+        ))?;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project_id];
+        for id in ids {
+            args.push(id);
+        }
+        let rows = stmt
+            .query_map(args.as_slice(), |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Archive tasks whose every source is missing and has been for `stale_days`.
+    pub fn archive_stale(
+        &self,
+        project_id: i64,
+        root: &Path,
+        kinds: &[String],
+        stale_days: u32,
+        apply: bool,
+    ) -> Result<ArchiveOutcome> {
+        let plan = self.stale_plan(project_id, root, kinds, stale_days)?;
+        if !apply {
+            return Ok(ArchiveOutcome {
+                archived: plan.stale.len(),
+                cleared: plan.cleared.len(),
+            });
+        }
+        let ids: Vec<String> = plan.stale.iter().map(|(id, _)| id.clone()).collect();
+        let archived = self.apply_stale(project_id, &ids, &plan.cleared)?;
+        Ok(ArchiveOutcome {
+            archived,
+            cleared: plan.cleared.len(),
+        })
+    }
+
+    /// Move all sources of a renamed file.
+    pub fn rename_source_file(&self, project_id: i64, old: &str, new: &str) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO task_sources
+                 (project_id, task_id, file, line, kind, hash, last_seen)
+             SELECT project_id, task_id, ?1, line, kind, hash, last_seen
+               FROM task_sources WHERE project_id = ?2 AND file = ?3",
+            params![new, project_id, old],
+        )?;
+        let moved = tx.execute(
+            "DELETE FROM task_sources WHERE project_id = ?1 AND file = ?2",
+            params![project_id, old],
+        )?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Ids+titles+completion of `done` tasks completed before *cutoff* (read-only).
+    pub fn auto_archive_ids(
+        &self,
+        project_id: i64,
+        cutoff: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, completed_at FROM tasks
+              WHERE project_id = ?1 AND status = 'done' AND deleted_at IS NULL
+                AND completed_at IS NOT NULL AND completed_at < ?2
+              ORDER BY id_sort",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, cutoff], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Archive the given tasks (`archived_reason='auto'`) in one transaction.
+    ///
+    /// Returns the number actually updated; logs only when it is non-zero.
+    pub fn archive_tasks(&self, project_id: i64, ids: &[String]) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ts = now_iso();
+        let mut affected = 0usize;
+        for id in ids {
+            affected += tx.execute(
+                "UPDATE tasks SET status = 'archived', archived_reason = 'auto',
+                    updated_at = ?1, version = version + 1
+                  WHERE project_id = ?2 AND id = ?3 AND status = 'done'",
+                params![ts, project_id, id],
+            )?;
+        }
+        if affected > 0 {
+            self.log(
+                &tx,
+                project_id,
+                None,
+                "auto_archive",
+                None,
+                None,
+                Some(&format!("n={affected}")),
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Thin wrapper over the `auto_archive` plan (single query path; no drift).
+    pub fn auto_archive_done(&self, project_id: i64, days: u32, apply: bool) -> Result<usize> {
+        let plan = crate::plan::auto_archive(self, project_id, days, !apply)?;
+        if !apply {
+            return Ok(crate::plan::target_count(&plan));
+        }
+        match crate::plan::commit(self, &plan)? {
+            crate::plan::CommitOutcome::AutoArchive { archived } => Ok(archived),
+            _ => Ok(0),
+        }
+    }
+
+    /// Reconcile sources against a full scan of the worktree.
+    ///
+    /// Present sources are refreshed (and their `missing_since` cleared); absent
+    /// ones are marked missing. Returns the number of rows visited.
+    pub fn reconcile_sources(
+        &self,
+        project_id: i64,
+        seen: &HashSet<(String, String)>,
+        apply: bool,
+        paths: Option<&[String]>,
+    ) -> Result<usize> {
+        let in_scope = |file: &str| {
+            paths
+                .map(|prefixes| {
+                    prefixes
+                        .iter()
+                        .any(|p| file.starts_with(p.trim_end_matches('/')))
+                })
+                .unwrap_or(true)
+        };
+        let rows: Vec<(String, String, Option<String>)> = {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare("SELECT file, hash, missing_since FROM task_sources WHERE project_id = ?1")?;
+            let rows = stmt
+                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        // Sources that were missing but are present again (in scope only).
+        let cleared = rows
+            .iter()
+            .filter(|(file, hash, missing)| {
+                in_scope(file) && missing.is_some() && seen.contains(&(file.clone(), hash.clone()))
+            })
+            .count();
+        if !apply {
+            return Ok(cleared);
+        }
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ts = now_iso();
+        for (file, hash, _missing) in &rows {
+            // Leave out-of-scope sources untouched so a scoped sync never
+            // marks unrelated files stale.
+            if !in_scope(file) {
+                continue;
+            }
+            if seen.contains(&(file.clone(), hash.clone())) {
+                tx.execute(
+                    "UPDATE task_sources SET missing_since = NULL, last_seen = ?1
+                      WHERE project_id = ?2 AND file = ?3 AND hash = ?4",
+                    params![ts, project_id, file, hash],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE task_sources SET missing_since = COALESCE(missing_since, ?1)
+                      WHERE project_id = ?2 AND file = ?3 AND hash = ?4",
+                    params![ts, project_id, file, hash],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(cleared)
+    }
+
+    /// Read the activity log, newest first, scoped to a project.
+    pub fn activity(
+        &self,
+        project_id: i64,
+        task_id: Option<&str>,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ActivityRow>> {
+        let conn = self.lock();
+        let mut sql = String::from(
+            "SELECT at, actor, action, field, old_value, new_value, task_id
+               FROM activity_log WHERE project_id = ?1",
+        );
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id)];
+        if let Some(tid) = task_id {
+            sql.push_str(&format!(" AND task_id = ?{}", args.len() + 1));
+            args.push(Box::new(tid.to_string()));
+        }
+        if let Some(since) = since {
+            sql.push_str(&format!(" AND at >= ?{}", args.len() + 1));
+            args.push(Box::new(since.to_string()));
+        }
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT ?{}", args.len() + 1));
+        args.push(Box::new(limit as i64));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        let rows = stmt
+            .query_map(refs.as_slice(), |r| {
+                Ok(ActivityRow {
+                    at: r.get(0)?,
+                    actor: r.get(1)?,
+                    action: r.get(2)?,
+                    field: r.get(3)?,
+                    old_value: r.get(4)?,
+                    new_value: r.get(5)?,
+                    task_id: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ---------------------------------------------------------------- //
+    // saved views (spec 3.6)
+    // ---------------------------------------------------------------- //
+    pub fn view_save(&self, project_id: i64, name: &str, query: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO saved_views(project_id, name, query, created_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(project_id, name) DO UPDATE SET query = excluded.query",
+            params![project_id, name, query, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn view_list(&self, project_id: i64) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT name, query FROM saved_views WHERE project_id = ?1 ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn view_delete(&self, project_id: i64, name: &str) -> Result<usize> {
+        let conn = self.lock();
+        Ok(conn.execute(
+            "DELETE FROM saved_views WHERE project_id = ?1 AND name = ?2",
+            params![project_id, name],
+        )?)
+    }
+
+    pub fn view_get(&self, project_id: i64, name: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT query FROM saved_views WHERE project_id = ?1 AND name = ?2",
+                params![project_id, name],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    /// Source files attached to a task.
+    pub fn task_source_files(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT file FROM task_sources WHERE project_id = ?1 AND task_id = ?2 ORDER BY file",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// True when any source of a task is currently marked missing.
+    pub fn task_has_missing_source(&self, project_id: i64, task_id: &str) -> Result<bool> {
+        let conn = self.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM task_sources
+                  WHERE project_id = ?1 AND task_id = ?2 AND missing_since IS NOT NULL LIMIT 1",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Source `(file, line)` locations attached to a task.
+    pub fn task_source_locations(
+        &self,
+        project_id: i64,
+        task_id: &str,
+    ) -> Result<Vec<(String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT file, line FROM task_sources
+              WHERE project_id = ?1 AND task_id = ?2 ORDER BY file, line",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Remove every task in a project (used before a `replace` import).
+    pub fn clear_project(&self, project_id: i64) -> Result<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM tasks WHERE project_id = ?1", [project_id])?;
+        Ok(())
+    }
+
+    /// Insert a task with an explicit id (used by `import_markdown`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_task(        &self,
+        project_id: i64,
+        id: &str,
+        title: &str,
+        status: &str,
+        parent_id: Option<&str>,
+        due: Option<&str>,
+        assignee: Option<&str>,
+        priority: &str,
+    ) -> Result<()> {
+        let parsed_status = Status::parse(status).map_err(|e| anyhow!(e))?;
+        let parsed_priority = Priority::parse(priority).map_err(|e| anyhow!(e))?;
+        let ts = now_iso();
+        let completed_at = parsed_status.is_done().then(|| ts.clone());
+        let conn = self.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO tasks
+                (project_id, id, id_sort, parent_id, title, status, priority, due, assignee,
+                 position, created_at, updated_at, completed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
+            params![
+                project_id,
+                id,
+                crate::migrations::id_sort_key(id),
+                parent_id,
+                title,
+                parsed_status.as_str(),
+                parsed_priority.as_str(),
+                due,
+                assignee,
+                ts,
+                completed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Apply a parsed Markdown import in a single transaction.
+    ///
+    /// `replace` clears the project's tasks first (cascading to
+    /// `task_sources`/`task_aliases`/`task_blockers`); `saved_views` and —
+    /// critically — `activity_log` are preserved, and one `import` row is
+    /// recorded so the replacement can be traced.
+    pub fn apply_import(
+        &self,
+        project_id: i64,
+        replace: bool,
+        tasks: &[ImportedTask],
+    ) -> Result<()> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if replace {
+            tx.execute("DELETE FROM tasks WHERE project_id = ?1", params![project_id])?;
+        }
+        let ts = now_iso();
+        for task in tasks {
+            let parsed = Status::parse(&task.status).map_err(|e| anyhow!(e))?;
+            let completed_at = parsed.is_done().then(|| ts.clone());
+            tx.execute(
+                "INSERT OR REPLACE INTO tasks
+                    (project_id, id, id_sort, parent_id, title, status, priority, position,
+                     created_at, updated_at, completed_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'medium', 0, ?7, ?7, ?8)",
+                params![
+                    project_id,
+                    task.id,
+                    crate::migrations::id_sort_key(&task.id),
+                    task.parent_id,
+                    task.title,
+                    parsed.as_str(),
+                    ts,
+                    completed_at,
+                ],
+            )?;
+            for (file, line) in &task.sources {
+                let hash = crate::hash::sha1_hex(format!("import:{file}:{line:?}").as_bytes());
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_sources
+                         (project_id, task_id, file, line, kind, hash, last_seen)
+                     VALUES(?1, ?2, ?3, ?4, 'TODO', ?5, ?6)",
+                    params![project_id, task.id, file, line, hash, ts],
+                )?;
+            }
+        }
+        log_activity(
+            &tx,
+            project_id,
+            None,
+            "import",
+            None,
+            None,
+            Some(&format!("imported={}", tasks.len())),
+            &ts,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_tag(&self, project_id: i64, task_id: &str, tag: &str) -> Result<()> {
+        write_tags(&self.lock(), project_id, task_id, &[tag.to_string()])
+    }
+
+    pub fn attach_source_raw(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        file: &str,
+        line: Option<i64>,
+        kind: &str,
+        hash: &str,
+    ) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT OR IGNORE INTO task_sources
+                 (project_id, task_id, file, line, kind, hash, last_seen)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![project_id, task_id, file, line, kind, hash, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    fn load_sim_inputs(&self, project_id: i64) -> Result<Vec<(String, SimInput)>> {
+        let conn = self.lock();
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM tasks
+                  WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged','archived')",
+            )?;
+            let collected = stmt
+                .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            collected
+        };
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, title) in rows {
+            let tags: HashSet<String> = {
+                let mut stmt =
+                    conn.prepare("SELECT tag FROM tags WHERE project_id = ?1 AND task_id = ?2")?;
+                let rows = stmt
+                    .query_map(params![project_id, id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                rows
+            };
+            let files: HashSet<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT file FROM task_sources WHERE project_id = ?1 AND task_id = ?2",
+                )?;
+                let rows = stmt
+                    .query_map(params![project_id, id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                rows
+            };
+            out.push((
+                id,
+                SimInput {
+                    title,
+                    files,
+                    tags,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Score every task pair and return those at or above *threshold*,
+    /// highest score first, capped at *limit*.
+    pub fn find_duplicates(
+        &self,
+        project_id: i64,
+        cfg: &SimConfig,
+        threshold: f64,
+        limit: usize,
+    ) -> Result<Vec<DuplicatePair>> {
+        let inputs = self.load_sim_inputs(project_id)?;
+        let mut pairs = Vec::new();
+        for i in 0..inputs.len() {
+            for j in (i + 1)..inputs.len() {
+                let (id_a, a) = &inputs[i];
+                let (id_b, b) = &inputs[j];
+                if !crate::similarity::is_candidate(a, b) {
+                    continue;
+                }
+                let score = crate::similarity::similarity(a, b, cfg);
+                if score >= threshold {
+                    pairs.push(DuplicatePair {
+                        score,
+                        a: id_a.clone(),
+                        b: id_b.clone(),
+                        same_file: !a.files.is_disjoint(&b.files),
+                    });
+                }
+            }
+        }
+        pairs.sort_by(|x, y| {
+            y.score
+                .partial_cmp(&x.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| x.a.cmp(&y.a))
+                .then_with(|| x.b.cmp(&y.b))
+        });
+        pairs.truncate(limit);
+        Ok(pairs)
+    }
+
+    /// Read-only: validate a merge and capture everything `commit` will need.
+    ///
+    /// Capturing `merged_from_*` here (not at commit) prevents saving `'merged'`
+    /// as the previous status.
+    pub fn merge_materials(
+        &self,
+        project_id: i64,
+        keep_id: &str,
+        merge_ids: &[String],
+        due_policy: DuePolicy,
+        priority_policy: PriorityPolicy,
+    ) -> Result<MergeMaterials> {
+        if merge_ids.is_empty() {
+            bail!("merge_ids must not be empty");
+        }
+        if merge_ids.iter().any(|id| id == keep_id) {
+            bail!("keep_id {keep_id} must not appear in merge_ids");
+        }
+        let conn = self.lock();
+        let keep = self
+            .fetch_row(&conn, project_id, keep_id)?
+            .ok_or_else(|| anyhow!("keep task #{keep_id} not found"))?;
+        if keep.status == "merged" || keep.deleted_at.is_some() {
+            bail!("keep task #{keep_id} is merged or deleted");
+        }
+        for id in merge_ids {
+            if is_descendant(&conn, project_id, keep_id, id)? {
+                bail!("#{keep_id} is a descendant of #{id}; merge #{id} into #{keep_id} instead");
+            }
+        }
+
+        let keep_title = row_title(&conn, project_id, keep_id)?;
+        let keep_tags: HashSet<String> =
+            fetch_tags(&conn, project_id, keep_id)?.into_iter().collect();
+
+        let mut sources = Vec::new();
+        let mut notes_count = 0usize;
+        let mut children = Vec::new();
+        let mut tags_add: Vec<String> = Vec::new();
+        let mut aliases = Vec::new();
+        let mut from_status = Vec::new();
+        let mut from_parent = Vec::new();
+        let mut from_sort = Vec::new();
+        let mut merged_due: Vec<(String, String)> = Vec::new();
+        let mut merged_priority: Vec<String> = Vec::new();
+
+        for id in merge_ids {
+            let row = self
+                .fetch_row(&conn, project_id, id)?
+                .ok_or_else(|| anyhow!("merge task #{id} not found"))?;
+            if row.status == "merged" || row.deleted_at.is_some() {
+                bail!("merge task #{id} is already merged or deleted");
+            }
+            let title = row_title(&conn, project_id, id)?;
+            from_status.push((id.clone(), row.status.clone()));
+            from_parent.push((id.clone(), row.parent_id.clone()));
+            from_sort.push((id.clone(), row.id_sort.clone()));
+            aliases.push(crate::similarity::normalize(&title));
+
+            let mut stmt = conn.prepare(
+                "SELECT file, line, kind, hash FROM task_sources
+                  WHERE project_id = ?1 AND task_id = ?2",
+            )?;
+            sources.extend(
+                stmt.query_map(params![project_id, id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, Option<i64>, String, String)>>>()?,
+            );
+
+            notes_count += conn.query_row(
+                "SELECT COUNT(*) FROM notes WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, id],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM tasks WHERE project_id = ?1 AND parent_id = ?2 ORDER BY id_sort",
+            )?;
+            let kids = stmt
+                .query_map(params![project_id, id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            for (child, child_title) in kids {
+                let new_sort = format!(
+                    "{}.{}",
+                    keep.id_sort,
+                    crate::migrations::id_sort_key(last_segment(&child))
+                );
+                children.push((child, child_title, new_sort));
+            }
+
+            for tag in fetch_tags(&conn, project_id, id)? {
+                if !keep_tags.contains(&tag) && !tags_add.contains(&tag) {
+                    tags_add.push(tag);
+                }
+            }
+
+            if let Some(due) = &row.due {
+                merged_due.push((due.clone(), id.clone()));
+            }
+            merged_priority.push(row.priority.clone());
+        }
+
+        // due result + provenance
+        let (due_result, due_from) = match due_policy {
+            DuePolicy::Keep => (keep.due.clone(), None),
+            DuePolicy::Earliest | DuePolicy::Latest => {
+                let earliest = matches!(due_policy, DuePolicy::Earliest);
+                let mut best: Option<(String, String)> = None;
+                for (due, id) in &merged_due {
+                    best = match best {
+                        None => Some((due.clone(), id.clone())),
+                        Some((cur, cur_id)) => {
+                            if if earliest { due < &cur } else { due > &cur } {
+                                Some((due.clone(), id.clone()))
+                            } else {
+                                Some((cur, cur_id))
+                            }
+                        }
+                    };
+                }
+                let mut result = keep.due.clone();
+                let mut from = None;
+                if let Some((due, id)) = best {
+                    let take = match &result {
+                        None => true,
+                        Some(cur) => {
+                            if earliest {
+                                &due < cur
+                            } else {
+                                &due > cur
+                            }
+                        }
+                    };
+                    if take {
+                        result = Some(due);
+                        from = Some(id);
+                    }
+                }
+                (result, from)
+            }
+        };
+
+        let priority_result = match priority_policy {
+            PriorityPolicy::Keep => keep.priority.clone(),
+            PriorityPolicy::Max => {
+                let mut best = keep.priority.clone();
+                for priority in &merged_priority {
+                    if priority_rank(priority) < priority_rank(&best) {
+                        best = priority.clone();
+                    }
+                }
+                best
+            }
+        };
+
+        Ok(MergeMaterials {
+            project_id,
+            keep_id: keep_id.to_string(),
+            keep_title,
+            keep_sort: keep.id_sort.clone(),
+            keep_due: keep.due.clone(),
+            keep_priority: keep.priority.clone(),
+            merge_ids: merge_ids.to_vec(),
+            due_policy,
+            priority_policy,
+            sources,
+            notes_count,
+            children,
+            tags_add,
+            due_result,
+            due_from,
+            priority_result,
+            aliases,
+            from_status,
+            from_parent,
+            from_sort,
+            now: now_iso(),
+        })
+    }
+
+    /// Apply captured merge materials (single transaction; re-validates).
+    pub fn merge_apply(&self, materials: &MergeMaterials) -> Result<usize> {
+        let project_id = materials.project_id;
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        // Re-validate inside the transaction (plan-to-commit drift).
+        match self.fetch_row(&tx, project_id, &materials.keep_id)? {
+            Some(row) if row.status != "merged" && row.deleted_at.is_none() => {}
+            _ => bail!(
+                "keep task #{} is merged, deleted, or missing",
+                materials.keep_id
+            ),
+        }
+        for id in &materials.merge_ids {
+            match self.fetch_row(&tx, project_id, id)? {
+                Some(row) if row.status != "merged" && row.deleted_at.is_none() => {}
+                _ => bail!("merge task #{id} is already merged, deleted, or missing"),
+            }
+        }
+
+        // 1. reparent children (using captured sort keys).
+        for (child, _title, new_sort) in &materials.children {
+            tx.execute(
+                "UPDATE tasks SET parent_id = ?1, id_sort = ?2, version = version + 1
+                  WHERE project_id = ?3 AND id = ?4",
+                params![materials.keep_id, new_sort, project_id, child],
+            )?;
+            recompute_subtree(&tx, project_id, child)?;
+        }
+
+        // 2. move sources (from the captured rows).
+        let mut moved = 0usize;
+        for (file, line, kind, hash) in &materials.sources {
+            moved += tx.execute(
+                "INSERT OR IGNORE INTO task_sources
+                     (project_id, task_id, file, line, kind, hash, last_seen)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![project_id, materials.keep_id, file, line, kind, hash, materials.now],
+            )?;
+        }
+        for id in &materials.merge_ids {
+            tx.execute(
+                "DELETE FROM task_sources WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, id],
+            )?;
+            // 3. notes, prefixed with the source task.
+            tx.execute(
+                "INSERT INTO notes(project_id, task_id, body, created_at)
+                 SELECT project_id, ?1, '[from #' || task_id || '] ' || body, created_at
+                   FROM notes WHERE project_id = ?2 AND task_id = ?3",
+                params![materials.keep_id, project_id, id],
+            )?;
+            tx.execute(
+                "DELETE FROM notes WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, id],
+            )?;
+            // 4. tags (union).
+            tx.execute(
+                "INSERT OR IGNORE INTO tags(project_id, task_id, tag)
+                 SELECT project_id, ?1, tag FROM tags WHERE project_id = ?2 AND task_id = ?3",
+                params![materials.keep_id, project_id, id],
+            )?;
+            tx.execute(
+                "DELETE FROM tags WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, id],
+            )?;
+        }
+
+        // 5. mark merged with the captured previous state.
+        for id in &materials.merge_ids {
+            let old_status = materials
+                .from_status
+                .iter()
+                .find(|(mid, _)| mid == id)
+                .map(|(_, status)| status.clone())
+                .unwrap_or_else(|| "todo".to_string());
+            let old_parent = materials
+                .from_parent
+                .iter()
+                .find(|(mid, _)| mid == id)
+                .and_then(|(_, parent)| parent.clone());
+            let old_sort = materials
+                .from_sort
+                .iter()
+                .find(|(mid, _)| mid == id)
+                .map(|(_, sort)| sort.clone())
+                .unwrap_or_else(|| crate::migrations::id_sort_key(id));
+            tx.execute(
+                "UPDATE tasks SET status = 'merged', merged_into = ?1,
+                    merged_from_status = ?2, merged_from_parent = ?3, merged_from_sort = ?4,
+                    updated_at = ?5, version = version + 1
+                  WHERE project_id = ?6 AND id = ?7",
+                params![materials.keep_id, old_status, old_parent, old_sort, materials.now, project_id, id],
+            )?;
+        }
+
+        // 6. aliases.
+        for alias in &materials.aliases {
+            if !alias.is_empty() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_aliases(project_id, alias, task_id) VALUES(?1, ?2, ?3)",
+                    params![project_id, alias, materials.keep_id],
+                )?;
+            }
+        }
+
+        // 7. reconcile keep's priority / due.
+        if materials.priority_policy == PriorityPolicy::Max {
+            tx.execute(
+                "UPDATE tasks SET priority = ?1, version = version + 1, updated_at = ?2
+                  WHERE project_id = ?3 AND id = ?4",
+                params![materials.priority_result, materials.now, project_id, materials.keep_id],
+            )?;
+        }
+        if materials.due_result != materials.keep_due {
+            tx.execute(
+                "UPDATE tasks SET due = ?1, version = version + 1, updated_at = ?2
+                  WHERE project_id = ?3 AND id = ?4",
+                params![materials.due_result, materials.now, project_id, materials.keep_id],
+            )?;
+        }
+
+        // 8. activity.
+        self.log(
+            &tx,
+            project_id,
+            Some(&materials.keep_id),
+            "merge",
+            None,
+            None,
+            Some(&materials.merge_ids.join(",")),
+        )?;
+        touch_project(&tx, project_id, &materials.now)?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Merge *merge_ids* into *keep_id* (spec 3.1). `dry_run` computes the
+    /// report without committing.
+    pub fn merge_tasks(
+        &self,
+        project_id: i64,
+        keep_id: &str,
+        merge_ids: &[String],
+        due_policy: DuePolicy,
+        priority_policy: PriorityPolicy,
+        dry_run: bool,
+    ) -> Result<MergeReport> {
+        let materials =
+            self.merge_materials(project_id, keep_id, merge_ids, due_policy, priority_policy)?;
+        let moved_sources = if dry_run {
+            materials.sources.len()
+        } else {
+            self.merge_apply(&materials)?
+        };
+        Ok(MergeReport {
+            keep: keep_id.to_string(),
+            merged: merge_ids.to_vec(),
+            moved_sources,
+            dry_run,
+        })
+    }
+
+    /// Undo a merge (spec 3.1).
+    pub fn unmerge(&self, project_id: i64, task_id: &str) -> Result<bool> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(row) = self.fetch_row(&tx, project_id, task_id)? else {
+            return Ok(false);
+        };
+        if row.merged_into.is_none() {
+            return Ok(false);
+        }
+
+        // Restore status: fall back to 'todo' if the stored status is itself
+        // 'merged' (a double merge).
+        let status = match row.merged_from_status.as_deref() {
+            Some(value) if value != "merged" => value.to_string(),
+            _ => "todo".to_string(),
+        };
+        // Restore to the old parent only if it still exists and is live;
+        // otherwise fall back to the root.
+        let mut parent = row.merged_from_parent.clone();
+        if let Some(p) = &parent {
+            let live = matches!(
+                self.fetch_row(&tx, project_id, p)?,
+                Some(r) if r.status != "merged" && r.deleted_at.is_none()
+            );
+            if !live {
+                parent = None;
+            }
+        }
+        let sort = if parent.is_none() {
+            crate::migrations::id_sort_key(task_id)
+        } else {
+            row.merged_from_sort
+                .clone()
+                .unwrap_or_else(|| crate::migrations::id_sort_key(task_id))
+        };
+
+        tx.execute(
+            "UPDATE tasks SET status = ?1, parent_id = ?2, id_sort = ?3,
+                merged_into = NULL, merged_from_status = NULL,
+                merged_from_parent = NULL, merged_from_sort = NULL,
+                updated_at = ?4, version = version + 1
+              WHERE project_id = ?5 AND id = ?6",
+            params![status, parent, sort, now_iso(), project_id, task_id],
+        )?;
+        recompute_subtree(&tx, project_id, task_id)?;
+        self.log(&tx, project_id, Some(task_id), "unmerge", None, None, None)?;
+        touch_project(&tx, project_id, &now_iso())?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn fetch_row(
+        &self,
+        conn: &Connection,
+        project_id: i64,
+        task_id: &str,
+    ) -> Result<Option<RowLite>> {
+        Ok(conn
+            .query_row(
+                "SELECT status, priority, due, parent_id, id_sort, deleted_at, merged_into,
+                        merged_from_status, merged_from_parent, merged_from_sort
+                   FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| {
+                    Ok(RowLite {
+                        status: r.get(0)?,
+                        priority: r.get(1)?,
+                        due: r.get(2)?,
+                        parent_id: r.get(3)?,
+                        id_sort: r.get(4)?,
+                        deleted_at: r.get(5)?,
+                        merged_into: r.get(6)?,
+                        merged_from_status: r.get(7)?,
+                        merged_from_parent: r.get(8)?,
+                        merged_from_sort: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    // ---------------------------------------------------------------- //
+    // dependencies (blockers) & ready
+    // ---------------------------------------------------------------- //
+    /// Blockers of *task_id* whose own status is still open.
+    pub fn unresolved_blockers(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        unresolved_blockers_conn(&conn, project_id, task_id)
+    }
+
+    /// Add dependency edges, rejecting self-references and cycles.
+    pub fn add_blockers(&self, project_id: i64, task_id: &str, blockers: &[String]) -> Result<()> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for blocker in blockers {
+            add_blocker(&tx, project_id, task_id, &clean_ref(blocker))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove dependency edges.
+    pub fn remove_blockers(&self, project_id: i64, task_id: &str, blockers: &[String]) -> Result<()> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for blocker in blockers {
+            tx.execute(
+                "DELETE FROM task_blockers
+                  WHERE project_id = ?1 AND task_id = ?2 AND blocker_id = ?3",
+                params![project_id, task_id, clean_ref(blocker)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tasks that are `todo`, live, and not blocked by an open task (spec 3.5).
+    pub fn ready_tasks(&self, project_id: i64, limit: usize) -> Result<Vec<Task>> {
+        let conn = self.lock();
+        let sql = format!(
+            "SELECT {COLUMNS} FROM tasks
+              WHERE project_id = ?1 AND status = 'todo' AND deleted_at IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM task_blockers b
+                      JOIN tasks bt ON bt.project_id = b.project_id AND bt.id = b.blocker_id
+                     WHERE b.project_id = tasks.project_id AND b.task_id = tasks.id
+                       AND bt.deleted_at IS NULL
+                       AND bt.status NOT IN ('done','archived','merged'))
+              ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                                    WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
+                       COALESCE(due, '9999'), id_sort
+              LIMIT ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut tasks = stmt
+            .query_map(params![project_id, limit as i64], row_to_task)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for task in tasks.iter_mut() {
+            task.tags = fetch_tags(&conn, project_id, &task.id)?;
+            task.notes = fetch_notes(&conn, project_id, &task.id)?;
+        }
+        Ok(tasks)
+    }
+
+    // ---------------------------------------------------------------- //
+    // statistics
+    // ---------------------------------------------------------------- //
+    pub fn stats(&self, project_id: i64) -> Result<Stats> {
+        let conn = self.lock();
+        let by_status = collect_counts(
+            &conn,
+            "SELECT status, COUNT(*) FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL GROUP BY status",
+            project_id,
+        )?;
+        let open_by_priority = collect_counts(
+            &conn,
+            "SELECT priority, COUNT(*) FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL
+                AND status NOT IN ('done','archived') GROUP BY priority",
+            project_id,
+        )?;
+        let mut tags = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT tag, COUNT(*) AS n FROM tags
+                  WHERE project_id = ?1
+                    AND task_id IN (SELECT id FROM tasks WHERE project_id = ?1 AND deleted_at IS NULL)
+                  GROUP BY tag ORDER BY n DESC, tag",
+            )?;
+            let rows = stmt.query_map([project_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (tag, count) = row?;
+                tags.push((tag, count));
+            }
+        }
+        let deleted: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND deleted_at IS NOT NULL",
+            [project_id],
+            |r| r.get(0),
+        )?;
+
+        let total: i64 = by_status.values().sum();
+        let open = OPEN_STATUSES
+            .iter()
+            .map(|s| by_status.get(*s).copied().unwrap_or(0))
+            .sum();
+        Ok(Stats {
+            total,
+            open,
+            done: by_status.get("done").copied().unwrap_or(0),
+            archived: by_status.get("archived").copied().unwrap_or(0),
+            deleted,
+            by_status,
+            open_by_priority,
+            tags,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------- //
+// helpers
+// ---------------------------------------------------------------------- //
+fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        status: row.get(3)?,
+        priority: row.get(4)?,
+        due: row.get(5)?,
+        assignee: row.get(6)?,
+        parent_id: row.get(7)?,
+        position: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        completed_at: row.get(11)?,
+        version: row.get(12)?,
+        deleted_at: row.get(13)?,
+        id_sort: row.get(14)?,
+        merged_into: row.get(15)?,
+        merged_from_status: row.get(16)?,
+        merged_from_parent: row.get(17)?,
+        merged_from_sort: row.get(18)?,
+        archived_reason: row.get(19)?,
+        tags: Vec::new(),
+        notes: Vec::new(),
+        children: Vec::new(),
+    })
+}
+
+fn collect_counts(
+    conn: &Connection,
+    sql: &str,
+    project_id: i64,
+) -> Result<std::collections::BTreeMap<String, i64>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([project_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut out = std::collections::BTreeMap::new();
+    for row in rows {
+        let (key, count) = row?;
+        out.insert(key, count);
+    }
+    Ok(out)
+}
+
+fn fetch_tags(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT tag FROM tags WHERE project_id = ?1 AND task_id = ?2 ORDER BY tag")?;
+    let rows = stmt
+        .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn fetch_notes(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<Note>> {
+    let mut stmt = conn.prepare(
+        "SELECT body, created_at FROM notes WHERE project_id = ?1 AND task_id = ?2 ORDER BY id",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |r| {
+        Ok(Note {
+            body: r.get(0)?,
+            created_at: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn write_tags(conn: &Connection, project_id: i64, task_id: &str, tags: &[String]) -> Result<()> {
+    for tag in tags {
+        let normalised = normalise_tag(tag);
+        if normalised.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO tags(project_id, task_id, tag) VALUES(?1, ?2, ?3)",
+            params![project_id, task_id, normalised],
+        )?;
+    }
+    Ok(())
+}
+
+fn normalise_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').to_lowercase()
+}
+
+fn opt_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn next_top_id(conn: &Connection, project_id: i64) -> Result<String> {
+    // Include soft-deleted rows so ids are never reused.
+    let mut stmt =
+        conn.prepare("SELECT id FROM tasks WHERE project_id = ?1 AND parent_id IS NULL")?;
+    let ids = stmt
+        .query_map([project_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let max = ids
+        .iter()
+        .filter_map(|id| id.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0);
+    Ok((max + 1).to_string())
+}
+
+fn next_child_id(conn: &Connection, project_id: i64, parent_id: &str) -> Result<String> {
+    let mut stmt = conn.prepare("SELECT id FROM tasks WHERE project_id = ?1 AND parent_id = ?2")?;
+    let existing = stmt
+        .query_map(params![project_id, parent_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    let mut index = existing.len() + 1;
+    loop {
+        let candidate = format!("{parent_id}.{index}");
+        if !existing.contains(&candidate) {
+            return Ok(candidate);
+        }
+        index += 1;
+    }
+}
+
+fn next_position(conn: &Connection, project_id: i64, parent_id: Option<&str>) -> Result<i64> {
+    let max: Option<i64> = if parent_id.is_none() {
+        conn.query_row(
+            "SELECT MAX(position) FROM tasks WHERE project_id = ?1 AND parent_id IS NULL",
+            [project_id],
+            |r| r.get(0),
+        )?
+    } else {
+        conn.query_row(
+            "SELECT MAX(position) FROM tasks WHERE project_id = ?1 AND parent_id = ?2",
+            params![project_id, parent_id],
+            |r| r.get(0),
+        )?
+    };
+    Ok(max.unwrap_or(-1) + 1)
+}
+
+fn descendant_ids(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+    let mut all = Vec::new();
+    let mut frontier = vec![task_id.to_string()];
+    while !frontier.is_empty() {
+        let placeholders = (1..=frontier.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql =
+            format!("SELECT id FROM tasks WHERE project_id = ?1 AND parent_id IN ({placeholders})");
+        let mut stmt = conn.prepare(&sql)?;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project_id];
+        for id in &frontier {
+            args.push(id);
+        }
+        let next = stmt
+            .query_map(args.as_slice(), |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        all.extend(next.clone());
+        frontier = next;
+    }
+    Ok(all)
+}
+
+/// Set (or clear) `deleted_at` on a set of tasks. Returns rows changed.
+fn set_deleted_at(
+    conn: &Connection,
+    project_id: i64,
+    ids: &[String],
+    value: Option<&str>,
+) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    // ?1 = new deleted_at (NULL to restore), ?2 = updated_at, ?3 = project_id,
+    // ?4.. = task ids.
+    let placeholders = (1..=ids.len())
+        .map(|i| format!("?{}", i + 3))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ts = now_iso();
+    let deleted_value: Option<String> = value.map(|v| v.to_string());
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&deleted_value, &ts, &project_id];
+    for id in ids {
+        args.push(id);
+    }
+    let guard = match value {
+        Some(_) => "deleted_at IS NULL",
+        None => "deleted_at IS NOT NULL",
+    };
+    let sql = format!(
+        "UPDATE tasks SET deleted_at = ?1, updated_at = ?2, version = version + 1
+          WHERE project_id = ?3 AND {guard} AND id IN ({placeholders})"
+    );
+    let affected = conn.execute(&sql, args.as_slice())?;
+    Ok(affected)
+}
+
+fn touch_project(conn: &Connection, project_id: i64, ts: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+        params![ts, project_id],
+    )?;
+    Ok(())
+}
+
+/// Who performed a write: `TSUMUGI_ACTOR`, else legacy `OPENCODE_TODO_ACTOR`,
+/// else `git config user.name`, else `unknown`. Resolved once per process.
+fn resolve_actor() -> String {    static ACTOR: OnceLock<String> = OnceLock::new();
+    ACTOR
+        .get_or_init(|| {
+            crate::config::env_first(&["TSUMUGI_ACTOR", "OPENCODE_TODO_ACTOR"])
+                .or_else(git_user_name)
+                .unwrap_or_else(|| "unknown".to_string())
+        })
+        .clone()
+}
+
+/// Public accessor for the resolved actor name.
+pub fn current_actor() -> String {
+    resolve_actor()
+}
+
+fn git_user_name() -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Truncate to 200 characters so notes/bodies don't bloat the log.
+fn truncate200(value: Option<&str>) -> Option<String> {
+    value.map(|v| {
+        if v.chars().count() > 200 {
+            v.chars().take(200).collect()
+        } else {
+            v.to_string()
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_activity(
+    conn: &Connection,
+    project_id: i64,
+    task_id: Option<&str>,
+    action: &str,
+    field: Option<&str>,
+    old_value: Option<&str>,
+    new_value: Option<&str>,
+    at: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO activity_log
+             (project_id, task_id, actor, action, field, old_value, new_value, at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            project_id,
+            task_id,
+            resolve_actor(),
+            action,
+            field,
+            truncate200(old_value),
+            truncate200(new_value),
+            at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every 100th write, trim the oldest rows once the log exceeds 10,000.
+fn maybe_thin_activity(conn: &Connection) -> Result<()> {
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    let writes = WRITES.fetch_add(1, Ordering::Relaxed);
+    if writes % 100 != 0 {
+        return Ok(());
+    }
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM activity_log", [], |r| r.get(0))?;
+    if count > 10_000 {
+        conn.execute(
+            "DELETE FROM activity_log WHERE id IN
+                (SELECT id FROM activity_log ORDER BY id ASC LIMIT 100)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn normalise_statuses(statuses: Option<&[String]>, include_done: bool) -> Option<Vec<String>> {
+    match statuses {
+        None => {
+            if include_done {
+                None
+            } else {
+                Some(OPEN_STATUSES.iter().map(|s| s.to_string()).collect())
+            }
+        }
+        Some(list) => {
+            let mut resolved: Vec<String> = list
+                .iter()
+                .filter_map(|s| Status::parse(s).ok())
+                .map(|s| s.as_str().to_string())
+                .collect();
+            if include_done && !resolved.iter().any(|s| s == "done") {
+                resolved.push("done".to_string());
+            }
+            resolved.sort();
+            resolved.dedup();
+            Some(resolved)
+        }
+    }
+}
+
+fn build_tree(mut tasks: Vec<Task>, parent_id: Option<&str>) -> Vec<Task> {
+    use std::collections::HashMap;
+
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut index_of: HashMap<String, usize> = HashMap::new();
+    for (i, task) in tasks.iter().enumerate() {
+        index_of.insert(task.id.clone(), i);
+    }
+    for (i, task) in tasks.iter().enumerate() {
+        if let Some(pid) = &task.parent_id {
+            children.entry(pid.clone()).or_default().push(i);
+        }
+    }
+
+    let as_roots: Vec<usize> = tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| match parent_id {
+            Some(pid) => t.parent_id.as_deref() == Some(pid),
+            None => {
+                t.parent_id.is_none()
+                    || !index_of.contains_key(t.parent_id.as_deref().unwrap_or(""))
+            }
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut roots = Vec::new();
+    for i in as_roots {
+        roots.push(detach(&mut tasks, i, &children));
+    }
+    roots
+}
+
+fn detach(
+    tasks: &mut [Task],
+    index: usize,
+    children: &std::collections::HashMap<String, Vec<usize>>,
+) -> Task {
+    let child_indices = children.get(&tasks[index].id).cloned().unwrap_or_default();
+    let mut child_tasks = Vec::new();
+    for ci in child_indices {
+        child_tasks.push(detach(tasks, ci, children));
+    }
+    let mut task = tasks[index].clone();
+    task.children = child_tasks;
+    task
+}
+
+fn flatten(tasks: Vec<Task>) -> Vec<Task> {
+    let mut out = Vec::new();
+    for mut task in tasks {
+        let children = std::mem::take(&mut task.children);
+        out.push(task);
+        out.extend(flatten(children));
+    }
+    out
+}
+
+fn default_project_name(root: &str) -> String {
+    std::path::Path::new(root)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| root.to_string())
+}
+
+// ---------------------------------------------------------------------- //
+// duplicate/merge support
+// ---------------------------------------------------------------------- //
+/// One `task_sources` row: `(task_id, file, hash, missing_since)`.
+type SourceRow = (String, String, String, Option<String>);
+
+/// A parsed task to be written by [`Store::apply_import`].
+#[derive(Debug, Clone)]
+pub struct ImportedTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub parent_id: Option<String>,
+    pub sources: Vec<(String, Option<i64>)>,
+}
+
+/// Result of an [`Store::archive_stale`] run.
+#[derive(Debug, Default)]
+pub struct ArchiveOutcome {
+    pub archived: usize,
+    pub cleared: usize,
+}
+
+/// Read-only stale determination: tasks to archive and sources to un-mute.
+#[derive(Debug, Default)]
+pub struct StalePlan {
+    pub stale: Vec<(String, String)>,
+    pub cleared: Vec<(String, String)>,
+}
+
+/// What a hard purge would CASCADE-delete.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PurgeCounts {
+    pub sources: usize,
+    pub aliases: usize,
+    pub blockers: usize,
+    pub notes: usize,
+    pub subtasks: usize,
+}
+
+/// A single activity-log entry.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityRow {    pub at: String,
+    pub actor: String,
+    pub action: String,
+    pub field: Option<String>,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub task_id: Option<String>,
+}
+
+/// Hash of a source comment: `sha1(file + normalize(text))`.
+pub fn comment_hash(file: &str, text: &str) -> String {
+    crate::hash::sha1_hex(format!("{file}{}", crate::similarity::normalize(text)).as_bytes())
+}
+
+/// True when *file* under *root* still contains a comment hashing to *hash*.
+fn file_contains_hash(root: &Path, file: &str, hash: &str, kinds: &[String]) -> bool {
+    let found = crate::comments::scan(&[file.to_string()], kinds, &[], root, 5_000).unwrap_or_default();
+    found.iter().any(|c| comment_hash(&c.path, &c.text) == hash)
+}
+
+/// Classification of a source comment against the current ledger.
+#[derive(Debug, Clone)]
+pub enum CommentPlan {
+    /// An identical comment (same file + hash) is already tracked.
+    AlreadyTracked,
+    /// A task with the same normalised title already exists.
+    Duplicate(String),
+    /// Not seen before.
+    New,
+}
+/// How to reconcile the `due` date when merging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuePolicy {
+    Earliest,
+    Latest,
+    Keep,
+}
+
+/// How to reconcile `priority` when merging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityPolicy {
+    Max,
+    Keep,
+}
+
+/// Captured inputs for a merge, produced by [`Store::merge_materials`].
+#[derive(Debug)]
+pub struct MergeMaterials {
+    pub project_id: i64,
+    pub keep_id: String,
+    pub keep_title: String,
+    pub keep_sort: String,
+    pub keep_due: Option<String>,
+    pub keep_priority: String,
+    pub merge_ids: Vec<String>,
+    pub due_policy: DuePolicy,
+    pub priority_policy: PriorityPolicy,
+    /// `(file, line, kind, hash)` rows that move to the keep task.
+    pub sources: Vec<(String, Option<i64>, String, String)>,
+    pub notes_count: usize,
+    /// `(child_id, title, new_sort)` reparented to the keep task.
+    pub children: Vec<(String, String, String)>,
+    /// Tags that newly appear on the keep task.
+    pub tags_add: Vec<String>,
+    pub due_result: Option<String>,
+    pub due_from: Option<String>,
+    pub priority_result: String,
+    /// Normalised titles registered as aliases of the keep task.
+    pub aliases: Vec<String>,
+    /// `(merge_id, previous_status)` captured before writing.
+    pub from_status: Vec<(String, String)>,
+    pub from_parent: Vec<(String, Option<String>)>,
+    pub from_sort: Vec<(String, String)>,
+    pub now: String,
+}
+
+/// A pair of tasks that look like duplicates.
+#[derive(Debug, Clone)]
+pub struct DuplicatePair {
+    pub score: f64,
+    pub a: String,
+    pub b: String,
+    pub same_file: bool,
+}
+
+/// Summary of a [`Store::merge_tasks`] run.
+#[derive(Debug, Clone)]
+pub struct MergeReport {
+    pub keep: String,
+    pub merged: Vec<String>,
+    pub moved_sources: usize,
+    pub dry_run: bool,
+}
+
+/// The subset of a task row that merge/unmerge needs.
+struct RowLite {
+    status: String,
+    priority: String,
+    due: Option<String>,
+    parent_id: Option<String>,
+    id_sort: String,
+    deleted_at: Option<String>,
+    merged_into: Option<String>,
+    #[allow(dead_code)]
+    merged_from_status: Option<String>,
+    merged_from_parent: Option<String>,
+    merged_from_sort: Option<String>,
+}
+
+fn last_segment(id: &str) -> &str {
+    id.rsplit('.').next().unwrap_or(id)
+}
+
+fn insert_alias(conn: &Connection, project_id: i64, task_id: &str, title: &str) -> Result<()> {
+    let alias = crate::similarity::normalize(title);
+    if alias.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO task_aliases(project_id, alias, task_id) VALUES(?1, ?2, ?3)",
+        params![project_id, alias, task_id],
+    )?;
+    Ok(())
+}
+
+fn row_title(conn: &Connection, project_id: i64, task_id: &str) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT title FROM tasks WHERE project_id = ?1 AND id = ?2",
+        params![project_id, task_id],
+        |r| r.get::<_, String>(0),
+    )?)
+}
+
+/// True when *node* is a descendant of *ancestor* (bounded walk up the tree).
+fn is_descendant(conn: &Connection, project_id: i64, node: &str, ancestor: &str) -> Result<bool> {
+    let mut current = Some(node.to_string());
+    let mut hops = 0;
+    while let Some(cur) = current {
+        let parent: Option<String> = conn
+            .query_row(
+                "SELECT parent_id FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, cur],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        match parent {
+            Some(p) if p == ancestor => return Ok(true),
+            Some(p) => current = Some(p),
+            None => return Ok(false),
+        }
+        hops += 1;
+        if hops > 10_000 {
+            break;
+        }
+    }
+    Ok(false)
+}
+
+/// Recompute `id_sort` for every descendant of *root_id* (`root` keeps its own).
+fn recompute_subtree(conn: &Connection, project_id: i64, root_id: &str) -> Result<()> {
+    let mut visited = HashSet::new();
+    recompute_descendants(conn, project_id, root_id, 0, &mut visited)
+}
+
+/// Maximum tree depth walked when recomputing `id_sort` (guards runaway data).
+const ID_SORT_MAX_DEPTH: usize = 16;
+
+fn recompute_descendants(
+    conn: &Connection,
+    project_id: i64,
+    root_id: &str,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) -> Result<()> {
+    if depth > ID_SORT_MAX_DEPTH {
+        bail!("id_sort recursion too deep at #{root_id}");
+    }
+    if !visited.insert(root_id.to_string()) {
+        bail!("cycle in task tree at #{root_id}");
+    }
+    let root_sort: String = conn.query_row(
+        "SELECT id_sort FROM tasks WHERE project_id = ?1 AND id = ?2",
+        params![project_id, root_id],
+        |r| r.get(0),
+    )?;
+    let children: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT id FROM tasks WHERE project_id = ?1 AND parent_id = ?2")?;
+        let rows = stmt
+            .query_map(params![project_id, root_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for child in children {
+        let new_sort = format!(
+            "{}.{}",
+            root_sort,
+            crate::migrations::id_sort_key(last_segment(&child))
+        );
+        conn.execute(
+            "UPDATE tasks SET id_sort = ?1 WHERE project_id = ?2 AND id = ?3",
+            params![new_sort, project_id, child],
+        )?;
+        recompute_descendants(conn, project_id, &child, depth + 1, visited)?;
+    }
+    Ok(())
+}
+
+fn priority_rank(priority: &str) -> u8 {
+    Priority::parse(priority).map(|p| p.rank()).unwrap_or(9)
+}
+
+fn clean_ref(value: &str) -> String {
+    value.trim().trim_start_matches('#').to_string()
+}
+
+/// Blockers of *task_id* whose own status is still open (deleted = satisfied).
+fn unresolved_blockers_conn(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.blocker_id FROM task_blockers b
+           JOIN tasks bt ON bt.project_id = b.project_id AND bt.id = b.blocker_id
+          WHERE b.project_id = ?1 AND b.task_id = ?2
+            AND bt.deleted_at IS NULL
+            AND bt.status NOT IN ('done','archived','merged')
+          ORDER BY b.blocker_id",
+    )?;
+    let rows = stmt
+        .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Insert a dependency edge, rejecting self-references and cycles.
+fn add_blocker(conn: &Connection, project_id: i64, task_id: &str, blocker_id: &str) -> Result<()> {
+    if task_id == blocker_id {
+        bail!("cycle: #{task_id} -> #{task_id}");
+    }
+    if let Some(path) = find_cycle(conn, project_id, task_id, blocker_id)? {
+        bail!("cycle: {}", format_cycle(&path));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO task_blockers(project_id, task_id, blocker_id) VALUES(?1, ?2, ?3)",
+        params![project_id, task_id, blocker_id],
+    )?;
+    Ok(())
+}
+
+/// Walk *blocker_id*'s own blockers; return the path back to *task_id* if any.
+fn find_cycle(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    blocker_id: &str,
+) -> Result<Option<Vec<String>>> {
+    let mut path = vec![task_id.to_string(), blocker_id.to_string()];
+    let mut current = blocker_id.to_string();
+    let mut seen = HashSet::new();
+    while seen.insert(current.clone()) {
+        let next: Option<String> = conn
+            .query_row(
+                "SELECT blocker_id FROM task_blockers
+                  WHERE project_id = ?1 AND task_id = ?2 ORDER BY blocker_id LIMIT 1",
+                params![project_id, current],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match next {
+            Some(next) => {
+                path.push(next.clone());
+                if next == task_id {
+                    return Ok(Some(path));
+                }
+                current = next;
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+fn format_cycle(path: &[String]) -> String {
+    path.iter()
+        .take(3)
+        .map(|id| format!("#{id}"))
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}

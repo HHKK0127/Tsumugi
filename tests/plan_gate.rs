@@ -1,0 +1,134 @@
+//! M6 gate: dry-run purity, plan/render source invariants, and supplements.
+
+use std::path::Path;
+
+use tsumugi::config::Config;
+use tsumugi::db;
+use tsumugi::plan::{self, UpdateRequest};
+use tsumugi::store::{DuePolicy, PriorityPolicy, Store};
+
+fn combined(dir: &Path) -> Vec<u8> {
+    let path = dir.join("t.db");
+    let mut bytes = std::fs::read(&path).unwrap();
+    if let Ok(wal) = std::fs::read(format!("{}-wal", path.display())) {
+        bytes.extend_from_slice(&wal);
+    }
+    bytes
+}
+
+// M6-41: every tool's dry run leaves the db and -wal byte-identical.
+#[test]
+fn all_eight_dry_runs_leave_db_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "// TODO: gate\n").unwrap();
+    let store = Store::new(db::connect(&dir.path().join("t.db")).unwrap());
+    let pid = store
+        .ensure_project(dir.path().to_str().unwrap(), None)
+        .unwrap();
+    let keep = store
+        .add_task(pid, "keep", None, None, None, None, None, &[], None, None, None)
+        .unwrap();
+    let bee = store
+        .add_task(pid, "bee", None, None, None, None, None, &[], None, None, None)
+        .unwrap();
+    let gone = store
+        .add_task(pid, "gone", None, None, None, None, None, &[], None, None, None)
+        .unwrap();
+    store.soft_delete_task(pid, &gone.id, false).unwrap();
+    let config = Config::default();
+
+    let before = combined(dir.path());
+
+    plan::auto_archive(&store, pid, 14, true).unwrap();
+    plan::sync(&store, pid, dir.path(), &config, "HEAD", true, None, true).unwrap();
+    plan::delete(&store, pid, std::slice::from_ref(&keep.id), true, true).unwrap();
+    plan::purge(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
+    plan::restore(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
+    plan::update(
+        &store,
+        pid,
+        &keep.id,
+        UpdateRequest {
+            title: Some("renamed".into()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    plan::import(&store, pid, dir.path(), &config, None, false, true).unwrap();
+    plan::merge(
+        &store,
+        pid,
+        &keep.id,
+        std::slice::from_ref(&bee.id),
+        DuePolicy::Keep,
+        PriorityPolicy::Keep,
+        true,
+    )
+    .unwrap();
+
+    assert_eq!(combined(dir.path()), before, "dry-runs must not write");
+}
+
+// M6-42: `render` is pure (no logging, no clock); `Utc::now` appears once.
+#[test]
+fn plan_render_is_pure() {
+    let src = include_str!("../src/plan.rs");
+    let render_start = src.find("pub fn render").expect("render exists");
+    let render_end = src.find("pub fn summary").expect("summary exists");
+    let render_body = &src[render_start..render_end];
+    assert!(!render_body.contains("log_event"), "render must not log");
+    assert!(!render_body.contains("Utc::now"), "render must not read the clock");
+    assert_eq!(
+        src.matches("Utc::now").count(),
+        1,
+        "the clock is captured once, in the auto_archive builder"
+    );
+}
+
+// M6-45: no raw `!apply` remains; the MCP tools go through `resolve_dry_run`.
+#[test]
+fn dry_run_is_resolved_centrally() {
+    let server = include_str!("../src/server.rs");
+    assert!(!server.contains("!apply"), "server must not derive dry-run from apply");
+    assert!(server.contains("resolve_dry_run"));
+}
+
+// Supplement: `import_comments(force=true)` actually creates the duplicate.
+#[test]
+fn import_force_apply_creates_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "// TODO: dup\n").unwrap();
+    let store = Store::new(db::connect(&dir.path().join("t.db")).unwrap());
+    let pid = store
+        .ensure_project(dir.path().to_str().unwrap(), None)
+        .unwrap();
+    let config = Config::default();
+    // first import (a.rs)
+    let first = plan::import(&store, pid, dir.path(), &config, None, false, false).unwrap();
+    plan::commit(&store, &first).unwrap();
+    // a *different* file with the same title is a duplicate
+    std::fs::write(dir.path().join("b.rs"), "// TODO: dup\n").unwrap();
+    let forced = plan::import(&store, pid, dir.path(), &config, None, true, false).unwrap();
+    let outcome = plan::commit(&store, &forced).unwrap();
+    match outcome {
+        plan::CommitOutcome::Import { added, .. } => assert!(added >= 1, "force must create"),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        store.ready_tasks(pid, 10).unwrap().len(),
+        2,
+        "the forced duplicate must exist"
+    );
+}
+
+// Supplement: the deferred marker is a pinned constant used by the hook.
+#[test]
+fn deferred_marker_is_stable() {
+    assert_eq!(tsumugi::ops::DEFERRED_MARKER, "comments deferred");
+    let block = tsumugi::hooks::hook_block(Path::new("/opt/bin/tsumugi"));
+    assert!(
+        block.contains(tsumugi::ops::DEFERRED_MARKER),
+        "the hook must grep for the marker"
+    );
+}

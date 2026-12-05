@@ -1,0 +1,1340 @@
+//! The MCP server: this is what OpenCode connects to.
+//!
+//! Every tool returns a Markdown string so the agent can pass the result
+//! straight through to the user. Tool names mirror `ai-todo` where it makes
+//! sense, which keeps the environment guide's conventions working after a switch.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result as AnyResult;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::config::{self, Config};
+use crate::db;
+use crate::formatting;
+use crate::models::{Status, OPEN_STATUSES};
+use crate::project::{self, Reason};
+use crate::similarity::SimConfig;
+use crate::store::{
+    DuePolicy, PriorityPolicy, StartOutcome, Stats, Store,
+};
+
+// --------------------------------------------------------------------------- //
+// Tool argument structs
+// --------------------------------------------------------------------------- //
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AddTaskArgs {
+    /// Short, action-oriented summary of the task.
+    title: String,
+    /// Optional longer description.
+    #[serde(default)]
+    description: Option<String>,
+    /// Attach as a subtask of this task id (e.g. "12").
+    #[serde(default)]
+    parent_id: Option<String>,
+    /// Optional tags (with or without a leading '#').
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    /// One of low, medium, high, urgent.
+    #[serde(default)]
+    priority: Option<String>,
+    /// Optional due date (ISO `YYYY-MM-DD` or free text).
+    #[serde(default)]
+    due: Option<String>,
+    /// Optional owner.
+    #[serde(default)]
+    assignee: Option<String>,
+    /// Initial status (todo, in_progress, blocked, done, archived).
+    #[serde(default)]
+    status: Option<String>,
+    /// Optional first note to attach.
+    #[serde(default)]
+    note: Option<String>,
+    /// Bypass the duplicate-title guard.
+    #[serde(default)]
+    force: bool,
+    /// Override the auto-detected project root.
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ListTasksArgs {
+    /// Filter to a single status or a comma-separated list (todo, in_progress, ...).
+    #[serde(default)]
+    status: Option<String>,
+    /// Only tasks carrying this tag.
+    #[serde(default)]
+    tag: Option<String>,
+    /// Include completed and archived tasks.
+    #[serde(default)]
+    include_done: bool,
+    /// Include soft-deleted tasks.
+    #[serde(default)]
+    include_deleted: bool,
+    /// Run a saved view (by name, or a raw query string) instead of the filters.
+    #[serde(default)]
+    view: Option<String>,
+    /// Maximum number of top-level tasks to return (default 50; 0 = unlimited).
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Number of top-level tasks to skip, for paging.
+    #[serde(default)]
+    offset: Option<usize>,
+    /// Output format: "markdown" (default) or "json".
+    #[serde(default)]
+    format: Option<String>,
+    /// Override the auto-detected project root.
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectArg {
+    /// Override the auto-detected project root.
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ActiveTasksArgs {
+    /// Maximum number of tasks to return (default 50; 0 = unlimited).
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Number of tasks to skip, for paging.
+    #[serde(default)]
+    offset: Option<usize>,
+    /// Only return tasks with no unresolved blockers.
+    #[serde(default)]
+    ready_only: bool,
+    /// Output format: "markdown" (default) or "json".
+    #[serde(default)]
+    format: Option<String>,
+    /// Override the auto-detected project root.
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StatsArgs {
+    /// Output format: "markdown" (default) or "json".
+    #[serde(default)]
+    format: Option<String>,
+    /// Override the auto-detected project root.
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ArchiveArgs {
+    /// Ids to archive (moved to the 'archived' status).
+    task_ids: Vec<String>,
+    /// Also archive every descendant of each id.
+    #[serde(default)]
+    with_subtasks: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UnarchiveArgs {
+    /// Ids to move back to the 'todo' status.
+    task_ids: Vec<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RestoreArgs {
+    /// Ids of soft-deleted / archived tasks to bring back.
+    task_ids: Vec<String>,
+    /// Also restore descendants (default true).
+    #[serde(default = "default_true")]
+    with_subtasks: bool,
+    /// Dry run (no writes).
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PurgeArgs {
+    /// Ids of tasks to remove permanently (cannot be undone).
+    task_ids: Vec<String>,
+    /// Dry run (no writes).
+    #[serde(default)]
+    dry_run: bool,
+    /// Allow purging tasks that are not soft-deleted yet.
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StartTaskArgs {
+    /// Task id (e.g. "12" or "12.3").
+    task_id: String,
+    /// Start even if the task has unresolved blockers.
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ReadyArgs {
+    /// Maximum tasks to return (default 20).
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CompleteTaskArgs {
+    /// Ids to complete (e.g. ["12", "13.1"]).
+    task_ids: Vec<String>,
+    /// Also complete every descendant of each id.
+    #[serde(default)]
+    with_subtasks: bool,
+    /// Why the work is complete (recorded in the activity log).
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DeleteTaskArgs {
+    /// Ids to delete.
+    task_ids: Vec<String>,
+    /// Also delete subtasks (default true); when false subtasks are promoted.
+    #[serde(default = "default_true")]
+    with_subtasks: bool,
+    /// Permanently remove instead of soft-deleting (delegates to `purge`).
+    #[serde(default)]
+    purge: bool,
+    /// Dry run (no writes).
+    #[serde(default)]
+    dry_run: bool,
+    /// Allow purging tasks that are not soft-deleted yet.
+    #[serde(default)]
+    force: Option<bool>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UpdateTaskArgs {
+    task_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    due: Option<String>,
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    add_tags: Option<Vec<String>>,
+    #[serde(default)]
+    remove_tags: Option<Vec<String>>,
+    #[serde(default)]
+    set_tags: Option<Vec<String>>,
+    /// Optimistic-locking guard: fail if the task's version differs from this.
+    #[serde(default)]
+    expected_version: Option<i64>,
+    /// Dry run (no writes); shows the field diff.
+    #[serde(default)]
+    dry_run: Option<bool>,
+    /// Allow starting a blocked task (same guard as `start_task`).
+    #[serde(default)]
+    force: Option<bool>,
+    /// Task ids this task depends on.
+    #[serde(default)]
+    blockers_add: Option<Vec<String>>,
+    /// Task ids this task should stop depending on.
+    #[serde(default)]
+    blockers_remove: Option<Vec<String>>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct NoteArgs {
+    task_id: String,
+    /// Note body.
+    note: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ImportCommentsArgs {
+    /// Files, directories or globs to scan (default: the project root).
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    /// Comment keywords to match (default: TODO, FIXME, HACK, XXX, BUG).
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
+    /// When false (default) only report findings; when true create tasks.
+    #[serde(default)]
+    apply: bool,
+    /// Explicit dry-run flag; must not contradict `apply`.
+    #[serde(default)]
+    dry_run: Option<bool>,
+    /// Bypass the duplicate-title guard.
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct FindDuplicatesArgs {
+    /// Minimum similarity to report (default: the tuned suggest threshold).
+    #[serde(default)]
+    threshold: Option<f64>,
+    /// Maximum pairs to return (default 50).
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct MergeTasksArgs {
+    /// Task id to keep.
+    keep_id: String,
+    /// Task ids to merge into `keep_id`.
+    merge_ids: Vec<String>,
+    /// How to reconcile `due`: earliest | latest | keep.
+    #[serde(default)]
+    due: Option<String>,
+    /// How to reconcile `priority`: max | keep.
+    #[serde(default)]
+    priority: Option<String>,
+    /// Compute the result without writing.
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UnmergeArgs {
+    /// Id of the merged task to unmerge.
+    task_id: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SyncCommentsArgs {
+    /// Diff source: "staged" (index vs HEAD) or "HEAD" (previous commit vs HEAD).
+    #[serde(default)]
+    from_git: Option<String>,
+    /// Write changes (default false = dry run).
+    #[serde(default)]
+    apply: bool,
+    /// Explicit dry-run flag; must not contradict `apply`.
+    #[serde(default)]
+    dry_run: Option<bool>,
+    /// Scan the whole worktree instead of a diff.
+    #[serde(default)]
+    full: Option<bool>,
+    /// Limit to these path prefixes.
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct HookInstallArgs {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ExportMarkdownArgs {
+    /// Override the export destination.
+    #[serde(default)]
+    dest: Option<String>,
+    /// Check only (do not write).
+    #[serde(default)]
+    check: bool,
+    /// Shrink id columns to the current width.
+    #[serde(default)]
+    reflow: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ImportMarkdownArgs {
+    /// Path to the Markdown file to import.
+    path: String,
+    /// Accept the loss of notes/activity/blockers/merge targets.
+    #[serde(default)]
+    allow_lossy: bool,
+    /// Replace an existing non-empty project.
+    #[serde(default)]
+    replace: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AutoArchiveArgs {
+    /// Write changes (default false = dry run).
+    #[serde(default)]
+    apply: bool,
+    /// Explicit dry-run flag; must not contradict `apply`.
+    #[serde(default)]
+    dry_run: Option<bool>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ViewsArgs {
+    /// One of: save, list, delete.
+    action: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ActivityArgs {
+    /// Only entries for this task.
+    #[serde(default)]
+    task_id: Option<String>,
+    /// Only entries at or after this ISO timestamp.
+    #[serde(default)]
+    since: Option<String>,
+    /// Maximum entries to return (default 50).
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UseProjectArgs {
+    /// Absolute path of the project to make the default.
+    root: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// --------------------------------------------------------------------------- //
+// Server
+// --------------------------------------------------------------------------- //
+/// The MCP handler. Cheaply cloneable; the SQLite connection is shared.
+#[derive(Clone)]
+pub struct TodoServer {
+    store: Store,
+    config: Arc<Mutex<Config>>,
+    root_override: Option<String>,
+    #[allow(dead_code)]
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router]
+impl TodoServer {
+    /// Build a server backed by the given database (or the default location).
+    pub fn new(root_override: Option<String>, db_override: Option<PathBuf>) -> AnyResult<Self> {
+        let path = db_override.unwrap_or_else(config::db_path);
+        let conn = db::connect(&path)?;
+        Ok(Self {
+            store: Store::new(conn),
+            config: Arc::new(Mutex::new(Config::load())),
+            root_override,
+            tool_router: Self::tool_router(),
+        })
+    }
+
+    fn resolve(&self, project: Option<&str>) -> AnyResult<(i64, String, Reason)> {
+        let config = self.config.lock().expect("config mutex poisoned").clone();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let home = config::home_dir();
+        let explicit = project.or(self.root_override.as_deref());
+        let (root, reason) = project::resolve_project_root(explicit, &cwd, &home, &config);
+        let root_str = root.to_string_lossy().to_string();
+        let project_id = self.store.ensure_project(&root_str, None)?;
+        Ok((project_id, root_str, reason))
+    }
+
+    // ------------------------------ tasks ------------------------------ //
+    #[tool(
+        description = "Create a new TODO task. Returns the created task with its id."
+    )]
+    async fn add_task(
+        &self,
+        Parameters(args): Parameters<AddTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self
+            .resolve(args.project.as_deref())
+            .map_err(internal)?;
+        if !args.force {
+            if let Some(existing) = self
+                .store
+                .lookup_alias(project_id, &args.title)
+                .map_err(internal)?
+            {
+                return error_result(format!(
+                    "duplicate of #{existing} (use force=true to add anyway)"
+                ));
+            }
+        }
+        let tags = args.tags.unwrap_or_default();
+        let task = self
+            .store
+            .add_task(
+                project_id,
+                &args.title,
+                args.description.as_deref(),
+                args.status.as_deref(),
+                args.priority.as_deref(),
+                args.due.as_deref(),
+                args.assignee.as_deref(),
+                &tags,
+                args.parent_id.as_deref(),
+                args.note.as_deref(),
+                None,
+            )
+            .map_err(logical)?;
+        text_result(format!("Created task.\n\n{}", formatting::render_task_detail(&task)))
+    }
+
+    #[tool(description = "Create a subtask under an existing task.")]
+    async fn add_subtask(
+        &self,
+        Parameters(args): Parameters<AddTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        if args.parent_id.is_none() {
+            return error_result("Error: parent_id is required for add_subtask");
+        }
+        let (project_id, _root, _) = self
+            .resolve(args.project.as_deref())
+            .map_err(internal)?;
+        let tags = args.tags.unwrap_or_default();
+        let task = self
+            .store
+            .add_task(
+                project_id,
+                &args.title,
+                args.description.as_deref(),
+                args.status.as_deref(),
+                args.priority.as_deref(),
+                args.due.as_deref(),
+                args.assignee.as_deref(),
+                &tags,
+                args.parent_id.as_deref(),
+                args.note.as_deref(),
+                None,
+            )
+            .map_err(logical)?;
+        text_result(format!("Created subtask.\n\n{}", formatting::render_task_detail(&task)))
+    }
+
+    #[tool(description = "List tasks as a Markdown tree.")]
+    async fn list_tasks(
+        &self,
+        Parameters(args): Parameters<ListTasksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        if let Some(view) = args.view.clone() {
+            let query = self
+                .store
+                .view_get(project_id, &view)
+                .map_err(internal)?
+                .unwrap_or(view);
+            let tasks = crate::ops::run_view(&self.store, project_id, &query).map_err(internal)?;
+            if tasks.is_empty() {
+                return text_result(format!("No tasks match view `{query}`."));
+            }
+            let total = tasks.len();
+            let offset = args.offset.unwrap_or(0);
+            let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+            let mut body =
+                formatting::render_tree(&shown, Some(&format!("## View `{query}` in `{root}`")));
+            if let Some(note) = paging_note(offset, shown.len(), total) {
+                body.push_str(&format!("\n\n{note}"));
+            }
+            return text_result(body);
+        }
+        let statuses = args.status.map(|s| {
+            s.split(',')
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let tag = args.tag.as_deref().map(|t| t.trim_start_matches('#').to_string());
+        let tasks = self
+            .store
+            .list_tasks(
+                project_id,
+                statuses.as_deref(),
+                tag.as_deref(),
+                args.include_done,
+                None,
+                args.include_deleted,
+            )
+            .map_err(internal)?;
+        let total = tasks.len();
+        let offset = args.offset.unwrap_or(0);
+        let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        if wants_json(&args.format) {
+            return json_result(json!({
+                "project": root,
+                "total": total,
+                "offset": offset,
+                "count": shown.len(),
+                "tasks": shown,
+            }));
+        }
+        let mut body = formatting::render_tree(&shown, Some(&format!("## Tasks in `{root}`")));
+        if let Some(note) = paging_note(offset, shown.len(), total) {
+            body.push_str(&format!("\n\n{note}"));
+        }
+        text_result(body)
+    }
+
+    #[tool(description = "Return every open task (todo/in_progress/blocked), most urgent first.")]
+    async fn get_active_tasks(
+        &self,
+        Parameters(args): Parameters<ActiveTasksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let mut tasks = self.store.get_active_tasks(project_id).map_err(internal)?;
+        if args.ready_only {
+            let mut ready = Vec::new();
+            for task in tasks {
+                if self
+                    .store
+                    .unresolved_blockers(project_id, &task.id)
+                    .map_err(internal)?
+                    .is_empty()
+                {
+                    ready.push(task);
+                }
+            }
+            tasks = ready;
+        }
+        if tasks.is_empty() {
+            return text_result(format!("No open tasks in `{root}`."));
+        }
+        let total = tasks.len();
+        let offset = args.offset.unwrap_or(0);
+        let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        if wants_json(&args.format) {
+            return json_result(json!({
+                "project": root,
+                "total": total,
+                "offset": offset,
+                "count": shown.len(),
+                "tasks": shown,
+            }));
+        }
+        let mut body = formatting::render_tree(&shown, None);
+        if let Some(note) = paging_note(offset, shown.len(), total) {
+            body.push_str(&format!("\n\n{note}"));
+        }
+        text_result(format!("## Active tasks in `{root}`\n\n{body}"))
+    }
+
+    #[tool(description = "Mark a task as in progress.")]
+    async fn start_task(
+        &self,
+        Parameters(args): Parameters<StartTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        match self.store.start_task(project_id, &id, args.force) {
+            Ok(StartOutcome::Started(task)) => text_result(format!(
+                "Started task #{id}.\n\n{}",
+                formatting::render_task_detail(&task)
+            )),
+            Ok(StartOutcome::NotFound) => error_result(format!("Error: task {id:?} not found")),
+            Ok(StartOutcome::Blocked(blockers)) => {
+                let list = blockers
+                    .iter()
+                    .map(|b| format!("#{b}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                error_result(format!("blocked by {list} (use force=true to override)"))
+            }
+            Err(err) => error_result(format!("Error: {err}")),
+        }
+    }
+
+    #[tool(description = "Complete one or more tasks by id.")]
+    async fn complete_task(
+        &self,
+        Parameters(args): Parameters<CompleteTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let require_reason = self
+            .config
+            .lock()
+            .expect("config mutex poisoned")
+            .require_reason;
+        let reason = args.reason.as_deref();
+        if require_reason && reason.map(|value| value.trim().is_empty()).unwrap_or(true) {
+            return error_result("error: reason required");
+        }
+        let mut affected = 0usize;
+        for raw in &args.task_ids {
+            let id = clean_id(raw);
+            affected += self
+                .store
+                .complete_task(project_id, &id, args.with_subtasks, reason)
+                .map_err(internal)?;
+        }
+        text_result(format!("Completed {affected} task(s)."))
+    }
+
+    #[tool(description = "Archive one or more tasks (moves them to the 'archived' status).")]
+    async fn archive_task(
+        &self,
+        Parameters(args): Parameters<ArchiveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let mut affected = 0usize;
+        for raw in &args.task_ids {
+            let id = clean_id(raw);
+            affected += self
+                .store
+                .set_status(project_id, &id, Status::Archived, args.with_subtasks)
+                .map_err(internal)?;
+        }
+        text_result(format!("Archived {affected} task(s)."))
+    }
+
+    #[tool(description = "Move one or more archived/done tasks back to the 'todo' status.")]
+    async fn unarchive_task(
+        &self,
+        Parameters(args): Parameters<UnarchiveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let mut affected = 0usize;
+        for raw in &args.task_ids {
+            let id = clean_id(raw);
+            affected += self
+                .store
+                .set_status(project_id, &id, Status::Todo, false)
+                .map_err(internal)?;
+        }
+        text_result(format!("Unarchived {affected} task(s)."))
+    }
+
+    #[tool(description = "Restore one or more soft-deleted / archived tasks.")]
+    async fn restore_task(
+        &self,
+        Parameters(args): Parameters<RestoreArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        match crate::plan::restore(&self.store, project_id, &ids, args.with_subtasks, args.dry_run) {
+            Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Permanently remove tasks (cannot be undone).")]
+    async fn purge_task(
+        &self,
+        Parameters(args): Parameters<PurgeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        self.run_purge(project_id, &ids, args.force, args.dry_run)
+    }
+
+    #[tool(description = "Update fields on an existing task.")]
+    async fn update_task(
+        &self,
+        Parameters(args): Parameters<UpdateTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        let dry_run = args.dry_run.unwrap_or(false);
+        let request = crate::plan::UpdateRequest {
+            title: args.title,
+            description: args.description,
+            status: args.status,
+            priority: args.priority,
+            due: args.due,
+            assignee: args.assignee,
+            add_tags: args.add_tags.unwrap_or_default(),
+            remove_tags: args.remove_tags.unwrap_or_default(),
+            set_tags: args.set_tags,
+            blockers_add: args.blockers_add.unwrap_or_default(),
+            blockers_remove: args.blockers_remove.unwrap_or_default(),
+            expected_version: args.expected_version,
+            force: args.force.unwrap_or(false),
+        };
+        match crate::plan::update(&self.store, project_id, &id, request, dry_run) {
+            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Delete one or more tasks (and their subtasks by default).")]
+    async fn delete_task(
+        &self,
+        Parameters(args): Parameters<DeleteTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if args.purge {
+            // `delete_task(purge=true)` is a thin alias for the `purge` tool.
+            return self.run_purge(project_id, &ids, args.force.unwrap_or(false), args.dry_run);
+        }
+        self.run_delete(project_id, &ids, args.with_subtasks, args.dry_run)
+    }
+
+    fn run_delete(
+        &self,
+        project_id: i64,
+        ids: &[String],
+        with_subtasks: bool,
+        dry_run: bool,
+    ) -> Result<CallToolResult, McpError> {
+        match crate::plan::delete(&self.store, project_id, ids, with_subtasks, dry_run) {
+            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    fn run_purge(
+        &self,
+        project_id: i64,
+        ids: &[String],
+        force: bool,
+        dry_run: bool,
+    ) -> Result<CallToolResult, McpError> {
+        match crate::plan::purge(&self.store, project_id, ids, force, dry_run) {
+            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Attach a timestamped note to a task.")]
+    async fn add_note(
+        &self,
+        Parameters(args): Parameters<NoteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        match self
+            .store
+            .add_note(project_id, &id, &args.note)
+            .map_err(internal)?
+        {
+            Some(_) => text_result(format!("Added note to #{id}.")),
+            None => error_result(format!("Error: task {id:?} not found")),
+        }
+    }
+
+    #[tool(
+        description = "Scan source files for TODO/FIXME comments and optionally create tasks."
+    )]
+    async fn import_comments(
+        &self,
+        Parameters(args): Parameters<ImportCommentsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
+            Ok(value) => value,
+            Err(message) => return error_result(message),
+        };
+        let mut config = self.config.lock().expect("config mutex poisoned").clone();
+        if let Some(kinds) = &args.kinds {
+            config.comment_kinds = kinds.clone();
+        }
+        match crate::plan::import(
+            &self.store,
+            project_id,
+            std::path::Path::new(&root),
+            &config,
+            args.paths.as_deref(),
+            args.force,
+            dry_run,
+        ) {
+            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Sync TODO comments from a git diff (dry-run unless apply=true).")]
+    async fn sync_comments(
+        &self,
+        Parameters(args): Parameters<SyncCommentsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
+            Ok(value) => value,
+            Err(message) => return error_result(message),
+        };
+        let config = self.config.lock().expect("config mutex poisoned").clone();
+        let from = args.from_git.as_deref().unwrap_or("HEAD").to_string();
+        match crate::ops::sync(
+            &self.store,
+            project_id,
+            std::path::Path::new(&root),
+            &config,
+            &from,
+            dry_run,
+            args.paths.as_deref(),
+            args.full.unwrap_or(false),
+        ) {
+            Ok(rendered) => text_result(rendered),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Install the tsumugi pre-commit hook (absolute path, idempotent).")]
+    async fn hook_install(
+        &self,
+        Parameters(args): Parameters<HookInstallArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (_project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(err) => return error_result(format!("error: {err}")),
+        };
+        match crate::hooks::hook_install(std::path::Path::new(&root), &exe) {
+            Ok(crate::hooks::HookOutcome::Installed(path)) => {
+                text_result(format!("Installed pre-commit hook at {}.", path.display()))
+            }
+            Ok(crate::hooks::HookOutcome::Manual { manager, block }) => error_result(format!(
+                "error: {manager} detected; add the following to the manager's pre-commit hook:\n\n{block}"
+            )),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Archive done tasks older than config.auto_archive_days.")]
+    async fn auto_archive(
+        &self,
+        Parameters(args): Parameters<AutoArchiveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
+            Ok(value) => value,
+            Err(message) => return error_result(message),
+        };
+        let config = self.config.lock().expect("config mutex poisoned").clone();
+        match crate::ops::auto_archive(&self.store, project_id, &config, dry_run) {
+            Ok(rendered) => text_result(rendered),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Show the activity log (newest first).")]
+    async fn activity(
+        &self,
+        Parameters(args): Parameters<ActivityArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let limit = args.limit.unwrap_or(50);
+        let task_id = args.task_id.as_deref().map(clean_id);
+        let rows = self
+            .store
+            .activity(project_id, task_id.as_deref(), args.since.as_deref(), limit)
+            .map_err(internal)?;
+        if rows.is_empty() {
+            return text_result("No activity.");
+        }
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let mut line = format!("{}  {}  {}", row.at, row.actor, row.action);
+                if let Some(field) = &row.field {
+                    line.push_str(&format!("  {field}"));
+                }
+                match (&row.old_value, &row.new_value) {
+                    (Some(old), Some(new)) => line.push_str(&format!("  {old} -> {new}")),
+                    (None, Some(new)) => line.push_str(&format!("  {new}")),
+                    (Some(old), None) => line.push_str(&format!("  {old}")),
+                    _ => {}
+                }
+                if let Some(task_id) = &row.task_id {
+                    line.push_str(&format!("  #{task_id}"));
+                }
+                line
+            })
+            .collect();
+        text_result(lines.join("\n"))
+    }
+
+    #[tool(description = "Save, list, or delete named views (query strings).")]
+    async fn views(
+        &self,
+        Parameters(args): Parameters<ViewsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        match args.action.as_str() {
+            "save" => {
+                let (Some(name), Some(query)) = (args.name.as_deref(), args.query.as_deref())
+                else {
+                    return error_result("error: save requires name and query");
+                };
+                self.store.view_save(project_id, name, query).map_err(internal)?;
+                text_result(format!("Saved view `{name}` = `{query}`."))
+            }
+            "list" => {
+                let rows = self.store.view_list(project_id).map_err(internal)?;
+                if rows.is_empty() {
+                    return text_result("No saved views.");
+                }
+                text_result(
+                    rows.iter()
+                        .map(|(name, query)| format!("- **{name}**: `{query}`"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            }
+            "delete" => {
+                let Some(name) = args.name.as_deref() else {
+                    return error_result("error: delete requires name");
+                };
+                let deleted = self.store.view_delete(project_id, name).map_err(internal)?;
+                text_result(format!("Deleted {deleted} view(s)."))
+            }
+            other => {
+                error_result(format!("error: unknown action {other:?} (use save, list, delete)"))
+            }
+        }
+    }
+
+    #[tool(description = "Export the ledger to Markdown (format 2).")]
+    async fn export_markdown(
+        &self,
+        Parameters(args): Parameters<ExportMarkdownArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let mut config = self.config.lock().expect("config mutex poisoned").clone();
+        if let Some(dest) = &args.dest {
+            config.export_path = Some(dest.clone());
+        }
+        match crate::export::export_markdown(
+            &self.store,
+            project_id,
+            std::path::Path::new(&root),
+            &config,
+            args.check,
+            args.reflow,
+        ) {
+            Ok(outcome) => text_result(format!(
+                "{} {}{}",
+                if outcome.changed { "wrote" } else { "unchanged" },
+                outcome.path.display(),
+                if outcome.migrated {
+                    " (migrated: format 1 -> 2)"
+                } else {
+                    ""
+                }
+            )),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Import a format 1/2 Markdown file into an empty project.")]
+    async fn import_markdown(
+        &self,
+        Parameters(args): Parameters<ImportMarkdownArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        match crate::export::import_markdown(
+            &self.store,
+            project_id,
+            std::path::Path::new(&args.path),
+            args.allow_lossy,
+            args.replace,
+        ) {
+            Ok(message) => text_result(message),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(
+        description = "Score candidate duplicate task pairs (highest score first, capped at `limit`)."
+    )]
+    async fn find_duplicates(
+        &self,
+        Parameters(args): Parameters<FindDuplicatesArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let cfg = SimConfig::default();
+        let threshold = args.threshold.unwrap_or(cfg.suggest_threshold);
+        let limit = args.limit.unwrap_or(DEFAULT_LIMIT);
+        let pairs = self
+            .store
+            .find_duplicates(project_id, &cfg, threshold, limit)
+            .map_err(internal)?;
+        if pairs.is_empty() {
+            return text_result("No duplicate candidates.");
+        }
+        let mut lines: Vec<String> = pairs
+            .iter()
+            .map(|p| {
+                let tag = if p.same_file { "same_file" } else { "" };
+                format!("{:.2}  #{} <-> #{}  {}", p.score, p.a, p.b, tag)
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        lines.push(format!("{} pairs", pairs.len()));
+        text_result(lines.join("\n"))
+    }
+
+    #[tool(description = "Merge tasks into a keep task (spec 3.1).")]
+    async fn merge_tasks(
+        &self,
+        Parameters(args): Parameters<MergeTasksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let due = match args.due.as_deref() {
+            Some("earliest") => DuePolicy::Earliest,
+            Some("latest") => DuePolicy::Latest,
+            _ => DuePolicy::Keep,
+        };
+        let priority = match args.priority.as_deref() {
+            Some("max") => PriorityPolicy::Max,
+            _ => PriorityPolicy::Keep,
+        };
+        let keep = clean_id(&args.keep_id);
+        let merge_ids: Vec<String> = args.merge_ids.iter().map(|s| clean_id(s)).collect();
+        match crate::plan::merge(&self.store, project_id, &keep, &merge_ids, due, priority, args.dry_run) {
+            Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Err(err) => error_result(format!("error: {err}")),
+            },
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(description = "Undo a merge (restore status, parent and sort key).")]
+    async fn unmerge(
+        &self,
+        Parameters(args): Parameters<UnmergeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        match self.store.unmerge(project_id, &id) {
+            Ok(true) => text_result(format!("Unmerged #{id}.")),
+            Ok(false) => error_result(format!("error: #{id} is not merged")),
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    #[tool(
+        description = "Return the next actionable tasks: todo, unblocked, most urgent first."
+    )]
+    async fn ready(
+        &self,
+        Parameters(args): Parameters<ReadyArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let limit = args.limit.unwrap_or(20);
+        let tasks = self.store.ready_tasks(project_id, limit).map_err(internal)?;
+        if tasks.is_empty() {
+            return text_result(format!("Nothing ready in `{root}`."));
+        }
+        text_result(format!(
+            "## Ready in `{root}`\n\n{}",
+            formatting::render_tree(&tasks, None)
+        ))
+    }
+
+    #[tool(description = "Show task counts by status, priority and tag.")]
+    async fn stats(
+        &self,
+        Parameters(args): Parameters<StatsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let data = self.store.stats(project_id).map_err(internal)?;
+        if wants_json(&args.format) {
+            return json_result(json!({"project": root, "stats": data}));
+        }
+        text_result(format!(
+            "## Stats for `{root}`\n\n{}",
+            formatting::render_stats(&data)
+        ))
+    }
+
+    // ---------------------------- projects ---------------------------- //
+    #[tool(description = "Show which project is active and how it was resolved.")]
+    async fn project_info(
+        &self,
+        Parameters(args): Parameters<ProjectArg>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, reason) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let Stats { open, total, .. } = self.store.stats(project_id).map_err(internal)?;
+        text_result(format!(
+            "- root: `{root}`\n- resolved by: {}\n- open: {open} / total: {total}",
+            reason.as_str()
+        ))
+    }
+
+    #[tool(description = "List every project that has tasks recorded.")]
+    async fn list_projects(&self) -> Result<CallToolResult, McpError> {
+        let projects = self.store.list_projects().map_err(internal)?;
+        if projects.is_empty() {
+            return text_result("No projects recorded yet.");
+        }
+        let mut lines = vec!["## Projects".to_string(), String::new()];
+        for project in projects {
+            lines.push(format!(
+                "- **{}** — open {} / total {}\n  `{}`",
+                project.name, project.open_count, project.total_count, project.root
+            ));
+        }
+        text_result(lines.join("\n"))
+    }
+
+    #[tool(description = "Persist a project root as the default for future sessions.")]
+    async fn use_project(
+        &self,
+        Parameters(args): Parameters<UseProjectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        {
+            let mut config = self.config.lock().expect("config mutex poisoned");
+            config.default_project = Some(args.root.clone());
+            config.save().map_err(internal)?;
+        }
+        self.store.ensure_project(&args.root, None).map_err(internal)?;
+        text_result(format!("Default project set to `{}`.", args.root))
+    }
+}
+
+#[tool_handler(
+    name = "opencode-todo",
+    version = "0.1.0",
+    instructions = "Persistent, project-scoped TODO tracking backed by SQLite. \
+        Use add_task/list_tasks/get_active_tasks/complete_task to manage work, \
+        archive_task/unarchive_task to file tasks away, and \
+        delete_task/restore_task/purge_task for soft delete and recovery. \
+        update_task accepts expected_version for optimistic locking. \
+        Tasks live under the current project; call project_info to see which one."
+)]
+impl ServerHandler for TodoServer {}
+
+// --------------------------------------------------------------------------- //
+// helpers
+// --------------------------------------------------------------------------- //
+fn text_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// True when the caller asked for machine-readable JSON output.
+fn wants_json(format: &Option<String>) -> bool {
+    format
+        .as_deref()
+        .map(|value| value.eq_ignore_ascii_case("json"))
+        .unwrap_or(false)
+}
+
+/// Serialise a value as pretty JSON and return it as tool text content.
+fn json_result(value: serde_json::Value) -> Result<CallToolResult, McpError> {
+    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string());
+    text_result(text)
+}
+
+/// Errors the caller can fix (bad id, bad value) become visible tool results.
+fn logical(err: anyhow::Error) -> McpError {
+    McpError::invalid_params(format!("{err}"), None)
+}
+
+/// Unexpected failures surface as protocol errors.
+fn internal(err: anyhow::Error) -> McpError {
+    McpError::internal_error(format!("{err:#}"), None)
+}
+
+fn clean_id(value: &str) -> String {
+    value.trim().trim_start_matches('#').to_string()
+}
+
+/// Default page size for list/active queries.
+const DEFAULT_LIMIT: usize = 50;
+
+/// Slice `items[offset .. offset+limit]`; `limit == 0` means "everything".
+fn page<T: Clone>(items: &[T], offset: usize, limit: usize) -> Vec<T> {
+    if offset >= items.len() {
+        return Vec::new();
+    }
+    let end = if limit == 0 {
+        items.len()
+    } else {
+        (offset + limit).min(items.len())
+    };
+    items[offset..end].to_vec()
+}
+
+/// A trailing hint shown only when the page does not cover every item.
+fn paging_note(offset: usize, shown: usize, total: usize) -> Option<String> {
+    if shown == 0 && total > 0 {
+        return Some(format!("_offset {offset} is past the end ({total} tasks)._"));
+    }
+    if offset + shown >= total {
+        return None;
+    }
+    Some(format!(
+        "_showing {}-{} of {total}; pass `offset` to page._",
+        offset + 1,
+        offset + shown
+    ))
+}
+
+/// Re-exported so tests can reference the same open-status list.
+pub fn open_statuses() -> Vec<String> {
+    OPEN_STATUSES.iter().map(|s| s.to_string()).collect()
+}

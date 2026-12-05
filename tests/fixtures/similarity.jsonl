@@ -1,0 +1,32 @@
+{"a":"TODO: Refactor the auth module","b":"refactor the auth module","same_file":false,"label":"dup"}
+{"a":"FIXME: Optimize database queries for large datasets","b":"optimize database queries for large datasets","same_file":true,"label":"dup"}
+{"a":"HACK: To handle circular dependency issue with file","b":"to handle circular dependency issue with file","same_file":false,"label":"dup"}
+{"a":"TODO: Add the ability to set multiple reminders","b":"add the ability to set multiple reminders","same_file":false,"label":"dup"}
+{"a":"BUG: Fix delete task leaving orphaned subtasks","b":"fix delete task leaving orphaned subtasks","same_file":true,"label":"dup"}
+{"a":"TODO: Add isInCodeFile property to card","b":"add isincodefile property to card","same_file":false,"label":"dup"}
+{"a":"FIXME: Validate insurance details before submission","b":"validate insurance details before submission","same_file":false,"label":"dup"}
+{"a":"XXX: verify timezone handling","b":"verify timezone handling","same_file":false,"label":"dup"}
+{"a":"TODO: read the config file","b":"read the config file","same_file":true,"label":"dup"}
+{"a":"FIXME: the index is stale after rename","b":"the index is stale after rename","same_file":false,"label":"dup"}
+{"a":"TODO Handle 404 responses","b":"handle 404 responses","same_file":false,"label":"dup"}
+{"a":"BUG: crash when the list is empty","b":"crash when the list is empty","same_file":true,"label":"dup"}
+{"a":"the network client needs a retry","b":"the network client should retry","same_file":true,"label":"near"}
+{"a":"the cache invalidation is missing","b":"missing cache invalidation","same_file":false,"label":"near"}
+{"a":"make the timeout configurable","b":"the timeout should be configurable","same_file":true,"label":"near"}
+{"a":"refactor the parser to use tokens","b":"use tokens in the parser refactor","same_file":false,"label":"near"}
+{"a":"support yaml configuration files","b":"configuration files in yaml","same_file":false,"label":"near"}
+{"a":"validate the request payload before saving","b":"validate the request payload before storing","same_file":true,"label":"near"}
+{"a":"add autocomplete for board properties","b":"add autocomplete file for board properties","same_file":true,"label":"near"}
+{"a":"remove the deprecated flag parsing","b":"the deprecated flag parsing should be removed","same_file":false,"label":"near"}
+{"a":"add logging to the parser","b":"remove logging from the parser","same_file":true,"label":"diff"}
+{"a":"enable the feature flag","b":"disable the feature flag","same_file":true,"label":"diff"}
+{"a":"increase the retry count","b":"decrease the retry count","same_file":false,"label":"diff"}
+{"a":"sort the list ascending","b":"sort the list descending","same_file":true,"label":"diff"}
+{"a":"start the background worker","b":"stop the background worker","same_file":false,"label":"diff"}
+{"a":"open the database connection","b":"close the database connection","same_file":true,"label":"diff"}
+{"a":"fix the login bug","b":"the weather is nice today","same_file":false,"label":"diff"}
+{"a":"add a dark theme","b":"write the database migration script","same_file":false,"label":"diff"}
+{"a":"update the readme","b":"the database is locked","same_file":false,"label":"diff"}
+{"a":"refactor the auth module","b":"add pagination to the list endpoint","same_file":false,"label":"diff"}
+{"a":"add autocomplete file for interpolation of board properties","b":"add isInCodeFile property to card","same_file":false,"label":"diff"}
+{"a":"optimize database queries for large datasets","b":"optimize the image pipeline","same_file":false,"label":"diff"}
