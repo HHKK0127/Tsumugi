@@ -3,7 +3,7 @@
 //! Manual blocking (`blocked_manual = 1`) is never auto-cleared; only the
 //! blocker recompute manages `blocked_manual = 0` rows.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rusqlite::Connection;
 use tsumugi::config::Config;
@@ -12,7 +12,7 @@ use tsumugi::doctor;
 use tsumugi::errors::Logger;
 use tsumugi::migrations;
 use tsumugi::plan::{self, UpdateRequest};
-use tsumugi::store::{Store, TaskUpdate};
+use tsumugi::store::{StartOutcome, Store, TaskUpdate};
 
 fn setup() -> (Store, PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -368,6 +368,480 @@ fn migration_marks_existing_blocked_manual() {
     assert_eq!(manual("2"), 0, "todo row stays automatic");
 }
 
-/// Unused import guard.
-#[allow(dead_code)]
-fn _uses(_: &Path) {}
+// B4-12: a parent's manual block propagates to descendants via derivation.
+#[test]
+fn manual_block_propagates_to_descendants() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c = add_child(&store, pid, "c", &p);
+    let g = add_child(&store, pid, "g", &c);
+
+    store
+        .update_task(
+            pid,
+            &p,
+            TaskUpdate {
+                status: Some("blocked".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(status(&store, pid, &p), "blocked");
+    assert_eq!(status(&store, pid, &c), "blocked");
+    assert_eq!(status(&store, pid, &g), "blocked");
+    assert_eq!(store.blocked_manual(pid, &c).unwrap(), Some(false));
+    assert_eq!(store.blocked_manual(pid, &g).unwrap(), Some(false));
+    assert!(store.effective_manual_block(pid, &g).unwrap());
+
+    let ready: Vec<String> = store
+        .ready_tasks(pid, 100)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert!(ready.contains(&x), "x is ready");
+    assert!(!ready.contains(&p) && !ready.contains(&c) && !ready.contains(&g));
+
+    // The refusal names the reason, distinguishing own vs inherited manual.
+    let err = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            status: Some("in_progress".into()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("blocked (manual)"), "{err}");
+    let err = plan::update(
+        &store,
+        pid,
+        &g,
+        UpdateRequest {
+            status: Some("in_progress".into()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("blocked (inherited manual)"), "{err}");
+
+    // Starting a descendant is refused without force, even with no own blocker.
+    match store.start_task(pid, &g, false).unwrap() {
+        StartOutcome::Blocked(_) => {}
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+    assert_eq!(status(&store, pid, &g), "blocked");
+    assert!(matches!(
+        store.start_task(pid, &g, true).unwrap(),
+        StartOutcome::Started(_)
+    ));
+}
+
+// B4-13: clearing the parent's manual block frees descendants, except a child
+// that is manually blocked itself (and its own descendants).
+#[test]
+fn clearing_manual_parent_restores_descendants() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let c = add_child(&store, pid, "c", &p);
+    let g = add_child(&store, pid, "g", &c);
+    let d = add_child(&store, pid, "d", &p);
+
+    store
+        .update_task(
+            pid,
+            &p,
+            TaskUpdate {
+                status: Some("blocked".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    // c takes its own manual block while the parent is blocked.
+    store
+        .update_task(
+            pid,
+            &c,
+            TaskUpdate {
+                status: Some("blocked".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(store.blocked_manual(pid, &c).unwrap(), Some(true));
+
+    store
+        .update_task(
+            pid,
+            &p,
+            TaskUpdate {
+                status: Some("todo".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(status(&store, pid, &p), "todo");
+    assert_eq!(status(&store, pid, &d), "todo", "sibling returns");
+    assert_eq!(status(&store, pid, &c), "blocked", "own manual remains");
+    assert_eq!(status(&store, pid, &g), "blocked", "inherits c's manual");
+}
+
+// B4-14: a dry run lists every descendant that would change.
+#[test]
+fn dry_run_lists_descendants() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c1 = add_child(&store, pid, "c1", &p);
+    let c2 = add_child(&store, pid, "c2", &p);
+    let c3 = add_child(&store, pid, "c3", &p);
+
+    let plan = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            blockers_add: vec![x.clone()],
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let rendered = plan::render(&plan);
+    assert!(
+        rendered.contains("4 change(s)"),
+        "count must include descendants:\n{rendered}"
+    );
+    for id in [&p, &c1, &c2, &c3] {
+        assert!(
+            rendered.contains(&format!("transition: #{id} todo -> blocked")),
+            "missing #{id}:\n{rendered}"
+        );
+    }
+}
+
+// B4-15b: the same count agreement holds when a blocker is removed.
+#[test]
+fn dry_run_count_matches_apply_on_remove() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c1 = add_child(&store, pid, "c1", &p);
+    let c2 = add_child(&store, pid, "c2", &p);
+    let c3 = add_child(&store, pid, "c3", &p);
+    store
+        .add_blockers(pid, &p, std::slice::from_ref(&x))
+        .unwrap();
+    assert_eq!(status(&store, pid, &c3), "blocked");
+
+    let dry = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            blockers_remove: vec![x.clone()],
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let predicted = match &dry {
+        plan::Plan::Update(u) => u.transitions.len(),
+        _ => panic!("expected update plan"),
+    };
+
+    let before: Vec<(String, String)> = [&p, &c1, &c2, &c3]
+        .iter()
+        .map(|id| ((*id).clone(), status(&store, pid, id)))
+        .collect();
+    let real = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            blockers_remove: vec![x],
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    plan::commit(&store, &real).unwrap();
+    let actual = before
+        .iter()
+        .filter(|(id, old)| status(&store, pid, id) != *old)
+        .count();
+    assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
+    assert_eq!(actual, 4);
+}
+
+// B4-15c: supersedes predicts the replacement, the archived target, and the
+// target's dependents.
+#[test]
+fn dry_run_supersedes_matches_apply() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let x = add(&store, pid, "x");
+    let t = add(&store, pid, "t");
+    let r = add(&store, pid, "r");
+    let d = add(&store, pid, "d");
+    store
+        .add_blockers(pid, &t, std::slice::from_ref(&x))
+        .unwrap();
+    store
+        .add_blockers(pid, &d, std::slice::from_ref(&t))
+        .unwrap();
+    assert_eq!(status(&store, pid, &t), "blocked");
+    assert_eq!(status(&store, pid, &d), "blocked");
+
+    let dry = plan::update(
+        &store,
+        pid,
+        &r,
+        UpdateRequest {
+            supersedes: Some(t.clone()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let predicted = match &dry {
+        plan::Plan::Update(u) => u.transitions.len(),
+        _ => panic!("expected update plan"),
+    };
+    let rendered = plan::render(&dry);
+    assert!(
+        rendered.contains(&format!("transition: #{t} blocked -> archived")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("transition: #{r} todo -> blocked")),
+        "{rendered}"
+    );
+    // d stays blocked: it is transitively blocked by x through t, and x is
+    // still open even after t is archived.
+    assert!(
+        !rendered.contains(&format!("transition: #{d}")),
+        "{rendered}"
+    );
+
+    let before: Vec<(String, String)> = [&r, &t, &d]
+        .iter()
+        .map(|id| ((*id).clone(), status(&store, pid, id)))
+        .collect();
+    let real = plan::update(
+        &store,
+        pid,
+        &r,
+        UpdateRequest {
+            supersedes: Some(t.clone()),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    plan::commit(&store, &real).unwrap();
+    let actual = before
+        .iter()
+        .filter(|(id, old)| status(&store, pid, id) != *old)
+        .count();
+    assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
+    assert_eq!(status(&store, pid, &r), "blocked", "inherited x");
+    assert_eq!(status(&store, pid, &d), "blocked", "still blocked by x");
+}
+
+// B4-15d: superseding an unblocked target frees its dependents.
+#[test]
+fn dry_run_supersedes_frees_dependent() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let t = add(&store, pid, "t");
+    let r = add(&store, pid, "r");
+    let d = add(&store, pid, "d");
+    store
+        .add_blockers(pid, &d, std::slice::from_ref(&t))
+        .unwrap();
+    assert_eq!(status(&store, pid, &d), "blocked");
+
+    let dry = plan::update(
+        &store,
+        pid,
+        &r,
+        UpdateRequest {
+            supersedes: Some(t.clone()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let predicted = match &dry {
+        plan::Plan::Update(u) => u.transitions.len(),
+        _ => panic!("expected update plan"),
+    };
+    let rendered = plan::render(&dry);
+    assert!(
+        rendered.contains(&format!("transition: #{d} blocked -> todo")),
+        "{rendered}"
+    );
+
+    let before: Vec<(String, String)> = [&r, &t, &d]
+        .iter()
+        .map(|id| ((*id).clone(), status(&store, pid, id)))
+        .collect();
+    let real = plan::update(
+        &store,
+        pid,
+        &r,
+        UpdateRequest {
+            supersedes: Some(t),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    plan::commit(&store, &real).unwrap();
+    let actual = before
+        .iter()
+        .filter(|(id, old)| status(&store, pid, id) != *old)
+        .count();
+    assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
+    assert_eq!(status(&store, pid, &d), "todo");
+}
+
+// B4-15e: clearing a manual parent's status predicts every descendant too.
+#[test]
+fn dry_run_status_change_matches_apply() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let c1 = add_child(&store, pid, "c1", &p);
+    let c2 = add_child(&store, pid, "c2", &p);
+    store
+        .update_task(
+            pid,
+            &p,
+            TaskUpdate {
+                status: Some("blocked".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(status(&store, pid, &c1), "blocked");
+    assert_eq!(status(&store, pid, &c2), "blocked");
+
+    let dry = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            status: Some("todo".into()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let predicted = match &dry {
+        plan::Plan::Update(u) => u.transitions.len(),
+        _ => panic!("expected update plan"),
+    };
+    let rendered = plan::render(&dry);
+    for id in [&p, &c1, &c2] {
+        assert!(
+            rendered.contains(&format!("transition: #{id} blocked -> todo")),
+            "missing #{id}:\n{rendered}"
+        );
+    }
+
+    let before: Vec<(String, String)> = [&p, &c1, &c2]
+        .iter()
+        .map(|id| ((*id).clone(), status(&store, pid, id)))
+        .collect();
+    let real = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            status: Some("todo".into()),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    plan::commit(&store, &real).unwrap();
+    let actual = before
+        .iter()
+        .filter(|(id, old)| status(&store, pid, id) != *old)
+        .count();
+    assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
+    assert_eq!(actual, 3);
+}
+
+// B4-15: the dry-run transition count equals the rows apply really changes.
+#[test]
+fn dry_run_count_matches_apply() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c1 = add_child(&store, pid, "c1", &p);
+    let c2 = add_child(&store, pid, "c2", &p);
+    let c3 = add_child(&store, pid, "c3", &p);
+
+    let plan = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            blockers_add: vec![x.clone()],
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let predicted = match &plan {
+        plan::Plan::Update(u) => u.transitions.len(),
+        _ => panic!("expected update plan"),
+    };
+
+    let before: Vec<(String, String)> = [&p, &c1, &c2, &c3]
+        .iter()
+        .map(|id| ((*id).clone(), status(&store, pid, id)))
+        .collect();
+
+    // Build a real plan and apply it.
+    let real = plan::update(
+        &store,
+        pid,
+        &p,
+        UpdateRequest {
+            blockers_add: vec![x],
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    plan::commit(&store, &real).unwrap();
+
+    let actual = before
+        .iter()
+        .filter(|(id, old)| status(&store, pid, id) != *old)
+        .count();
+    assert_eq!(predicted, actual, "dry-run {predicted} vs apply {actual}");
+    assert_eq!(actual, 4);
+}

@@ -4,7 +4,7 @@
 //! sequences are atomic, and every task carries a `version` column for
 //! optimistic locking. Deletion is soft (`deleted_at`) so it can be undone.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -382,15 +382,15 @@ impl Store {
             add_blocker(&tx, project_id, &task_id, &blocker)?;
             log_relation(&tx, project_id, &task_id, "blockers_add", &blocker)?;
         }
-        if !blocks.is_empty() {
-            recompute_blocked_states(
-                &tx,
-                project_id,
-                std::slice::from_ref(&task_id),
-                self.logging_on(),
-                &ts,
-            )?;
-        }
+        // A new task may already be blocked by a blocker or by an ancestor's
+        // manual block; evaluate it once (it has no descendants yet).
+        recompute_blocked_states(
+            &tx,
+            project_id,
+            std::slice::from_ref(&task_id),
+            self.logging_on(),
+            &ts,
+        )?;
         self.log(
             &tx,
             project_id,
@@ -745,7 +745,9 @@ impl Store {
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect();
-            if !blockers.is_empty() {
+            // A manual block (own or inherited) is a guard too, even with no
+            // blocker edges; the caller renders the reason from `blocked_message`.
+            if !blockers.is_empty() || effective_manual_block(&tx, project_id, task_id)? {
                 return Ok(StartOutcome::Blocked(blockers));
             }
         }
@@ -2552,13 +2554,24 @@ impl Store {
     /// Predict the `blocked`/`todo` transitions for *seeds* and their
     /// descendants without writing (used by dry-run output). Returns
     /// `(task_id, old_status, new_status)`.
-    pub fn predict_blocked_changes(
+    /// Simulate the blocked/todo recompute without writing. Returns
+    /// `(task_id, old_status, new_status)` for every task whose state would
+    /// change, including descendants. Used by dry-run output so it matches the
+    /// rows `apply` will actually change.
+    pub fn simulate_blocked_changes(
         &self,
         project_id: i64,
         seeds: &[String],
+        overlay: &BlockedOverlay,
     ) -> Result<Vec<(String, String, String)>> {
         let conn = self.lock();
-        blocked_status_plan(&conn, project_id, seeds)
+        simulate_blocked_changes_conn(&conn, project_id, seeds, overlay)
+    }
+
+    /// True when *task_id* or any ancestor is manually blocked.
+    pub fn effective_manual_block(&self, project_id: i64, task_id: &str) -> Result<bool> {
+        let conn = self.lock();
+        effective_manual_block(&conn, project_id, task_id)
     }
 
     /// The manual-block flag for *task_id* (`None` when the task is missing).
@@ -2578,51 +2591,6 @@ impl Store {
     pub fn direct_dependents(&self, project_id: i64, blocker_id: &str) -> Result<Vec<String>> {
         let conn = self.lock();
         direct_dependents(&conn, project_id, blocker_id)
-    }
-
-    /// Predict how adding/removing *task_id*'s own blocker edges changes its
-    /// status, without writing. Used by dry-run output.
-    pub fn predict_blocker_transition(
-        &self,
-        project_id: i64,
-        task_id: &str,
-        adds: &[String],
-        removes: &[String],
-    ) -> Result<Option<(String, String, String)>> {
-        let conn = self.lock();
-        let row: Option<(String, i64, Option<String>)> = conn
-            .query_row(
-                "SELECT status, blocked_manual, deleted_at
-                   FROM tasks WHERE project_id = ?1 AND id = ?2",
-                params![project_id, task_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((status, manual, deleted)) = row else {
-            return Ok(None);
-        };
-        if deleted.is_some() {
-            return Ok(None);
-        }
-        let mut open: HashSet<String> = unresolved_blockers_conn(&conn, project_id, task_id)?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        for remove in removes {
-            open.remove(&clean_ref(remove));
-        }
-        for add in adds {
-            let add = clean_ref(add);
-            if blocker_is_open(&conn, project_id, &add)? {
-                open.insert(add);
-            }
-        }
-        let next = match status.as_str() {
-            "todo" if !open.is_empty() => "blocked",
-            "blocked" if open.is_empty() && manual == 0 => "todo",
-            _ => return Ok(None),
-        };
-        Ok(Some((task_id.to_string(), status, next.to_string())))
     }
 
     /// All direct blockers of a task (raw edges, not only unresolved ones).
@@ -3050,10 +3018,12 @@ fn blocked_candidates(conn: &Connection, project_id: i64, seeds: &[String]) -> R
 /// without writing anything. Returns `(task_id, old_status, new_status)`.
 ///
 /// Rules (spec B4):
-/// - an open effective blocker turns `todo` into `blocked`;
-/// - a `blocked` task with no open blocker and `blocked_manual = 0` returns to
-///   `todo`;
-/// - a manual `blocked` flag is never cleared here;
+/// - an open effective blocker, or an effective manual block (own or inherited
+///   from an ancestor), turns `todo` into `blocked`;
+/// - a `blocked` task with neither returns to `todo`;
+/// - the `blocked_manual` column is never cleared here (only an explicit
+///   `status='todo'` clears it), and descendants derive the ancestor's flag
+///   without storing it;
 /// - `in_progress`, `done`, `archived`, `merged` and deleted tasks are left
 ///   alone.
 pub(crate) fn blocked_status_plan(
@@ -3063,24 +3033,24 @@ pub(crate) fn blocked_status_plan(
 ) -> Result<Vec<(String, String, String)>> {
     let mut out = Vec::new();
     for id in blocked_candidates(conn, project_id, seeds)? {
-        let row: Option<(String, i64, Option<String>)> = conn
+        let row: Option<(String, Option<String>)> = conn
             .query_row(
-                "SELECT status, blocked_manual, deleted_at
-                   FROM tasks WHERE project_id = ?1 AND id = ?2",
+                "SELECT status, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((status, manual, deleted)) = row else {
+        let Some((status, deleted)) = row else {
             continue;
         };
         if deleted.is_some() {
             continue;
         }
         let has_open = !unresolved_blockers_conn(conn, project_id, &id)?.is_empty();
+        let manual = effective_manual_block(conn, project_id, &id)?;
         let next = match status.as_str() {
-            "todo" if has_open => "blocked",
-            "blocked" if !has_open && manual == 0 => "todo",
+            "todo" if has_open || manual => "blocked",
+            "blocked" if !has_open && !manual => "todo",
             _ => continue,
         };
         out.push((id, status, next.to_string()));
@@ -3124,6 +3094,229 @@ pub(crate) fn recompute_blocked_states(
         changed += 1;
     }
     Ok(changed)
+}
+
+/// Read-only overlay for [`Store::simulate_blocked_changes`].
+#[derive(Debug, Default, Clone)]
+pub struct BlockedOverlay {
+    /// Status changes applied before the simulation (`id -> new status`).
+    pub status: Vec<(String, String)>,
+    /// `blocked_manual` overrides (`id -> flag`).
+    pub manual: Vec<(String, bool)>,
+    /// The task whose own blocker edges are being changed.
+    pub edge_owner: Option<String>,
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+/// One task's simulated state.
+struct SimRow {
+    status: String,
+    manual: bool,
+    parent: Option<String>,
+    deleted: bool,
+}
+
+fn load_sim_rows(conn: &Connection, project_id: i64) -> Result<HashMap<String, SimRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, status, blocked_manual, parent_id, deleted_at
+           FROM tasks WHERE project_id = ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                SimRow {
+                    status: r.get(1)?,
+                    manual: r.get::<_, i64>(2)? != 0,
+                    parent: r.get(3)?,
+                    deleted: r.get::<_, Option<String>>(4)?.is_some(),
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+fn load_blocker_edges(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<HashMap<String, HashSet<String>>> {
+    let mut stmt =
+        conn.prepare("SELECT task_id, blocker_id FROM task_blockers WHERE project_id = ?1")?;
+    let mut edges: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut rows = stmt.query(params![project_id])?;
+    while let Some(row) = rows.next()? {
+        edges
+            .entry(row.get::<_, String>(0)?)
+            .or_default()
+            .insert(row.get::<_, String>(1)?);
+    }
+    Ok(edges)
+}
+
+/// Parent chain of *id* (nearest first), cycle- and depth-guarded.
+fn sim_ancestors(id: &str, rows: &HashMap<String, SimRow>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(id.to_string());
+    let mut current = rows.get(id).and_then(|r| r.parent.clone());
+    while let Some(parent) = current {
+        if out.len() >= 16 || !seen.insert(parent.clone()) {
+            break;
+        }
+        out.push(parent.clone());
+        current = rows.get(&parent).and_then(|r| r.parent.clone());
+    }
+    out
+}
+
+/// The structural effective-blocker set for *id*: transitive blockers of the
+/// task itself plus the direct blockers of each ancestor (mirrors the CTE).
+fn sim_structural_blockers(
+    id: &str,
+    rows: &HashMap<String, SimRow>,
+    edges: &HashMap<String, HashSet<String>>,
+) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut frontier: Vec<String> = edges
+        .get(id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut depth = 0usize;
+    while !frontier.is_empty() && depth <= 16 {
+        let mut next = Vec::new();
+        for blocker in frontier {
+            if !seen.insert(blocker.clone()) {
+                continue;
+            }
+            out.insert(blocker.clone());
+            if let Some(more) = edges.get(&blocker) {
+                next.extend(more.iter().cloned());
+            }
+        }
+        frontier = next;
+        depth += 1;
+    }
+    for ancestor in sim_ancestors(id, rows) {
+        if let Some(more) = edges.get(&ancestor) {
+            out.extend(more.iter().cloned());
+        }
+    }
+    out
+}
+
+fn sim_blocker_open(
+    id: &str,
+    state: &HashMap<String, String>,
+    rows: &HashMap<String, SimRow>,
+) -> bool {
+    let Some(row) = rows.get(id) else {
+        return false;
+    };
+    if row.deleted {
+        return false;
+    }
+    let status = state.get(id).unwrap_or(&row.status);
+    !matches!(status.as_str(), "done" | "archived" | "merged")
+}
+
+fn simulate_blocked_changes_conn(
+    conn: &Connection,
+    project_id: i64,
+    seeds: &[String],
+    overlay: &BlockedOverlay,
+) -> Result<Vec<(String, String, String)>> {
+    let rows = load_sim_rows(conn, project_id)?;
+    let mut edges = load_blocker_edges(conn, project_id)?;
+    if let Some(owner) = &overlay.edge_owner {
+        let set = edges.entry(owner.clone()).or_default();
+        for remove in &overlay.remove {
+            set.remove(&clean_ref(remove));
+        }
+        for add in &overlay.add {
+            set.insert(clean_ref(add));
+        }
+    }
+
+    let manual_override: HashMap<&str, bool> = overlay
+        .manual
+        .iter()
+        .map(|(id, manual)| (id.as_str(), *manual))
+        .collect();
+    let manual_of = |id: &str| -> bool {
+        manual_override
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| rows.get(id).map(|r| r.manual).unwrap_or(false))
+    };
+
+    let candidates = blocked_candidates(conn, project_id, seeds)?;
+    let mut state: HashMap<String, String> = candidates
+        .iter()
+        .filter_map(|id| rows.get(id).map(|r| (id.clone(), r.status.clone())))
+        .collect();
+    for (id, status) in &overlay.status {
+        if state.contains_key(id) {
+            state.insert(id.clone(), status.clone());
+        }
+    }
+
+    let mut effective: HashMap<String, HashSet<String>> = HashMap::new();
+    for id in &candidates {
+        effective.insert(id.clone(), sim_structural_blockers(id, &rows, &edges));
+    }
+
+    // Parents before children; a state flip only changes `todo`<->`blocked`, so
+    // the loop converges quickly, but bound it for safety.
+    let mut order = candidates.clone();
+    order.sort_by_key(|id| sim_ancestors(id, &rows).len());
+    for _ in 0..16 {
+        let mut changed = false;
+        for id in &order {
+            let Some(current) = state.get(id).cloned() else {
+                continue;
+            };
+            let has_open = effective
+                .get(id)
+                .map(|blockers| blockers.iter().any(|b| sim_blocker_open(b, &state, &rows)))
+                .unwrap_or(false);
+            let manual = manual_of(id)
+                || sim_ancestors(id, &rows)
+                    .iter()
+                    .any(|ancestor| manual_of(ancestor));
+            let next = match current.as_str() {
+                "todo" if has_open || manual => "blocked",
+                "blocked" if !has_open && !manual => "todo",
+                _ => continue,
+            };
+            state.insert(id.clone(), next.to_string());
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut out = Vec::new();
+    for id in &candidates {
+        let Some(row) = rows.get(id) else {
+            continue;
+        };
+        if row.deleted {
+            continue;
+        }
+        let Some(final_status) = state.get(id) else {
+            continue;
+        };
+        if final_status != &row.status {
+            out.push((id.clone(), row.status.clone(), final_status.clone()));
+        }
+    }
+    Ok(out)
 }
 
 /// Set (or clear) `deleted_at` on a set of tasks. Returns rows changed.
@@ -3621,21 +3814,38 @@ pub(crate) fn clean_ref(value: &str) -> String {
     value.trim().trim_start_matches('#').to_string()
 }
 
-/// True when *id* exists, is live, and is not resolved.
-fn blocker_is_open(conn: &Connection, project_id: i64, id: &str) -> Result<bool> {
-    let row: Option<(String, Option<String>)> = conn
-        .query_row(
-            "SELECT status, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
-            params![project_id, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(match row {
-        Some((status, deleted)) => {
-            deleted.is_none() && !matches!(status.as_str(), "done" | "archived" | "merged")
+/// True when *task_id* or any ancestor is manually blocked. The flag itself is
+/// stored only on the task that was manually blocked; descendants derive it.
+pub(crate) fn effective_manual_block(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+) -> Result<bool> {
+    let mut current = Some(task_id.to_string());
+    let mut visited = HashSet::new();
+    let mut depth = 0usize;
+    while let Some(id) = current {
+        if depth > 16 || !visited.insert(id.clone()) {
+            break;
         }
-        None => false,
-    })
+        let row: Option<(Option<String>, i64)> = conn
+            .query_row(
+                "SELECT parent_id, blocked_manual FROM tasks
+                  WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((parent, manual)) = row else {
+            break;
+        };
+        if manual != 0 {
+            return Ok(true);
+        }
+        current = parent;
+        depth += 1;
+    }
+    Ok(false)
 }
 
 /// Blockers of *task_id* whose own status is still open (deleted = satisfied).

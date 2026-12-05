@@ -727,22 +727,51 @@ pub fn update(
         }
     }
 
-    // Predict the automatic blocked/todo transition this update would cause.
-    // Only the task's own blocker edges can be simulated without writing, so
-    // that is what we report (descendants are recomputed at apply time).
-    let mut transitions: Vec<(String, String, String)> = Vec::new();
-    if effective.status.is_none()
-        && (!effective.blockers_add.is_empty() || !effective.blockers_remove.is_empty())
-    {
-        if let Some(t) = store.predict_blocker_transition(
-            project_id,
-            task_id,
-            &effective.blockers_add,
-            &effective.blockers_remove,
-        )? {
-            transitions.push(t);
+    // Simulate the blocked/todo recompute (including descendants) so a dry run
+    // shows exactly the rows `apply` would change.
+    let mut overlay = crate::store::BlockedOverlay::default();
+    let mut seeds: Vec<String> = Vec::new();
+    let has_blockers = !effective.blockers_add.is_empty() || !effective.blockers_remove.is_empty();
+    if effective.status.is_some() || has_blockers || effective.supersedes.is_some() {
+        seeds.push(task_id.to_string());
+    }
+    if let Some(status) = &effective.status {
+        if let Ok(parsed) = Status::parse(status) {
+            overlay
+                .status
+                .push((task_id.to_string(), parsed.as_str().to_string()));
+            match parsed {
+                Status::Blocked => overlay.manual.push((task_id.to_string(), true)),
+                Status::Todo => overlay.manual.push((task_id.to_string(), false)),
+                _ => {}
+            }
         }
     }
+    if has_blockers {
+        overlay.edge_owner = Some(task_id.to_string());
+        overlay.add = effective.blockers_add.clone();
+        overlay.remove = effective.blockers_remove.clone();
+    }
+    if let Some(target) = &effective.supersedes {
+        let target = crate::store::clean_ref(target);
+        seeds.extend(store.direct_dependents(project_id, &target)?);
+        // Show the target's archive, and model the blockers it hands over.
+        seeds.push(target.clone());
+        overlay.status.push((target.clone(), "archived".into()));
+        if overlay.edge_owner.as_deref() != Some(task_id) {
+            overlay.edge_owner = Some(task_id.to_string());
+        }
+        for blocker in store.blockers_of(project_id, &target)? {
+            if blocker != task_id && blocker != target {
+                overlay.add.push(blocker);
+            }
+        }
+    }
+    let transitions = if seeds.is_empty() {
+        Vec::new()
+    } else {
+        store.simulate_blocked_changes(project_id, &seeds, &overlay)?
+    };
 
     Ok(Plan::Update(Update {
         project_id,
@@ -1002,12 +1031,26 @@ pub fn render(plan: &Plan) -> String {
             if plan.dry_run {
                 out.push_str("dry-run\n");
             }
+            // The count covers field changes plus every task the automatic
+            // blocked/todo recompute would move (descendants included), so a
+            // dry run never under-reports the rows `apply` will touch.
+            let moved_descendants = plan
+                .transitions
+                .iter()
+                .filter(|(id, _, _)| id != &plan.task_id)
+                .count();
+            let own_auto = plan
+                .transitions
+                .iter()
+                .any(|(id, _, _)| id == &plan.task_id);
+            let total = plan.changes.len()
+                + moved_descendants
+                + usize::from(own_auto && plan.changes.is_empty());
             out.push_str(&format!(
-                "update_task #{}: {} change(s)\n",
-                plan.task_id,
-                plan.changes.len()
+                "update_task #{}: {total} change(s)\n",
+                plan.task_id
             ));
-            if plan.changes.is_empty() {
+            if plan.changes.is_empty() && plan.transitions.is_empty() {
                 out.push_str("- (no changes)\n");
             }
             for change in &plan.changes {
@@ -1187,22 +1230,34 @@ pub(crate) fn blocked_message(
     task_id: &str,
 ) -> Result<Option<String>> {
     let blockers = store.unresolved_blockers_detailed(project_id, task_id)?;
-    if blockers.is_empty() {
+    let own_manual = store.blocked_manual(project_id, task_id)?.unwrap_or(false);
+    let inherited_manual = store.effective_manual_block(project_id, task_id)? && !own_manual;
+    if blockers.is_empty() && !own_manual && !inherited_manual {
         return Ok(None);
     }
-    let list = blockers
-        .iter()
-        .map(|(id, inherited)| {
-            if *inherited {
-                format!("#{id} (inherited)")
-            } else {
-                format!("#{id}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut parts: Vec<String> = Vec::new();
+    if !blockers.is_empty() {
+        let list = blockers
+            .iter()
+            .map(|(id, inherited)| {
+                if *inherited {
+                    format!("#{id} (inherited)")
+                } else {
+                    format!("#{id}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        parts.push(format!("blocked by {list}"));
+    }
+    if own_manual {
+        parts.push("blocked (manual)".to_string());
+    } else if inherited_manual {
+        parts.push("blocked (inherited manual)".to_string());
+    }
     Ok(Some(format!(
-        "blocked by {list} (use force=true to override)"
+        "{} (use force=true to override)",
+        parts.join("; ")
     )))
 }
 

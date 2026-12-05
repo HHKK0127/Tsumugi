@@ -10,7 +10,7 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B4 まで実装�
 - M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅
 - M10（エラーログ）✅ / M11（トリアージ・再発防止）✅
 - B1（マイグレーション8）✅ / B2（関係モデル）✅ / B3（実効ブロッカー）✅
-- B4（状態遷移）✅ — v9 で `tasks.blocked_manual` を追加。`blocked`/`todo` の自動遷移、`doctor` の `BLOCKED_STATE_DRIFT` と `--fix`。
+- B4（状態遷移）✅ — v9 で `tasks.blocked_manual` を追加。`blocked`/`todo` の自動遷移、`doctor` の `BLOCKED_STATE_DRIFT` と `--fix`。手動ブロックは**祖先から導出**して子孫へ伝播（列は自分の分だけ、子は `blocked_manual=0`）。dry-run は子孫まで書き込みなしで模擬し、表示件数を適用時の実変更件数と一致させる。
 
 ## TODO（未対応・意図的）
 

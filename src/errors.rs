@@ -85,7 +85,7 @@ impl ErrorCode {
     /// Best-effort classification of a human-readable error message.
     pub fn classify(message: &str) -> Self {
         let m = message.to_lowercase();
-        if m.contains("blocked by") {
+        if m.contains("blocked by") || m.contains("blocked (") {
             ErrorCode::Blocked
         } else if m.contains("wip") || m.contains("in progress") && m.contains("limit") {
             ErrorCode::WipLimit

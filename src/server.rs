@@ -766,12 +766,18 @@ impl TodoServer {
             )),
             Ok(StartOutcome::NotFound) => error_result(format!("Error: task {id:?} not found")),
             Ok(StartOutcome::Blocked(blockers)) => {
-                let list = blockers
-                    .iter()
-                    .map(|b| format!("#{b}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                error_result(format!("blocked by {list} (use force=true to override)"))
+                let message = crate::plan::blocked_message(&self.store, project_id, &id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let list = blockers
+                            .iter()
+                            .map(|b| format!("#{b}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("blocked by {list} (use force=true to override)")
+                    });
+                error_result(message)
             }
             Err(err) => error_result(format!("Error: {err}")),
         }
