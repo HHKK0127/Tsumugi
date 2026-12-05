@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use tsumugi::config::{self, Config};
 use tsumugi::db;
 use tsumugi::ops;
@@ -109,6 +109,63 @@ enum Command {
         #[arg(long)]
         clear: bool,
     },
+    /// Triage the error log by signature.
+    #[command(name = "triage")]
+    Triage(TriageArgs),
+    /// Re-run a recorded failing call (dry-run unless --apply).
+    #[command(name = "replay")]
+    Replay {
+        sig: String,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct TriageArgs {
+    /// Only consider signatures active since this time.
+    #[arg(long)]
+    since: Option<String>,
+    /// Only this error code.
+    #[arg(long)]
+    code: Option<String>,
+    /// Only this tool.
+    #[arg(long)]
+    tool: Option<String>,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
+    /// Maximum number of signatures.
+    #[arg(long, default_value_t = 30)]
+    limit: usize,
+    #[command(subcommand)]
+    action: Option<TriageAction>,
+}
+
+#[derive(Debug, Subcommand)]
+enum TriageAction {
+    /// Show every occurrence of a signature.
+    Show {
+        sig: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a signature fixed.
+    Resolve {
+        sig: String,
+        #[arg(long)]
+        note: String,
+        #[arg(long)]
+        test: Option<PathBuf>,
+    },
+    /// Mark a signature as not worth fixing.
+    Wontfix {
+        sig: String,
+        #[arg(long)]
+        note: String,
+    },
+    /// Export a self-contained Markdown report.
+    Export { sig: String },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -124,7 +181,8 @@ fn main() -> anyhow::Result<()> {
     match &cli.command {
         Some(Command::Backup { .. })
         | Some(Command::Restore { .. })
-        | Some(Command::Errors { .. }) => {}
+        | Some(Command::Errors { .. })
+        | Some(Command::Triage(_)) => {}
         Some(Command::Migrate) => {
             let _guard = tsumugi::migrate::lock_for_write(&db_path, cli.force)?;
             run_migration(&db_path, cli.no_backup)?;
@@ -296,7 +354,115 @@ fn run_command(
                 }
             }
         }
+        Command::Triage(args) => run_triage(args)?,
+        Command::Replay { sig, apply } => run_replay(&sig, apply, db_path)?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
     Ok(())
+}
+
+/// `triage`, `triage show|resolve|wontfix|export`.
+fn run_triage(args: TriageArgs) -> anyhow::Result<()> {
+    use tsumugi::errors;
+    let logger = errors::Logger::from_env();
+    let ledger_path = errors::signatures_path();
+    match args.action {
+        None => {
+            let options = errors::TriageOptions {
+                since: args.since,
+                code: args.code,
+                tool: args.tool,
+                limit: args.limit,
+            };
+            let (list, recovered) = errors::triage(&logger, &ledger_path, &options)?;
+            if recovered {
+                eprintln!("warn: signature ledger was unreadable; regenerated");
+            }
+            if args.json {
+                for entry in &list {
+                    println!("{}", serde_json::to_string(entry)?);
+                }
+            } else {
+                println!("{}", errors::render_triage(&list));
+            }
+        }
+        Some(TriageAction::Show { sig, json }) => {
+            let records = errors::occurrences(&logger, &sig, 1_000)?;
+            if json {
+                for record in &records {
+                    println!("{}", serde_json::to_string(record)?);
+                }
+            } else {
+                println!("{}", errors::render_show(&sig, &records));
+            }
+        }
+        Some(TriageAction::Resolve { sig, note, test }) => {
+            errors::set_status(&ledger_path, &sig, "fixed", &note, test.as_deref())?;
+            println!("resolved {sig}");
+        }
+        Some(TriageAction::Wontfix { sig, note }) => {
+            errors::set_status(&ledger_path, &sig, "wontfix", &note, None)?;
+            println!("wontfix {sig}");
+        }
+        Some(TriageAction::Export { sig }) => {
+            let (ledger, _) = errors::load_ledger(&ledger_path);
+            let entry = ledger
+                .signatures
+                .get(&sig)
+                .ok_or_else(|| anyhow::anyhow!("error: unknown signature {sig}"))?;
+            let records = errors::occurrences(&logger, &sig, 1_000)?;
+            let doctor = doctor_text(&config::db_path());
+            print!("{}", errors::render_export(entry, &records, &doctor));
+        }
+    }
+    Ok(())
+}
+
+/// `replay <sig> [--apply]`: re-run the latest recorded call.
+fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Result<()> {
+    use tsumugi::errors;
+    let logger = errors::Logger::from_env();
+    let ledger_path = errors::signatures_path();
+    let (ledger, _) = errors::load_ledger(&ledger_path);
+    let entry = ledger
+        .signatures
+        .get(sig)
+        .ok_or_else(|| anyhow::anyhow!("error: unknown signature {sig}"))?;
+    let records = errors::occurrences(&logger, &entry.sig, 1)?;
+    let latest = records
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("error: no occurrences for {sig}"))?;
+    let root = latest
+        .project_root
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("error: project gone"))?;
+    if !Path::new(&root).exists() {
+        anyhow::bail!("error: project gone");
+    }
+    let mut args: serde_json::Value = latest
+        .args
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(map) = args.as_object_mut() {
+        if apply {
+            // Let the tool write: drop any recorded dry-run and ask to apply.
+            map.remove("dry_run");
+            map.insert("apply".to_string(), serde_json::Value::Bool(true));
+        } else {
+            // Force a dry run regardless of what was recorded.
+            map.remove("apply");
+            map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+        }
+    }
+    let bin = std::env::current_exe()?;
+    let db = db_path.unwrap_or_else(config::db_path);
+    let out = errors::replay(&bin, &db, Path::new(&root), &latest.tool, &args)?;
+    println!("{out}");
+    Ok(())
+}
+
+/// Doctor output for `triage export` (replaced by the real doctor in M4).
+fn doctor_text(_db: &Path) -> String {
+    "run `tsumugi doctor` for the current state".to_string()
 }

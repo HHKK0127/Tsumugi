@@ -5,12 +5,14 @@
 //! transactions. Each record is written with a single `O_APPEND` write so
 //! concurrent processes do not interleave (records are kept under `PIPE_BUF`).
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 /// The current signature scheme version (see M11).
@@ -441,8 +443,8 @@ fn fit_record(record: &ErrorRecord) -> String {
     line
 }
 
-/// Normalise tool arguments for storage: redact secrets, collapse ids/paths,
-/// and cut long strings. Best-effort and lossy by design.
+/// Normalise tool arguments for storage: redact secrets and cut long strings,
+/// but keep ids/paths intact so the record can be replayed.
 pub fn normalize_args(args: &serde_json::Value) -> Option<String> {
     let serde_json::Value::Object(map) = args else {
         return None;
@@ -459,28 +461,19 @@ fn normalize_arg_value(key: &str, value: &serde_json::Value) -> serde_json::Valu
     if lower.contains("token") || lower.contains("key") || lower.contains("secret") {
         return serde_json::Value::String("***".to_string());
     }
-    if lower.ends_with("path") || lower.ends_with("paths") || lower == "root" {
-        return match value {
-            serde_json::Value::Array(items) => {
-                serde_json::Value::Array(items.iter().map(|_| serde_json::Value::String("<path>".into())).collect())
-            }
-            _ => serde_json::Value::String("<path>".to_string()),
-        };
-    }
-    if lower.contains("id") {
-        return match value {
-            serde_json::Value::Array(items) => {
-                serde_json::Value::Array(items.iter().map(|_| serde_json::Value::String("#n".into())).collect())
-            }
-            _ => serde_json::Value::String("#n".to_string()),
-        };
-    }
     match value {
         serde_json::Value::String(s) => {
             serde_json::Value::String(truncate_chars(s, MAX_ARG_STRING_CHARS))
         }
         serde_json::Value::Array(items) => {
             serde_json::Value::Array(items.iter().map(|v| normalize_arg_value(key, v)).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                out.insert(k.clone(), normalize_arg_value(k, v));
+            }
+            serde_json::Value::Object(out)
         }
         other => other.clone(),
     }
@@ -522,3 +515,432 @@ fn days_before(reference: &str, days: i64) -> String {
         .unwrap_or_else(|_| crate::models::utc_now());
     (parsed - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
+
+// ---------------------------------------------------------------------- //
+// M11: signatures, ledger, triage
+// ---------------------------------------------------------------------- //
+
+/// Whether a code's backtrace participates in its signature ("INTERNAL family").
+fn wants_frame(code: &str) -> bool {
+    matches!(code, "INTERNAL" | "SQL" | "IO" | "PANIC")
+}
+
+/// Collapse volatile parts of a message so similar failures share a signature.
+pub fn normalize_message(message: &str) -> String {
+    let ts = Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?").unwrap();
+    let path = Regex::new(r"(?:/[\w.\-+@]+)+").unwrap();
+    let hex = Regex::new(r"\b[0-9a-fA-F]{8,}\b").unwrap();
+    let id = Regex::new(r"#\d+").unwrap();
+    let num = Regex::new(r"\d+").unwrap();
+    let text = ts.replace_all(message, "<ts>");
+    let text = path.replace_all(&text, "<path>");
+    let text = hex.replace_all(&text, "<hex>");
+    let text = id.replace_all(&text, "#n");
+    num.replace_all(&text, "<n>").to_string()
+}
+
+/// The first stack frame, normalised (empty for expected errors).
+fn top_frame(backtrace: &str) -> String {
+    for line in backtrace.lines() {
+        let trimmed = line.trim();
+        if let Some((idx, rest)) = trimmed.split_once(": ") {
+            if !idx.is_empty() && idx.chars().all(|c| c.is_ascii_digit()) {
+                return normalize_message(rest);
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("at ") {
+            return normalize_message(rest);
+        }
+    }
+    String::new()
+}
+
+/// A stable 12-character signature for an error record.
+pub fn signature(record: &ErrorRecord) -> String {
+    let frame = if wants_frame(&record.code) {
+        top_frame(record.backtrace.as_deref().unwrap_or(""))
+    } else {
+        String::new()
+    };
+    let material = format!(
+        "sigv{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
+        record.sigv,
+        record.tool,
+        record.code,
+        normalize_message(&record.message),
+        frame
+    );
+    crate::hash::sha1_hex(material.as_bytes()).chars().take(12).collect()
+}
+
+/// One aggregated signature in the ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Signature {
+    pub sig: String,
+    pub status: String,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub count: usize,
+    /// How many of the current log's records were already folded into `count`.
+    #[serde(default)]
+    pub seen: usize,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub test: Option<String>,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub sigv: u8,
+}
+
+/// The signature ledger (a file beside the log, so it survives DB corruption).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Ledger {
+    #[serde(default)]
+    pub signatures: BTreeMap<String, Signature>,
+}
+
+/// Load the ledger. `true` means the file was corrupt and was treated as empty.
+pub fn load_ledger(path: &Path) -> (Ledger, bool) {
+    match fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Ledger>(&text) {
+            Ok(mut ledger) => {
+                for entry in ledger.signatures.values_mut() {
+                    if entry.sigv != SIGV {
+                        entry.status = "stale".to_string();
+                    }
+                }
+                (ledger, false)
+            }
+            Err(_) => (Ledger::default(), true),
+        },
+        Err(_) => (Ledger::default(), false),
+    }
+}
+
+/// Persist the ledger (best-effort; failure must not break the caller).
+pub fn save_ledger(path: &Path, ledger: &Ledger) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let text = serde_json::to_string_pretty(ledger)?;
+    fs::write(path, text)?;
+    Ok(())
+}
+
+/// Options for a `triage` query.
+#[derive(Debug, Default)]
+pub struct TriageOptions {
+    pub since: Option<String>,
+    pub code: Option<String>,
+    pub tool: Option<String>,
+    pub limit: usize,
+}
+
+/// Fold the log into the ledger and return the open signatures (count desc).
+/// Returns the list and whether the ledger had to be regenerated.
+pub fn triage(
+    logger: &Logger,
+    ledger_path: &Path,
+    options: &TriageOptions,
+) -> Result<(Vec<Signature>, bool)> {
+    let records = logger.read(None, None, usize::MAX)?;
+    let (mut ledger, recovered) = load_ledger(ledger_path);
+
+    // Count occurrences of each signature in the current log.
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut firsts: BTreeMap<String, String> = BTreeMap::new();
+    let mut lasts: BTreeMap<String, String> = BTreeMap::new();
+    let mut latest: BTreeMap<String, ErrorRecord> = BTreeMap::new();
+    for record in &records {
+        let sig = signature(record);
+        *counts.entry(sig.clone()).or_insert(0) += 1;
+        firsts
+            .entry(sig.clone())
+            .and_modify(|v| {
+                if record.at < *v {
+                    *v = record.at.clone();
+                }
+            })
+            .or_insert_with(|| record.at.clone());
+        lasts.insert(sig.clone(), record.at.clone());
+        latest.insert(sig.clone(), record.clone());
+    }
+
+    for (sig, log_count) in &counts {
+        let first = firsts.get(sig).cloned().unwrap_or_default();
+        let last = lasts.get(sig).cloned().unwrap_or_default();
+        let meta = latest.get(sig);
+        let entry = ledger.signatures.entry(sig.clone()).or_insert_with(|| Signature {
+            sig: sig.clone(),
+            status: "open".to_string(),
+            first_seen: first.clone(),
+            last_seen: last.clone(),
+            count: 0,
+            seen: 0,
+            note: None,
+            test: None,
+            code: String::new(),
+            tool: String::new(),
+            message: String::new(),
+            task_id: None,
+            sigv: SIGV,
+        });
+        // New occurrences = log_count minus what was already folded in. A
+        // shrinking log (rotation) cannot reveal new records.
+        if *log_count >= entry.seen {
+            entry.count += *log_count - entry.seen;
+            entry.seen = *log_count;
+        } else {
+            entry.seen = *log_count;
+        }
+        if entry.first_seen.is_empty() || first < entry.first_seen {
+            entry.first_seen = first;
+        }
+        if last > entry.last_seen {
+            entry.last_seen = last;
+        }
+        if let Some(record) = meta {
+            entry.code = record.code.clone();
+            entry.tool = record.tool.clone();
+            entry.message = record.message.clone();
+            entry.task_id = record.task_id.clone();
+        }
+        entry.sigv = SIGV;
+    }
+
+    save_ledger(ledger_path, &ledger)?;
+
+    let cutoff = match options.since.as_deref() {
+        Some(value) => Some(parse_since(value)?),
+        None => None,
+    };
+    let want_code = options.code.as_ref().map(|c| c.to_uppercase());
+    let mut list: Vec<Signature> = ledger
+        .signatures
+        .values()
+        .filter(|entry| !matches!(entry.status.as_str(), "fixed" | "wontfix" | "stale"))
+        .filter(|entry| want_code.as_ref().map(|c| &entry.code == c).unwrap_or(true))
+        .filter(|entry| {
+            options
+                .tool
+                .as_ref()
+                .map(|t| &entry.tool == t)
+                .unwrap_or(true)
+        })
+        .filter(|entry| {
+            cutoff
+                .as_ref()
+                .map(|c| entry.last_seen.as_str() >= c.as_str())
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
+    list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.sig.cmp(&b.sig)));
+    if options.limit > 0 {
+        list.truncate(options.limit);
+    }
+    Ok((list, recovered))
+}
+
+/// `triage` output: one line per signature, count descending.
+pub fn render_triage(signatures: &[Signature]) -> String {
+    if signatures.is_empty() {
+        return "no open errors".to_string();
+    }
+    signatures
+        .iter()
+        .map(|entry| {
+            format!(
+                "{}  {}x  last {}  {}  {}  {}",
+                entry.sig,
+                entry.count,
+                short_ts(&entry.last_seen),
+                entry.code,
+                entry.tool,
+                entry.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `2026-12-05T03:11:20Z` -> `2026-12-05T03:11Z`.
+fn short_ts(value: &str) -> String {
+    if value.len() >= 17 && value.as_bytes().get(16) == Some(&b':') {
+        format!("{}Z", &value[..16])
+    } else {
+        value.to_string()
+    }
+}
+
+/// Records whose signature equals `sig`, newest first.
+pub fn occurrences(logger: &Logger, sig: &str, limit: usize) -> Result<Vec<ErrorRecord>> {
+    let records = logger.read(None, None, usize::MAX)?;
+    Ok(records
+        .into_iter()
+        .filter(|record| signature(record) == sig)
+        .take(limit)
+        .collect())
+}
+
+/// `triage show` output: every occurrence with args, root, and backtrace.
+pub fn render_show(sig: &str, records: &[ErrorRecord]) -> String {
+    if records.is_empty() {
+        return format!("no occurrences for {sig}");
+    }
+    let mut out = format!("{sig}  {}x\n", records.len());
+    for record in records {
+        out.push_str(&format!(
+            "\n{}  {}  {}\n",
+            record.at, record.code, record.tool
+        ));
+        if let Some(id) = &record.task_id {
+            out.push_str(&format!("  task: #{id}\n"));
+        }
+        if let Some(root) = &record.project_root {
+            out.push_str(&format!("  root: {root}\n"));
+        }
+        if let Some(args) = &record.args {
+            out.push_str(&format!("  args: {args}\n"));
+        }
+        out.push_str(&format!("  message: {}\n", record.message));
+        if let Some(bt) = &record.backtrace {
+            if let Some(frame) = bt.lines().find(|l| !l.trim().is_empty()) {
+                out.push_str(&format!("  frame: {}\n", frame.trim()));
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Mark a signature resolved (`fixed`) or `wontfix`. A note is required, and a
+/// `--test` path must exist.
+pub fn set_status(
+    ledger_path: &Path,
+    sig: &str,
+    status: &str,
+    note: &str,
+    test: Option<&Path>,
+) -> Result<()> {
+    if note.trim().is_empty() {
+        bail!("error: --note is required");
+    }
+    if let Some(path) = test {
+        if !path.exists() {
+            bail!("error: test file not found: {}", path.display());
+        }
+    }
+    let (mut ledger, _) = load_ledger(ledger_path);
+    let entry = ledger
+        .signatures
+        .get_mut(sig)
+        .ok_or_else(|| anyhow::anyhow!("error: unknown signature {sig}"))?;
+    entry.status = status.to_string();
+    entry.note = Some(note.to_string());
+    if let Some(path) = test {
+        entry.test = Some(path.display().to_string());
+    }
+    save_ledger(ledger_path, &ledger)
+}
+
+/// A self-contained Markdown report for one signature.
+pub fn render_export(entry: &Signature, records: &[ErrorRecord], doctor: &str) -> String {
+    let mut out = format!("# Error `{}`\n\n", entry.sig);
+    out.push_str(&format!(
+        "- code: {}\n- tool: {}\n- count: {}\n- first seen: {}\n- last seen: {}\n- sigv: {}\n- status: {}\n",
+        entry.code, entry.tool, entry.count, entry.first_seen, entry.last_seen, entry.sigv, entry.status
+    ));
+    if let Some(note) = &entry.note {
+        out.push_str(&format!("- note: {note}\n"));
+    }
+    if let Some(test) = &entry.test {
+        out.push_str(&format!("- test: {test}\n"));
+    }
+    out.push_str(&format!("\n## Occurrences ({})\n", records.len()));
+    for record in records {
+        out.push_str(&format!("\n### {}\n\n", record.at));
+        out.push_str(&format!("- message: {}\n", record.message));
+        if let Some(root) = &record.project_root {
+            out.push_str(&format!("- project: {root}\n"));
+        }
+        if let Some(args) = &record.args {
+            out.push_str(&format!("- args: `{args}`\n"));
+        }
+        if let Some(id) = &record.task_id {
+            out.push_str(&format!("- task: #{id}\n"));
+        }
+    }
+    if let Some(record) = records.first() {
+        let root = record.project_root.clone().unwrap_or_default();
+        out.push_str(&format!(
+            "\n## Reproduce\n\n```sh\ncd {root}\ntsumugi replay {}\n```\n",
+            entry.sig
+        ));
+    }
+    out.push_str("\n## doctor\n\n```\n");
+    out.push_str(doctor);
+    out.push_str("\n```\n");
+    out
+}
+
+/// Re-run a recorded tool call via the MCP server, in the recorded project.
+pub fn replay(
+    bin: &Path,
+    db: &Path,
+    root: &Path,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(bin)
+        .arg("serve")
+        .env("TSUMUGI_DB", db)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("spawn replay server")?;
+    let mut stdin = child.stdin.take().context("open replay stdin")?;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                      "clientInfo":{"name":"replay","version":"1"}}})
+    )?;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )?;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name": tool, "arguments": args}})
+    )?;
+    drop(stdin);
+    let out = child.wait_with_output().context("wait for replay")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+            if value.get("id").and_then(|i| i.as_i64()) == Some(2) {
+                let content = &value["result"]["content"][0]["text"];
+                return Ok(content.as_str().unwrap_or_default().to_string());
+            }
+        }
+    }
+    bail!("error: no response from replay")
+}
+
