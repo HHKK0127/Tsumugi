@@ -2570,20 +2570,12 @@ impl Store {
     /// `inherited` is true when the blocker comes from an ancestor.
     pub fn effective_blockers(&self, project_id: i64) -> Result<Vec<(String, String, bool)>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "WITH RECURSIVE eff(task_id, blocker_id, inherited, depth) AS (
-                 SELECT task_id, blocker_id, 0, 0
-                   FROM task_blockers WHERE project_id = ?1
-                 UNION
-                 SELECT e.task_id, b.blocker_id, 1, e.depth + 1
-                   FROM eff e
-                   JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
-                   JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
-                  WHERE e.depth < 16
-             )
+        let sql = format!(
+            "{EFFECTIVE_CTE}
              SELECT task_id, blocker_id, MIN(inherited)
-               FROM eff GROUP BY task_id, blocker_id",
-        )?;
+               FROM effective GROUP BY task_id, blocker_id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![project_id], |r| {
                 Ok((
@@ -3329,27 +3321,52 @@ fn clean_ref(value: &str) -> String {
 }
 
 /// Blockers of *task_id* whose own status is still open (deleted = satisfied).
+/// The composite effective-blocker CTE. Two axes:
+/// - `own_blocker`: blocker-transitive (`task_blockers` recursion);
+/// - `anc`: the parent chain (`parent_id` recursion);
+/// - `effective`: a task's own blockers plus its ancestors' blockers
+///   (inherited). `MIN(inherited)` collapses a direct edge to 0.
+///
+/// Both recursions use `UNION`, so a corrupted blocker or parent cycle cannot
+/// make them grow without bound. Placeholder `?1` is the project id.
+const EFFECTIVE_CTE: &str = "WITH RECURSIVE
+     anc(task_id, ancestor_id, depth) AS (
+         SELECT id, parent_id, 0
+           FROM tasks WHERE project_id = ?1 AND parent_id IS NOT NULL
+         UNION
+         SELECT a.task_id, t.parent_id, a.depth + 1
+           FROM anc a
+           JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
+          WHERE a.depth < 16 AND t.parent_id IS NOT NULL
+     ),
+     own_blocker(task_id, blocker_id, inherited, depth) AS (
+         SELECT task_id, blocker_id, 0, 0
+           FROM task_blockers WHERE project_id = ?1
+         UNION
+         SELECT ob.task_id, b.blocker_id, 1, ob.depth + 1
+           FROM own_blocker ob
+           JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = ob.blocker_id
+          WHERE ob.depth < 16
+     ),
+     effective(task_id, blocker_id, inherited) AS (
+         SELECT task_id, blocker_id, inherited FROM own_blocker
+         UNION ALL
+         SELECT anc.task_id, tb.blocker_id, 1
+           FROM anc
+           JOIN task_blockers tb ON tb.project_id = ?1 AND tb.task_id = anc.ancestor_id
+     ),
+     open_blocker AS (
+         SELECT DISTINCT e.task_id AS tid
+           FROM effective e
+           JOIN tasks bt ON bt.project_id = ?1 AND bt.id = e.blocker_id
+          WHERE bt.deleted_at IS NULL
+            AND bt.status NOT IN ('done','archived','merged')
+     )";
+
 /// The `ready` query: a task is ready when no *effective* blocker is open.
-/// The CTE is expanded once; `open_blocker` is reused via `NOT IN`.
 fn ready_sql() -> String {
     format!(
-        "WITH RECURSIVE eff(task_id, blocker_id, depth) AS (
-             SELECT task_id, blocker_id, 0
-               FROM task_blockers WHERE project_id = ?1
-             UNION
-             SELECT e.task_id, b.blocker_id, e.depth + 1
-               FROM eff e
-               JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
-               JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
-              WHERE e.depth < 16
-         ),
-         open_blocker AS (
-             SELECT DISTINCT eff.task_id AS tid
-               FROM eff
-               JOIN tasks bt ON bt.project_id = ?1 AND bt.id = eff.blocker_id
-              WHERE bt.deleted_at IS NULL
-                AND bt.status NOT IN ('done','archived','merged')
-         )
+        "{EFFECTIVE_CTE}
          SELECT {COLUMNS} FROM tasks
           WHERE project_id = ?1 AND status = 'todo' AND deleted_at IS NULL
             AND id NOT IN (SELECT tid FROM open_blocker)
@@ -3365,26 +3382,18 @@ fn unresolved_blockers_conn(
     project_id: i64,
     task_id: &str,
 ) -> Result<Vec<(String, bool)>> {
-    let mut stmt = conn.prepare(
-        "WITH RECURSIVE eff(task_id, blocker_id, inherited, depth) AS (
-             SELECT task_id, blocker_id, 0, 0
-               FROM task_blockers WHERE project_id = ?1
-             UNION
-             SELECT e.task_id, b.blocker_id, 1, e.depth + 1
-               FROM eff e
-               JOIN tasks p ON p.project_id = ?1 AND p.id = e.blocker_id
-               JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = p.id
-              WHERE e.depth < 16
-         )
-         SELECT eff.blocker_id, MIN(eff.inherited)
-           FROM eff
-           JOIN tasks bt ON bt.project_id = ?1 AND bt.id = eff.blocker_id
-          WHERE eff.task_id = ?2
+    let sql = format!(
+        "{EFFECTIVE_CTE}
+         SELECT e.blocker_id, MIN(e.inherited)
+           FROM effective e
+           JOIN tasks bt ON bt.project_id = ?1 AND bt.id = e.blocker_id
+          WHERE e.task_id = ?2
             AND bt.deleted_at IS NULL
             AND bt.status NOT IN ('done','archived','merged')
-          GROUP BY eff.blocker_id
-          ORDER BY eff.blocker_id",
-    )?;
+          GROUP BY e.blocker_id
+          ORDER BY e.blocker_id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map(params![project_id, task_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))

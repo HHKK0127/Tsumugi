@@ -137,6 +137,132 @@ fn ready_plan_has_no_correlated_subquery() {
     );
 }
 
+fn add_child(store: &Store, pid: i64, title: &str, parent: &str) -> String {
+    store
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(parent),
+            None,
+            None,
+        )
+        .unwrap()
+        .id
+}
+
+fn is_ready(store: &Store, pid: i64, id: &str) -> bool {
+    store
+        .ready_tasks(pid, 100)
+        .unwrap()
+        .iter()
+        .any(|t| t.id == id)
+}
+
+fn inherited(store: &Store, pid: i64, task: &str, blocker: &str) -> Option<bool> {
+    store
+        .effective_blockers(pid)
+        .unwrap()
+        .into_iter()
+        .find(|(t, b, _)| t == task && b == blocker)
+        .map(|(_, _, inherited)| inherited)
+}
+
+// B3-5: a parent's blocker is inherited by its child (R-3).
+#[test]
+fn parent_blocker_inherited_by_child() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c = add_child(&store, pid, "c", &p);
+    store
+        .add_blockers(pid, &p, std::slice::from_ref(&x))
+        .unwrap();
+
+    assert_eq!(
+        inherited(&store, pid, &c, &x),
+        Some(true),
+        "child inherits x"
+    );
+    assert!(
+        !is_ready(&store, pid, &c),
+        "blocked child must not be ready"
+    );
+    assert!(
+        !is_ready(&store, pid, &p),
+        "blocked parent must not be ready"
+    );
+    assert!(is_ready(&store, pid, &x), "x is ready");
+}
+
+// B3-6: inheritance reaches a three-level descendant.
+#[test]
+fn inheritance_reaches_great_grandchild() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c = add_child(&store, pid, "c", &p);
+    let g = add_child(&store, pid, "g", &c);
+    store
+        .add_blockers(pid, &p, std::slice::from_ref(&x))
+        .unwrap();
+
+    assert_eq!(
+        inherited(&store, pid, &g, &x),
+        Some(true),
+        "great-grandchild inherits"
+    );
+    assert!(!is_ready(&store, pid, &g));
+}
+
+// B3-7: resolving the ancestor's blocker frees the descendant.
+#[test]
+fn resolving_parent_blocker_frees_child() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let p = add(&store, pid, "p");
+    let x = add(&store, pid, "x");
+    let c = add_child(&store, pid, "c", &p);
+    store
+        .add_blockers(pid, &p, std::slice::from_ref(&x))
+        .unwrap();
+    assert!(!is_ready(&store, pid, &c));
+
+    store.complete_task(pid, &x, false, None).unwrap();
+    assert!(is_ready(&store, pid, &c), "child is ready once x is done");
+}
+
+// B3-8: a parent cycle (inserted out-of-band) does not hang `anc`.
+#[test]
+fn parent_cycle_completes() {
+    let (store, db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE tasks SET parent_id = ?1 WHERE project_id = ?2 AND id = ?3",
+        rusqlite::params![b, pid, a],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET parent_id = ?1 WHERE project_id = ?2 AND id = ?3",
+        rusqlite::params![a, pid, b],
+    )
+    .unwrap();
+
+    // Must return, not spin.
+    let _ = store.effective_blockers(pid).unwrap();
+    let _ = store.ready_tasks(pid, 50).unwrap();
+}
+
 /// Unused import guard.
 #[allow(dead_code)]
 fn _uses(_: &Path) {}
