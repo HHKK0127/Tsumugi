@@ -15,6 +15,7 @@ pub mod apply;
 pub mod comments;
 pub mod config;
 pub mod db;
+pub mod errors;
 pub mod export;
 pub mod formatting;
 pub mod git;

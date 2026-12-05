@@ -1,0 +1,524 @@
+//! Persistent error log (M10).
+//!
+//! Failures are recorded to a JSONL file, never to the database: the DB itself
+//! is often the thing that broke, and `activity_log` only survives successful
+//! transactions. Each record is written with a single `O_APPEND` write so
+//! concurrent processes do not interleave (records are kept under `PIPE_BUF`).
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// The current signature scheme version (see M11).
+pub const SIGV: u8 = 1;
+
+/// Hard cap on a serialised record, well under `PIPE_BUF` (4096 on Linux).
+const MAX_RECORD_BYTES: usize = 3_500;
+const MAX_MESSAGE_CHARS: usize = 500;
+const MAX_BACKTRACE_CHARS: usize = 1_500;
+const MAX_ARG_STRING_CHARS: usize = 80;
+
+/// Rotate once this many records exist, or when the newest record is this many
+/// days newer than the oldest kept one.
+const MAX_RECORDS: usize = 5_000;
+const MAX_AGE_DAYS: i64 = 30;
+
+/// Retention runs on every Nth write (and once at startup).
+const RETAIN_EVERY: usize = 200;
+
+static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+/// Known error codes. Anything unrecognised maps to [`ErrorCode::Internal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    Blocked,
+    WipLimit,
+    VersionConflict,
+    NotFound,
+    Validation,
+    Duplicate,
+    Sql,
+    Io,
+    Panic,
+    Internal,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::Blocked => "BLOCKED",
+            ErrorCode::WipLimit => "WIP_LIMIT",
+            ErrorCode::VersionConflict => "VERSION_CONFLICT",
+            ErrorCode::NotFound => "NOT_FOUND",
+            ErrorCode::Validation => "VALIDATION",
+            ErrorCode::Duplicate => "DUPLICATE",
+            ErrorCode::Sql => "SQL",
+            ErrorCode::Io => "IO",
+            ErrorCode::Panic => "PANIC",
+            ErrorCode::Internal => "INTERNAL",
+        }
+    }
+
+    /// Parse a code string back (used when filtering / triaging).
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value.to_uppercase().as_str() {
+            "BLOCKED" => ErrorCode::Blocked,
+            "WIP_LIMIT" => ErrorCode::WipLimit,
+            "VERSION_CONFLICT" => ErrorCode::VersionConflict,
+            "NOT_FOUND" => ErrorCode::NotFound,
+            "VALIDATION" => ErrorCode::Validation,
+            "DUPLICATE" => ErrorCode::Duplicate,
+            "SQL" => ErrorCode::Sql,
+            "IO" => ErrorCode::Io,
+            "PANIC" => ErrorCode::Panic,
+            "INTERNAL" => ErrorCode::Internal,
+            _ => return None,
+        })
+    }
+
+    /// Best-effort classification of a human-readable error message.
+    pub fn classify(message: &str) -> Self {
+        let m = message.to_lowercase();
+        if m.contains("blocked by") {
+            ErrorCode::Blocked
+        } else if m.contains("wip") || m.contains("in progress") && m.contains("limit") {
+            ErrorCode::WipLimit
+        } else if m.contains("conflict") || m.contains("version") && m.contains("modified") {
+            ErrorCode::VersionConflict
+        } else if m.contains("not found") || m.contains("missing") {
+            ErrorCode::NotFound
+        } else if m.contains("already exists") || m.contains("duplicate") {
+            ErrorCode::Duplicate
+        } else if m.contains("unknown status")
+            || m.contains("unknown priority")
+            || m.contains("invalid")
+            || m.contains("must not be empty")
+        {
+            ErrorCode::Validation
+        } else {
+            ErrorCode::Internal
+        }
+    }
+
+    /// Whether a backtrace is worth capturing for this code.
+    fn wants_backtrace(self) -> bool {
+        matches!(self, ErrorCode::Sql | ErrorCode::Io | ErrorCode::Panic)
+    }
+}
+
+/// One error-log record. Fields beyond M10's minimum (`args`, `project_root`,
+/// `sigv`, `schema_version`) exist so an old record can still be replayed and
+/// re-bucketed by M11.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorRecord {
+    pub at: String,
+    pub actor: String,
+    pub tool: String,
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub backtrace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<String>,
+    #[serde(default)]
+    pub sigv: u8,
+    #[serde(default)]
+    pub schema_version: u32,
+}
+
+/// The inputs needed to build a record.
+pub struct RecordInput<'a> {
+    pub tool: &'a str,
+    pub code: ErrorCode,
+    pub message: &'a str,
+    pub task_id: Option<&'a str>,
+    pub args: Option<&'a str>,
+    pub project_root: Option<&'a str>,
+    pub backtrace: Option<&'a str>,
+    pub schema_version: u32,
+}
+
+/// A handle to the error log at a specific path.
+#[derive(Debug, Clone)]
+pub struct Logger {
+    path: PathBuf,
+}
+
+impl Logger {
+    /// The logger for this process, honouring `TSUMUGI_ERROR_LOG`.
+    pub fn from_env() -> Self {
+        Logger { path: log_path() }
+    }
+
+    /// A logger writing to an explicit path (used by tests).
+    pub fn with_path(path: impl Into<PathBuf>) -> Self {
+        Logger { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Append one record. Never fails the caller: logging must not change the
+    /// error being reported.
+    pub fn record(&self, input: RecordInput<'_>) {
+        let backtrace = if input.code.wants_backtrace() {
+            input.backtrace.map(str::to_string)
+        } else {
+            None
+        };
+        let record = ErrorRecord {
+            at: crate::models::now_iso(),
+            actor: crate::store::current_actor(),
+            tool: input.tool.to_string(),
+            code: input.code.as_str().to_string(),
+            message: input.message.to_string(),
+            task_id: input.task_id.map(str::to_string),
+            backtrace,
+            args: input.args.map(str::to_string),
+            project_root: input.project_root.map(str::to_string),
+            sigv: SIGV,
+            schema_version: input.schema_version,
+        };
+        let _ = self.append(&record);
+        let n = WRITES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % RETAIN_EVERY == 0 {
+            let _ = self.retain();
+        }
+    }
+
+    /// Write one record as a single line, in a single `write`.
+    fn append(&self, record: &ErrorRecord) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).context("create error-log directory")?;
+            }
+        }
+        let mut line = fit_record(record);
+        line.push('\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .context("open error log")?;
+        file.write_all(line.as_bytes()).context("append error log")?;
+        Ok(())
+    }
+
+    /// All records, newest first, filtered by `since` (a duration or RFC3339)
+    /// and `code`.
+    pub fn read(&self, since: Option<&str>, code: Option<&str>, limit: usize) -> Result<Vec<ErrorRecord>> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err).context("read error log"),
+        };
+        let cutoff = match since {
+            Some(value) => Some(parse_since(value)?),
+            None => None,
+        };
+        let want_code = code.map(|c| c.to_uppercase());
+        let mut out = Vec::new();
+        for line in text.lines().rev() {
+            if out.len() >= limit {
+                break;
+            }
+            let Ok(record) = serde_json::from_str::<ErrorRecord>(line) else {
+                continue;
+            };
+            if let Some(cutoff) = &cutoff {
+                if record.at.as_str() < cutoff.as_str() {
+                    continue;
+                }
+            }
+            if let Some(want) = &want_code {
+                if &record.code != want {
+                    continue;
+                }
+            }
+            out.push(record);
+        }
+        Ok(out)
+    }
+
+    /// Truncate the log to nothing. Appends resume afterwards.
+    pub fn clear(&self) -> Result<()> {
+        match OpenOptions::new().write(true).truncate(true).open(&self.path) {
+            Ok(_) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).context("clear error log"),
+        }
+    }
+
+    /// Drop old records: keep the newest [`MAX_RECORDS`] that are within
+    /// [`MAX_AGE_DAYS`] of the newest record. Rewritten via temp + rename, so a
+    /// failure leaves the original intact.
+    pub fn retain(&self) -> Result<()> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(_) => return Ok(()),
+        };
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        if lines.len() <= MAX_RECORDS && !self.has_old(&lines) {
+            return Ok(());
+        }
+        let reference = lines
+            .last()
+            .and_then(|l| serde_json::from_str::<ErrorRecord>(l).ok())
+            .map(|r| r.at)
+            .unwrap_or_else(crate::models::now_iso);
+        let cutoff = days_before(&reference, MAX_AGE_DAYS);
+
+        let mut kept: Vec<&str> = Vec::new();
+        for line in lines.iter().rev() {
+            if kept.len() >= MAX_RECORDS {
+                break;
+            }
+            let at = serde_json::from_str::<ErrorRecord>(line)
+                .map(|r| r.at)
+                .unwrap_or_default();
+            if at.as_str() < cutoff.as_str() {
+                break;
+            }
+            kept.push(line);
+        }
+        kept.reverse();
+
+        let tmp = self.path.with_extension("log.tmp");
+        let mut body = kept.join("\n");
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        if fs::write(&tmp, body.as_bytes()).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Ok(());
+        }
+        if fs::rename(&tmp, &self.path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    fn has_old(&self, lines: &[&str]) -> bool {
+        let Some(last) = lines.last() else {
+            return false;
+        };
+        let reference = serde_json::from_str::<ErrorRecord>(last)
+            .map(|r| r.at)
+            .unwrap_or_default();
+        let cutoff = days_before(&reference, MAX_AGE_DAYS);
+        lines.iter().any(|l| {
+            serde_json::from_str::<ErrorRecord>(l)
+                .map(|r| r.at < cutoff)
+                .unwrap_or(false)
+        })
+    }
+}
+
+/// Install a panic hook that records `PANIC` before the default hook runs.
+/// Call once at startup.
+pub fn install_panic_hook(logger: Logger) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = panic_message(info);
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        logger.record(RecordInput {
+            tool: "",
+            code: ErrorCode::Panic,
+            message: &message,
+            task_id: None,
+            args: None,
+            project_root: None,
+            backtrace: Some(&backtrace),
+            schema_version: 0,
+        });
+        default(info);
+    }));
+}
+
+fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
+    if let Some(s) = info.payload().downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic".to_string()
+    }
+}
+
+/// The error log path: `TSUMUGI_ERROR_LOG`, else `$XDG_DATA_HOME/tsumugi/errors.log`.
+pub fn log_path() -> PathBuf {
+    if let Ok(value) = std::env::var("TSUMUGI_ERROR_LOG") {
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    let base = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home_dir().join(".local/share"));
+    base.join("tsumugi/errors.log")
+}
+
+/// The signature ledger path (M11), beside the log.
+pub fn signatures_path() -> PathBuf {
+    log_path().with_file_name("errors.signatures.json")
+}
+
+/// One line per record: `at  code  tool  #id  message`.
+pub fn render_human(records: &[ErrorRecord]) -> String {
+    if records.is_empty() {
+        return "no errors".to_string();
+    }
+    records
+        .iter()
+        .map(|record| {
+            let mut parts = vec![record.at.clone(), record.code.clone(), record.tool.clone()];
+            if let Some(id) = &record.task_id {
+                parts.push(format!("#{id}"));
+            }
+            parts.push(record.message.clone());
+            parts.join("  ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---------------------------------------------------------------------- //
+// formatting helpers
+// ---------------------------------------------------------------------- //
+
+/// Truncate to at most `max` characters, appending `…` when cut.
+pub fn truncate_chars(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Truncate to at most `max` bytes on a char boundary, appending `…` when cut.
+pub fn truncate_bytes(value: &str, max: usize) -> String {
+    if value.len() <= max {
+        return value.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = value[..end].to_string();
+    out.push('…');
+    out
+}
+
+fn fit_record(record: &ErrorRecord) -> String {
+    let mut record = record.clone();
+    record.message = truncate_chars(&record.message, MAX_MESSAGE_CHARS);
+    record.backtrace = record
+        .backtrace
+        .map(|b| truncate_chars(&b, MAX_BACKTRACE_CHARS));
+    let mut line = serde_json::to_string(&record).unwrap_or_default();
+    if line.len() > MAX_RECORD_BYTES {
+        record.backtrace = record.backtrace.map(|b| truncate_bytes(&b, 500));
+        line = serde_json::to_string(&record).unwrap_or_default();
+    }
+    while line.len() > MAX_RECORD_BYTES && !record.message.is_empty() {
+        let keep = record.message.len().saturating_sub(line.len() - MAX_RECORD_BYTES + 8);
+        record.message = truncate_bytes(&record.message, keep);
+        line = serde_json::to_string(&record).unwrap_or_default();
+    }
+    line
+}
+
+/// Normalise tool arguments for storage: redact secrets, collapse ids/paths,
+/// and cut long strings. Best-effort and lossy by design.
+pub fn normalize_args(args: &serde_json::Value) -> Option<String> {
+    let serde_json::Value::Object(map) = args else {
+        return None;
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        out.insert(key.clone(), normalize_arg_value(key, value));
+    }
+    serde_json::to_string(&serde_json::Value::Object(out)).ok()
+}
+
+fn normalize_arg_value(key: &str, value: &serde_json::Value) -> serde_json::Value {
+    let lower = key.to_lowercase();
+    if lower.contains("token") || lower.contains("key") || lower.contains("secret") {
+        return serde_json::Value::String("***".to_string());
+    }
+    if lower.ends_with("path") || lower.ends_with("paths") || lower == "root" {
+        return match value {
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.iter().map(|_| serde_json::Value::String("<path>".into())).collect())
+            }
+            _ => serde_json::Value::String("<path>".to_string()),
+        };
+    }
+    if lower.contains("id") {
+        return match value {
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.iter().map(|_| serde_json::Value::String("#n".into())).collect())
+            }
+            _ => serde_json::Value::String("#n".to_string()),
+        };
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(truncate_chars(s, MAX_ARG_STRING_CHARS))
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|v| normalize_arg_value(key, v)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Parse a `--since` value: `30m` / `24h` / `7d`, or an RFC3339 timestamp.
+/// Returns the cutoff as an ISO string (records older than it are excluded).
+pub fn parse_since(value: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if let Some(cutoff) = parse_duration(trimmed) {
+        return Ok(cutoff);
+    }
+    // Validate it as RFC3339-ish by round-tripping through chrono.
+    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok() {
+        return Ok(trimmed.to_string());
+    }
+    anyhow::bail!("error: invalid --since value {value:?} (use 30m, 24h, 7d, or RFC3339)")
+}
+
+fn parse_duration(value: &str) -> Option<String> {
+    let (num, unit) = value.split_at(value.len().checked_sub(1)?);
+    let n: i64 = num.parse().ok()?;
+    let seconds = match unit {
+        "m" => n * 60,
+        "h" => n * 3_600,
+        "d" => n * 86_400,
+        _ => return None,
+    };
+    Some(
+        (crate::models::utc_now() - chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    )
+}
+
+/// `reference - days`, both as ISO strings.
+fn days_before(reference: &str, days: i64) -> String {
+    let parsed = chrono::DateTime::parse_from_rfc3339(reference)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| crate::models::utc_now());
+    (parsed - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}

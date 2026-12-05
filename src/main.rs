@@ -90,6 +90,25 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Read (or clear) the persistent error log.
+    #[command(name = "errors")]
+    Errors {
+        /// Only show records newer than this (`30m`, `24h`, `7d`, or RFC3339).
+        #[arg(long)]
+        since: Option<String>,
+        /// Only show records with this error code.
+        #[arg(long)]
+        code: Option<String>,
+        /// Maximum number of records.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Print raw JSONL records.
+        #[arg(long)]
+        json: bool,
+        /// Truncate the log (appends resume afterwards).
+        #[arg(long)]
+        clear: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -103,7 +122,9 @@ fn main() -> anyhow::Result<()> {
 
     let db_path = cli.db.clone().unwrap_or_else(config::db_path);
     match &cli.command {
-        Some(Command::Backup { .. }) | Some(Command::Restore { .. }) => {}
+        Some(Command::Backup { .. })
+        | Some(Command::Restore { .. })
+        | Some(Command::Errors { .. }) => {}
         Some(Command::Migrate) => {
             let _guard = tsumugi::migrate::lock_for_write(&db_path, cli.force)?;
             run_migration(&db_path, cli.no_backup)?;
@@ -133,7 +154,12 @@ fn run_migration(db_path: &Path, no_backup: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn serve(root: Option<String>, db_path: Option<PathBuf>) -> anyhow::Result<()> {    let db = db_path.clone().unwrap_or_else(config::db_path);
+fn serve(root: Option<String>, db_path: Option<PathBuf>) -> anyhow::Result<()> {
+    let db = db_path.clone().unwrap_or_else(config::db_path);
+    // Record panics and trim the error log once at startup.
+    let logger = tsumugi::errors::Logger::from_env();
+    let _ = logger.retain();
+    tsumugi::errors::install_panic_hook(logger);
     // Hold a shared server lock so a concurrent migrate/restore is refused.
     let _server_lock = tsumugi::migrate::hold_server_lock(&db)?;
     let runtime = tokio::runtime::Runtime::new()?;
@@ -246,6 +272,28 @@ fn run_command(
             );
             if force {
                 eprintln!("warn: restart the server to serve the restored data");
+            }
+        }
+        Command::Errors {
+            since,
+            code,
+            limit,
+            json,
+            clear,
+        } => {
+            let logger = tsumugi::errors::Logger::from_env();
+            if clear {
+                logger.clear()?;
+                println!("cleared");
+            } else {
+                let records = logger.read(since.as_deref(), code.as_deref(), limit)?;
+                if json {
+                    for record in &records {
+                        println!("{}", serde_json::to_string(record).unwrap_or_default());
+                    }
+                } else {
+                    println!("{}", tsumugi::errors::render_human(&records));
+                }
             }
         }
         Command::Serve => unreachable!("serve is handled in main"),

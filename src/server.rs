@@ -364,11 +364,26 @@ struct SyncCommentsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ErrorsArgs {
+    /// Only show records newer than this (`30m`, `24h`, `7d`, or RFC3339).
+    #[serde(default)]
+    since: Option<String>,
+    /// Only show records with this error code.
+    #[serde(default)]
+    code: Option<String>,
+    /// Maximum number of records (default 50).
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Return raw JSONL records instead of the human format.
+    #[serde(default)]
+    json: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct HookInstallArgs {
     #[serde(default)]
     project: Option<String>,
 }
-
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ExportMarkdownArgs {
     /// Override the export destination.
@@ -456,6 +471,7 @@ pub struct TodoServer {
     store: Store,
     config: Arc<Mutex<Config>>,
     root_override: Option<String>,
+    logger: crate::errors::Logger,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -470,6 +486,7 @@ impl TodoServer {
             store: Store::new(conn),
             config: Arc::new(Mutex::new(Config::load())),
             root_override,
+            logger: crate::errors::Logger::from_env(),
             tool_router: Self::tool_router(),
         })
     }
@@ -1252,6 +1269,76 @@ impl TodoServer {
         self.store.ensure_project(&args.root, None).map_err(internal)?;
         text_result(format!("Default project set to `{}`.", args.root))
     }
+
+    // ------------------------------ errors ------------------------------ //
+
+    #[tool(
+        description = "Read the persistent error log (newest first). Optional \
+            since/code filters and a limit; json=true returns raw JSONL records."
+    )]
+    async fn errors(
+        &self,
+        Parameters(args): Parameters<ErrorsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let limit = args.limit.unwrap_or(50);
+        match self.logger.read(args.since.as_deref(), args.code.as_deref(), limit) {
+            Ok(records) => {
+                if args.json {
+                    let text = records
+                        .iter()
+                        .map(|r| serde_json::to_string(r).unwrap_or_default())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    text_result(if text.is_empty() { "no errors".to_string() } else { text })
+                } else {
+                    text_result(crate::errors::render_human(&records))
+                }
+            }
+            Err(err) => error_result(format!("error: {err}")),
+        }
+    }
+
+    /// Persist a tool failure (never on success). Errors from logging itself are
+    /// swallowed so they cannot mask the original failure.
+    fn log_tool_error(
+        &self,
+        tool: &str,
+        args: Option<&serde_json::Value>,
+        result: &Result<rmcp::model::CallToolResponse, McpError>,
+    ) {
+        let (code, message, task_id) = match result {
+            Err(err) => (
+                crate::errors::ErrorCode::classify(&err.message),
+                err.message.to_string(),
+                None,
+            ),
+            Ok(rmcp::model::CallToolResponse::Complete(res)) if res.is_error == Some(true) => {
+                let message = first_text(res).unwrap_or_default();
+                let mut stripped = message.as_str();
+                while let Some(rest) = stripped.strip_prefix("error: ") {
+                    stripped = rest;
+                }
+                (
+                    crate::errors::ErrorCode::classify(&message),
+                    stripped.to_string(),
+                    extract_task_id(args),
+                )
+            }
+            _ => return,
+        };
+        let root = self.resolve(None).ok().map(|(_, root, _)| root);
+        let args_str = args.and_then(crate::errors::normalize_args);
+        self.logger.record(crate::errors::RecordInput {
+            tool,
+            code,
+            message: &message,
+            task_id: task_id.as_deref(),
+            args: args_str.as_deref(),
+            project_root: root.as_deref(),
+            backtrace: None,
+            schema_version: self.store.schema_version(),
+        });
+    }
 }
 
 #[tool_handler(
@@ -1264,7 +1351,26 @@ impl TodoServer {
         update_task accepts expected_version for optimistic locking. \
         Tasks live under the current project; call project_info to see which one."
 )]
-impl ServerHandler for TodoServer {}
+impl ServerHandler for TodoServer {
+    /// Wrap the generated dispatch so every failure is persisted exactly once
+    /// (M10). Successes write nothing; a logging failure never changes the
+    /// original result.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, McpError> {
+        let tool = request.name.to_string();
+        let args = request
+            .arguments
+            .as_ref()
+            .map(|m| serde_json::Value::Object(m.clone()));
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let result = self.tool_router.call(tcc).await;
+        self.log_tool_error(&tool, args.as_ref(), &result);
+        result
+    }
+}
 
 // --------------------------------------------------------------------------- //
 // helpers
@@ -1275,6 +1381,32 @@ fn text_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
 
 fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// The first text block of a tool result (used for error logging).
+fn first_text(result: &CallToolResult) -> Option<String> {
+    result.content.iter().find_map(|block| match block {
+        ContentBlock::Text(text) => Some(text.text.clone()),
+        _ => None,
+    })
+}
+
+/// Pull a task id out of tool arguments, if one is obviously present.
+fn extract_task_id(args: Option<&serde_json::Value>) -> Option<String> {
+    let map = args?.as_object()?;
+    for key in ["task_id", "keep_id", "id", "parent_id"] {
+        if let Some(value) = map.get(key).and_then(|v| v.as_str()) {
+            return Some(value.to_string());
+        }
+    }
+    for key in ["task_ids", "merge_ids"] {
+        if let Some(value) = map.get(key).and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            if let Some(s) = value.as_str() {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// True when the caller asked for machine-readable JSON output.

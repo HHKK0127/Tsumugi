@@ -112,6 +112,12 @@ impl Store {
         store
     }
 
+    /// The database's `PRAGMA user_version` (the schema version on disk).
+    pub fn schema_version(&self) -> u32 {
+        let conn = self.lock();
+        crate::migrations::user_version(&conn).unwrap_or(0)
+    }
+
     /// Enable or disable per-operation activity logging.
     pub fn set_logging(&self, on: bool) {
         self.logging.store(on, std::sync::atomic::Ordering::Relaxed);
