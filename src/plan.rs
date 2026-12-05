@@ -8,6 +8,7 @@
 //!
 //! This module is pure: it never writes, logs, or reads the clock directly.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
@@ -75,8 +76,11 @@ pub struct Sync {
     pub stale: Vec<Target>,
     /// New comments skipped because of `config.sync_max_new`.
     pub truncated: usize,
-    /// Full-scan seen set (used by `commit` only for `full`).
-    pub seen: Vec<(String, String)>,
+    /// Full-scan seen set: every `(file, hash)` the walk found, capped or not.
+    /// Used by `commit` to refresh `last_seen` and derive `missing`.
+    pub seen: HashSet<(String, String)>,
+    /// Non-fatal notes (e.g. `--full` overriding `from`).
+    pub warnings: Vec<String>,
     pub stale_days: u32,
 }
 
@@ -219,7 +223,8 @@ pub fn sync(
     let mut renames: Vec<(String, String)> = Vec::new();
     let mut comments: Vec<PlannedComment> = Vec::new();
     let mut missing: Vec<(String, String)> = Vec::new();
-    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut full_cleared: Vec<(String, String)> = Vec::new();
     let mut truncated = 0usize;
     let mut new_budget = config.sync_max_new;
 
@@ -234,16 +239,16 @@ pub fn sync(
     };
 
     if full {
-        let found = comments::scan(
-            &[".".to_string()],
-            &kinds,
-            &config.ignore_dirs,
-            root,
-            100_000,
-        )?;
+        // Walk everything under `paths` (the whole tree when unset). The
+        // `sync_max_new` cap applies only to *new tasks*: the walk itself must
+        // finish, or unseen files would be misread as missing.
+        let targets: Vec<String> = paths
+            .map(|p| p.to_vec())
+            .unwrap_or_else(|| vec![".".to_string()]);
+        let found = comments::scan(&targets, &kinds, &config.ignore_dirs, root, usize::MAX)?;
         for comment in &found {
             let hash = comment_hash(&comment.path, &comment.text);
-            seen.push((comment.path.clone(), hash.clone()));
+            seen.insert((comment.path.clone(), hash.clone()));
             let action = plan_action(store, project_id, &comment.path, &comment.text)?;
             if matches!(action, CommentAction::New) && new_budget == 0 {
                 truncated += 1;
@@ -261,6 +266,10 @@ pub fn sync(
                 text: comment.text.clone(),
             });
         }
+        // What this full sync would mark missing / clear, computed read-only.
+        let (miss, cleared) = store.sync_states(project_id, &seen, paths)?;
+        missing = miss;
+        full_cleared = cleared;
     } else {
         let diff = git::run_git_diff(root, from)?;
         let pattern = comments::build_pattern(&kinds)?;
@@ -296,6 +305,7 @@ pub fn sync(
 
     let stale = store.stale_plan(project_id, root, &kinds, config.stale_days)?;
     let mut cleared = stale.cleared;
+    cleared.extend(full_cleared);
     // A re-seen comment (AlreadyTracked) is also a revival.
     for comment in &comments {
         if matches!(comment.action, CommentAction::AlreadyTracked) {
@@ -304,6 +314,11 @@ pub fn sync(
     }
     cleared.sort();
     cleared.dedup();
+
+    let mut warnings = Vec::new();
+    if full && from != "HEAD" {
+        warnings.push("warn: --full overrides from".to_string());
+    }
 
     Ok(Plan::Sync(Sync {
         project_id,
@@ -327,6 +342,7 @@ pub fn sync(
             .collect(),
         truncated,
         seen,
+        warnings,
         stale_days: config.stale_days,
     }))
 }
@@ -821,6 +837,10 @@ pub fn render(plan: &Plan) -> String {
             for target in &plan.stale {
                 out.push_str(&format!("- stale #{} {}\n", target.id, target.title));
             }
+            for warning in &plan.warnings {
+                out.push_str(warning);
+                out.push('\n');
+            }
             out.trim_end().to_string()
         }
         Plan::Delete(plan) => {
@@ -1114,7 +1134,7 @@ pub fn summary(plan: &Plan, outcome: &CommitOutcome) -> String {
             format!("auto_archive: {archived} task(s)")
         }
         (
-            Plan::Sync(_),
+            Plan::Sync(plan),
             CommitOutcome::Sync {
                 added,
                 skipped_duplicate,
@@ -1123,9 +1143,16 @@ pub fn summary(plan: &Plan, outcome: &CommitOutcome) -> String {
                 stale,
                 truncated,
             },
-        ) => format!(
-            "sync: added={added} skipped_duplicate={skipped_duplicate} skipped_tracked={skipped_tracked} removed={removed} stale={stale} truncated={truncated}"
-        ),
+        ) => {
+            let mut out = format!(
+                "sync: added={added} skipped_duplicate={skipped_duplicate} skipped_tracked={skipped_tracked} removed={removed} stale={stale} truncated={truncated}"
+            );
+            for warning in &plan.warnings {
+                out.push('\n');
+                out.push_str(warning);
+            }
+            out
+        }
         (Plan::Delete(_), CommitOutcome::Delete { deleted, already }) => {
             format!("delete_task: {deleted} task(s) ({already} already deleted)")
         }

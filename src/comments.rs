@@ -120,6 +120,10 @@ pub fn scan(
         }
     }
 
+    // Sort so the scan order is deterministic (the `new` cap must truncate the
+    // same set on every run; filesystem walk order is not stable).
+    files.sort();
+
     let mut results = Vec::new();
     let mut seen_keys: HashSet<(String, usize)> = HashSet::new();
     for file in files {

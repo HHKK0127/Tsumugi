@@ -138,10 +138,10 @@ fn render_count_matches_commit_count() {
     );
 }
 
-// M6-42: `plan.rs` is pure — no writes, no logging, and no direct clock read.
+// M6-42: `plan.rs` has no writer — no writes, no logging, no direct clock read.
 // The one writer (`commit`) lives in `apply.rs`.
 #[test]
-fn plan_module_is_pure() {
+fn plan_module_has_no_writer() {
     let src = include_str!("../src/plan.rs");
     assert!(!src.contains("log_event"), "plan.rs must not log");
     assert!(!src.contains("Utc::now"), "plan.rs must not read the clock directly");

@@ -4,8 +4,6 @@
 //! (no writes, no activity logging, no direct clock reads). `commit` is the one
 //! place that touches the database, and it is a no-op for a dry-run plan.
 
-use std::collections::HashSet;
-
 use anyhow::{bail, Result};
 
 use crate::plan::{blocked_message, is_starting, CommentAction, CommitOutcome, Plan};
@@ -24,8 +22,9 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         }
         Plan::Sync(plan) => {
             if plan.full {
-                let seen: HashSet<(String, String)> = plan.seen.iter().cloned().collect();
-                store.reconcile_sources(plan.project_id, &seen, true, plan.paths.as_deref())?;
+                // Refresh `last_seen` for every source the walk saw (capped or
+                // not); the plan's `missing` list is applied just below.
+                store.refresh_seen_sources(plan.project_id, &plan.seen, plan.paths.as_deref())?;
             } else {
                 for (old, new) in &plan.renames {
                     store.rename_source_file(plan.project_id, old, new)?;

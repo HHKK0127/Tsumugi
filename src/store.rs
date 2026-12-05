@@ -1370,15 +1370,7 @@ impl Store {
         apply: bool,
         paths: Option<&[String]>,
     ) -> Result<usize> {
-        let in_scope = |file: &str| {
-            paths
-                .map(|prefixes| {
-                    prefixes
-                        .iter()
-                        .any(|p| file.starts_with(p.trim_end_matches('/')))
-                })
-                .unwrap_or(true)
-        };
+        let in_scope = |file: &str| in_scope(file, paths);
         let rows: Vec<(String, String, Option<String>)> = {
             let conn = self.lock();
             let mut stmt = conn
@@ -1423,6 +1415,72 @@ impl Store {
         }
         tx.commit()?;
         Ok(cleared)
+    }
+
+    /// Read-only: what a full sync would change for sources in scope.
+    ///
+    /// Returns `(missing, cleared)`: `missing` are in-scope sources not present
+    /// in the scan's `seen` set; `cleared` are seen sources that were flagged
+    /// missing. Commit applies these with `mark_source_missing` /
+    /// `refresh_seen_sources`, so the plan holds the decision.
+    pub fn sync_states(
+        &self,
+        project_id: i64,
+        seen: &HashSet<(String, String)>,
+        paths: Option<&[String]>,
+    ) -> Result<SyncStates> {
+        let rows: Vec<(String, String, Option<String>)> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(
+                "SELECT file, hash, missing_since FROM task_sources WHERE project_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut missing = Vec::new();
+        let mut cleared = Vec::new();
+        for (file, hash, missing_since) in rows {
+            if !in_scope(&file, paths) {
+                continue;
+            }
+            if seen.contains(&(file.clone(), hash.clone())) {
+                if missing_since.is_some() {
+                    cleared.push((file, hash));
+                }
+            } else {
+                missing.push((file, hash));
+            }
+        }
+        Ok((missing, cleared))
+    }
+
+    /// Commit: refresh `last_seen` and clear `missing_since` for every seen
+    /// source in scope. This is the bulk counterpart of `refresh_source`, used
+    /// by a full scan (which updates every source it saw, capped or not).
+    pub fn refresh_seen_sources(
+        &self,
+        project_id: i64,
+        seen: &HashSet<(String, String)>,
+        paths: Option<&[String]>,
+    ) -> Result<usize> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ts = now_iso();
+        let mut n = 0usize;
+        for (file, hash) in seen {
+            if !in_scope(file, paths) {
+                continue;
+            }
+            n += tx.execute(
+                "UPDATE task_sources SET missing_since = NULL, last_seen = ?1
+                  WHERE project_id = ?2 AND file = ?3 AND hash = ?4",
+                params![ts, project_id, file, hash],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Read the activity log, newest first, scoped to a project.
@@ -2461,6 +2519,17 @@ fn next_position(conn: &Connection, project_id: i64, parent_id: Option<&str>) ->
     Ok(max.unwrap_or(-1) + 1)
 }
 
+/// Whether `file` is inside one of `paths` (everything when `paths` is `None`).
+fn in_scope(file: &str, paths: Option<&[String]>) -> bool {
+    paths
+        .map(|prefixes| {
+            prefixes
+                .iter()
+                .any(|p| file.starts_with(p.trim_end_matches('/')))
+        })
+        .unwrap_or(true)
+}
+
 fn descendant_ids(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
     let mut all = Vec::new();
     let mut frontier = vec![task_id.to_string()];
@@ -2754,6 +2823,9 @@ pub struct Descendant {
     pub deleted_at: Option<String>,
     pub status: String,
 }
+
+/// `(missing, cleared)` source lists produced by a full sync.
+pub type SyncStates = (Vec<(String, String)>, Vec<(String, String)>);
 
 /// A single activity-log entry.
 #[derive(Debug, Clone, serde::Serialize)]

@@ -47,9 +47,18 @@ pub fn sync(
         let mut out = crate::plan::summary(&plan, &outcome);
         if let crate::plan::CommitOutcome::Sync { truncated, .. } = &outcome {
             if *truncated > 0 {
-                out.push_str(&format!(
-                    "\nwarn: {truncated} {DEFERRED_MARKER}; run sync --full"
-                ));
+                // `--full` completes in one pass, so the next step is a scoped
+                // run; a diff sync points at `--full` instead.
+                let hint = if full {
+                    let dir = paths
+                        .and_then(|p| p.first())
+                        .map(String::as_str)
+                        .unwrap_or("<dir>");
+                    format!("run sync --full --paths {dir}")
+                } else {
+                    "run sync --full".to_string()
+                };
+                out.push_str(&format!("\nwarn: {truncated} {DEFERRED_MARKER}; {hint}"));
             }
         }
         Ok(out)
