@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
 
 /// The schema version this build expects after migration.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// v1 — the initial schema. Every statement is `IF NOT EXISTS`, so this is
 /// idempotent on databases created before `user_version` was tracked.
@@ -183,6 +183,7 @@ pub const MIGRATIONS: &[(u32, Migration)] = &[
     (5, Migration::Rebuild(migrate_v5)),
     (6, Migration::Sql(V6)),
     (7, Migration::Sql(V7)),
+    (8, Migration::Rebuild(migrate_v8)),
 ];
 
 /// Zero-pad every `.`-separated segment of *id* to six digits.
@@ -422,6 +423,106 @@ fn migrate_v5(conn: &Connection) -> Result<()> {
             })?;
         if violations > 0 {
             bail!("foreign key violations after v5 rebuild: {violations}");
+        }
+        Ok(())
+    })();
+
+    let outcome = finish_tx(conn, result);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    outcome
+}
+
+/// v8 — relations model: `superseded_by` / `defer_until` columns, a
+/// `CHECK` that allows `archived_reason = 'superseded'`, the symmetric
+/// `task_relations` table, and a partial index for `ready`'s `defer_until`.
+///
+/// Like v5 this is a 12-step table rebuild (SQLite cannot `ALTER` a `CHECK`).
+/// Every existing column, `NOT NULL`, `DEFAULT`, index and FK is recreated; the
+/// only additions are the two columns, the `archived_reason` `CHECK`, and the
+/// new indexes/table.
+fn migrate_v8(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+
+    let result = (|| -> Result<()> {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE tasks_new (
+                project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id           TEXT    NOT NULL,
+                id_sort      TEXT    NOT NULL CHECK (id_sort <> ''),
+                parent_id    TEXT,
+                title        TEXT    NOT NULL,
+                description  TEXT,
+                status       TEXT    NOT NULL DEFAULT 'todo',
+                priority     TEXT    NOT NULL DEFAULT 'medium',
+                due          TEXT,
+                assignee     TEXT,
+                position     INTEGER NOT NULL DEFAULT 0,
+                created_at   TEXT    NOT NULL,
+                updated_at   TEXT    NOT NULL,
+                completed_at TEXT,
+                version      INTEGER NOT NULL DEFAULT 1,
+                deleted_at   TEXT,
+                merged_into        TEXT,
+                merged_from_status TEXT,
+                merged_from_parent TEXT,
+                merged_from_sort   TEXT,
+                archived_reason    TEXT,
+                superseded_by      TEXT,
+                defer_until        TEXT,
+                PRIMARY KEY (project_id, id),
+                FOREIGN KEY (project_id, parent_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+                CHECK (archived_reason IS NULL OR archived_reason IN ('auto', 'source_removed', 'superseded'))
+            );
+            "#,
+        )?;
+
+        conn.execute_batch(
+            r#"
+            INSERT INTO tasks_new
+                (project_id, id, id_sort, parent_id, title, description, status, priority, due,
+                 assignee, position, created_at, updated_at, completed_at, version, deleted_at,
+                 merged_into, merged_from_status, merged_from_parent, merged_from_sort, archived_reason)
+            SELECT project_id, id, id_sort, parent_id, title, description, status, priority, due,
+                   assignee, position, created_at, updated_at, completed_at, version, deleted_at,
+                   merged_into, merged_from_status, merged_from_parent, merged_from_sort, archived_reason
+              FROM tasks;
+            "#,
+        )?;
+
+        conn.execute_batch(
+            r#"
+            DROP TABLE tasks;
+            ALTER TABLE tasks_new RENAME TO tasks;
+
+            CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+            CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(project_id, parent_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_deleted ON tasks(project_id, deleted_at);
+            CREATE INDEX IF NOT EXISTS idx_tasks_id_sort ON tasks(project_id, id_sort);
+            -- `ready` filters on defer_until every call.
+            CREATE INDEX IF NOT EXISTS idx_tasks_defer ON tasks(project_id, defer_until)
+                WHERE defer_until IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_tasks_superseded ON tasks(project_id, superseded_by);
+
+            CREATE TABLE IF NOT EXISTS task_relations (
+                project_id INTEGER NOT NULL,
+                task_id    TEXT    NOT NULL,
+                related_id TEXT    NOT NULL,
+                PRIMARY KEY (project_id, task_id, related_id),
+                FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (project_id, related_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_relations_related ON task_relations(project_id, related_id);
+            "#,
+        )?;
+
+        let violations: i64 =
+            conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
+        if violations > 0 {
+            bail!("foreign key violations after v8 rebuild: {violations}");
         }
         Ok(())
     })();
