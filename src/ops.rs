@@ -35,11 +35,22 @@ pub fn sync(
     root: &Path,
     config: &Config,
     from: &str,
+    from_explicit: bool,
     dry_run: bool,
     paths: Option<&[String]>,
     full: bool,
 ) -> Result<String> {
-    let plan = crate::plan::sync(store, project_id, root, config, from, dry_run, paths, full)?;
+    let plan = crate::plan::sync(
+        store,
+        project_id,
+        root,
+        config,
+        from,
+        from_explicit,
+        dry_run,
+        paths,
+        full,
+    )?;
     if dry_run {
         Ok(crate::plan::render(&plan))
     } else {

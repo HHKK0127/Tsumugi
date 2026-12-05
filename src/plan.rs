@@ -215,6 +215,7 @@ pub fn sync(
     root: &Path,
     config: &Config,
     from: &str,
+    from_explicit: bool,
     dry_run: bool,
     paths: Option<&[String]>,
     full: bool,
@@ -225,6 +226,7 @@ pub fn sync(
     let mut missing: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut full_cleared: Vec<(String, String)> = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
     let mut truncated = 0usize;
     let mut new_budget = config.sync_max_new;
 
@@ -245,7 +247,9 @@ pub fn sync(
         let targets: Vec<String> = paths
             .map(|p| p.to_vec())
             .unwrap_or_else(|| vec![".".to_string()]);
-        let found = comments::scan(&targets, &kinds, &config.ignore_dirs, root, usize::MAX)?;
+        let scan = comments::scan_report(&targets, &kinds, &config.ignore_dirs, root, usize::MAX)?;
+        let found = scan.comments;
+        unreadable = scan.unreadable;
         for comment in &found {
             let hash = comment_hash(&comment.path, &comment.text);
             seen.insert((comment.path.clone(), hash.clone()));
@@ -268,7 +272,13 @@ pub fn sync(
         }
         // What this full sync would mark missing / clear, computed read-only.
         let (miss, cleared) = store.sync_states(project_id, &seen, paths)?;
-        missing = miss;
+        // A source in a file we could not read is unknown, not removed: keep it
+        // out of `missing` so a permission error never looks like a deletion.
+        let unreadable_set: HashSet<&str> = unreadable.iter().map(String::as_str).collect();
+        missing = miss
+            .into_iter()
+            .filter(|(file, _)| !unreadable_set.contains(file.as_str()))
+            .collect();
         full_cleared = cleared;
     } else {
         let diff = git::run_git_diff(root, from)?;
@@ -316,8 +326,15 @@ pub fn sync(
     cleared.dedup();
 
     let mut warnings = Vec::new();
-    if full && from != "HEAD" {
+    if full && from_explicit {
         warnings.push("warn: --full overrides from".to_string());
+    }
+    if !unreadable.is_empty() {
+        let mut w = format!("warn: skipped {} unreadable file(s)", unreadable.len());
+        for path in unreadable.iter().take(10) {
+            w.push_str(&format!("\n- skipped {path}"));
+        }
+        warnings.push(w);
     }
 
     Ok(Plan::Sync(Sync {

@@ -40,7 +40,7 @@ fn all_eight_dry_runs_leave_db_untouched() {
     let before = combined(dir.path());
 
     plan::auto_archive(&store, pid, 14, true).unwrap();
-    plan::sync(&store, pid, dir.path(), &config, "HEAD", true, None, true).unwrap();
+    plan::sync(&store, pid, dir.path(), &config, "HEAD", false, true, None, true).unwrap();
     plan::delete(&store, pid, std::slice::from_ref(&keep.id), true, true).unwrap();
     plan::purge(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
     plan::restore(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();

@@ -70,7 +70,7 @@ fn build(tool: &str, store: &Store, pid: i64, dir: &Path, dry: bool) -> Plan {
     let config = Config::default();
     match tool {
         "auto_archive" => plan::auto_archive(store, pid, 14, dry).unwrap(),
-        "sync_comments" => plan::sync(store, pid, dir, &config, "HEAD", dry, None, true).unwrap(),
+        "sync_comments" => plan::sync(store, pid, dir, &config, "HEAD", false, dry, None, true).unwrap(),
         "delete_task" => plan::delete(store, pid, &["2".to_string()], true, dry).unwrap(),
         "purge" => plan::purge(store, pid, &["4".to_string()], true, dry).unwrap(),
         "restore_task" => plan::restore(store, pid, &["4".to_string()], true, dry).unwrap(),

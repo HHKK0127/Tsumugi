@@ -17,6 +17,10 @@ pub use crate::models::Task;
 use crate::models::{now_iso, Note, Priority, Status, OPEN_STATUSES};
 use crate::similarity::{SimConfig, SimInput};
 
+/// A full scan rewrites `last_seen` only when it is older than this, to avoid
+/// pointless writes on every `sync --full --apply`.
+const LAST_SEEN_REFRESH_SECS: i64 = 3_600;
+
 /// Column list shared by every `SELECT` that feeds [`row_to_task`]. Keep the
 /// order in sync with that function.
 const COLUMNS: &str = "id, title, description, status, priority, due, assignee, parent_id, \
@@ -1459,6 +1463,10 @@ impl Store {
     /// Commit: refresh `last_seen` and clear `missing_since` for every seen
     /// source in scope. This is the bulk counterpart of `refresh_source`, used
     /// by a full scan (which updates every source it saw, capped or not).
+    ///
+    /// `last_seen` is only rewritten when it is stale (older than
+    /// [`LAST_SEEN_REFRESH_SECS`]) or the source was missing; writing the same
+    /// value every run is pointless. `missing_since` is always cleared.
     pub fn refresh_seen_sources(
         &self,
         project_id: i64,
@@ -1467,7 +1475,10 @@ impl Store {
     ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ts = now_iso();
+        let now = Utc::now();
+        let ts = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let cutoff = (now - Duration::seconds(LAST_SEEN_REFRESH_SECS))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
         let mut n = 0usize;
         for (file, hash) in seen {
             if !in_scope(file, paths) {
@@ -1475,8 +1486,9 @@ impl Store {
             }
             n += tx.execute(
                 "UPDATE task_sources SET missing_since = NULL, last_seen = ?1
-                  WHERE project_id = ?2 AND file = ?3 AND hash = ?4",
-                params![ts, project_id, file, hash],
+                  WHERE project_id = ?2 AND file = ?3 AND hash = ?4
+                    AND (missing_since IS NOT NULL OR last_seen IS NULL OR last_seen < ?5)",
+                params![ts, project_id, file, hash, cutoff],
             )?;
         }
         tx.commit()?;

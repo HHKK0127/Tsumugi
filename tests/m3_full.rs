@@ -26,16 +26,18 @@ fn combined(dir: &Path) -> Vec<u8> {
     bytes
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_plan(
     store: &Store,
     pid: i64,
     root: &Path,
     config: &Config,
     from: &str,
+    from_explicit: bool,
     dry: bool,
     paths: Option<&[String]>,
 ) -> Plan {
-    plan::sync(store, pid, root, config, from, dry, paths, true).unwrap()
+    plan::sync(store, pid, root, config, from, from_explicit, dry, paths, true).unwrap()
 }
 
 // M3-1: `--full --paths src/` leaves out-of-scope `missing_since` untouched.
@@ -52,7 +54,7 @@ fn full_scoped_paths_do_not_touch_out_of_scope_missing() {
 
     let config = Config::default();
     let scope = vec!["src/".to_string()];
-    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, Some(&scope));
+    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, false, Some(&scope));
     plan::commit(&store, &plan).unwrap();
 
     let conn = Connection::open(dir.path().join("t.db")).unwrap();
@@ -86,7 +88,7 @@ fn full_scan_caps_new_only() {
         sync_max_new: 200,
         ..Config::default()
     };
-    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
+    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
     match &plan {
         Plan::Sync(sync) => {
             assert_eq!(sync.seen.len(), 300, "the whole tree must be walked");
@@ -117,8 +119,8 @@ fn full_scan_order_is_stable() {
         sync_max_new: 100,
         ..Config::default()
     };
-    let first = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
-    let second = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
+    let first = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
+    let second = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
     let paths = |plan: &Plan| -> Vec<String> {
         match plan {
             Plan::Sync(sync) => sync.comments.iter().map(|c| c.path.clone()).collect(),
@@ -128,22 +130,28 @@ fn full_scan_order_is_stable() {
     assert_eq!(paths(&first), paths(&second), "same tree must truncate the same set");
 }
 
-// M3-4: `--full` overrides `from` and warns.
+// M3-4: `--full` overrides an explicitly given `from` (any value) and warns.
 #[test]
 fn full_overrides_from_with_warning() {
     let (store, dir, pid) = setup();
     std::fs::write(dir.path().join("a.rs"), "// TODO: a\n").unwrap();
     let config = Config::default();
 
-    let plan = sync_plan(&store, pid, dir.path(), &config, "staged", true, None);
+    // Explicit `from` (even "HEAD") is overridden, so warn.
+    let explicit = sync_plan(&store, pid, dir.path(), &config, "staged", true, true, None);
     assert!(
-        plan::render(&plan).contains("warn: --full overrides from"),
+        plan::render(&explicit).contains("warn: --full overrides from"),
         "{}",
-        plan::render(&plan)
+        plan::render(&explicit)
+    );
+    let explicit_head = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, true, None);
+    assert!(
+        plan::render(&explicit_head).contains("warn: --full overrides from"),
+        "an explicit HEAD is still overridden"
     );
 
-    // With the default `from`, there is nothing to override.
-    let quiet = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
+    // The default (no `from` given) has nothing to override.
+    let quiet = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
     assert!(!plan::render(&quiet).contains("overrides from"));
 }
 
@@ -156,7 +164,7 @@ fn full_dry_run_writes_nothing() {
     let config = Config::default();
 
     let before = combined(dir.path());
-    let _ = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
+    let _ = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
     assert_eq!(combined(dir.path()), before, "a dry-run must not write");
 
     let missing: Option<String> = Connection::open(dir.path().join("t.db"))
@@ -179,7 +187,7 @@ fn full_scan_skips_ignored_dirs() {
     std::fs::write(dir.path().join("a.rs"), "// TODO: visible\n").unwrap();
 
     let config = Config::default();
-    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", true, None);
+    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
     match &plan {
         Plan::Sync(sync) => {
             assert!(
@@ -193,4 +201,33 @@ fn full_scan_skips_ignored_dirs() {
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+// M3 gap: a file that cannot be read (permissions) must not look like a
+// removed comment — its source stays out of `missing` and a warning is shown.
+#[cfg(unix)]
+#[test]
+fn full_scan_excludes_unreadable_files_from_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (store, dir, pid) = setup();
+    let secret = dir.path().join("secret.rs");
+    std::fs::write(&secret, "// TODO: secret\n").unwrap();
+    // Track the source, then make the file unreadable.
+    store
+        .add_comment_task(pid, "secret.rs", 1, "TODO", "secret")
+        .unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let config = Config::default();
+    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, true, None);
+    let text = plan::render(&plan);
+    // Running as root ignores permissions, so only assert when the read fails.
+    if std::fs::read_to_string(&secret).is_ok() {
+        return;
+    }
+    assert!(text.contains("removed=0"), "unreadable source must not be missing: {text}");
+    assert!(text.contains("unreadable file"), "{text}");
+
+    // Restore permissions so the temp dir can be cleaned up.
+    let _ = std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644));
 }

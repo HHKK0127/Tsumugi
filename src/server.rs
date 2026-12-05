@@ -919,6 +919,7 @@ impl TodoServer {
             Err(message) => return error_result(message),
         };
         let config = self.config.lock().expect("config mutex poisoned").clone();
+        let from_explicit = args.from_git.is_some();
         let from = args.from_git.as_deref().unwrap_or("HEAD").to_string();
         match crate::ops::sync(
             &self.store,
@@ -926,6 +927,7 @@ impl TodoServer {
             std::path::Path::new(&root),
             &config,
             &from,
+            from_explicit,
             dry_run,
             args.paths.as_deref(),
             args.full.unwrap_or(false),

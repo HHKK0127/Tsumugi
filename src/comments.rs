@@ -31,6 +31,15 @@ pub struct Comment {
     pub text: String,
 }
 
+/// The outcome of a scan: the comments found, plus any files that could not be
+/// read (permissions/I/O). Unreadable files must never be treated as "comment
+/// removed" — their TODOs are simply unknown, not gone.
+#[derive(Debug, Default)]
+pub struct ScanResult {
+    pub comments: Vec<Comment>,
+    pub unreadable: Vec<String>,
+}
+
 pub fn build_pattern(kinds: &[String]) -> Result<Regex> {
     let alternation = kinds
         .iter()
@@ -60,6 +69,17 @@ pub fn scan(
     cwd: &Path,
     max_results: usize,
 ) -> Result<Vec<Comment>> {
+    Ok(scan_report(targets, kinds, ignore_dirs, cwd, max_results)?.comments)
+}
+
+/// Like [`scan`], but also reports files that could not be read.
+pub fn scan_report(
+    targets: &[String],
+    kinds: &[String],
+    ignore_dirs: &[String],
+    cwd: &Path,
+    max_results: usize,
+) -> Result<ScanResult> {
     let kinds: Vec<String> = if kinds.is_empty() {
         DEFAULT_KINDS.iter().map(|s| s.to_string()).collect()
     } else {
@@ -125,6 +145,7 @@ pub fn scan(
     files.sort();
 
     let mut results = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
     let mut seen_keys: HashSet<(String, usize)> = HashSet::new();
     for file in files {
         if is_binary(&file) {
@@ -134,10 +155,19 @@ pub fn scan(
         if size > MAX_FILE_BYTES {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let rel = relative(&file, cwd);
+        // Distinguish an I/O failure (unreadable) from binary content (not
+        // valid UTF-8): only the former must keep a source out of `missing`.
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                unreadable.push(rel);
+                continue;
+            }
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
-        let rel = relative(&file, cwd);
         for (idx, line) in text.lines().enumerate() {
             if !kinds.iter().any(|k| line.contains(k.as_str())) {
                 continue;
@@ -156,11 +186,14 @@ pub fn scan(
                 text: caps["text"].trim().to_string(),
             });
             if results.len() >= max_results {
-                return Ok(results);
+                return Ok(ScanResult { comments: results, unreadable });
             }
         }
     }
-    Ok(results)
+    Ok(ScanResult {
+        comments: results,
+        unreadable,
+    })
 }
 
 fn relative(path: &Path, base: &Path) -> String {

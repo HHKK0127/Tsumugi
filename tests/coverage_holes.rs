@@ -67,7 +67,7 @@ fn sync_moved_comment_updates_only_line() {
     git(root, &["add", "."]);
 
     let config = Config::default();
-    let plan = plan::sync(&store, pid, root, &config, "staged", false, None, false).unwrap();
+    let plan = plan::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
     plan::commit(&store, &plan).unwrap();
 
     let line: i64 = Connection::open(root.join("t.db"))

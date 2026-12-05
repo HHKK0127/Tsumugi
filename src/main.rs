@@ -177,7 +177,8 @@ fn run_command(
             let paths = if path.is_empty() { None } else { Some(path.as_slice()) };
             let dry_run = tsumugi::plan::resolve_dry_run(apply, None)
                 .map_err(|e| anyhow::anyhow!(e))?;
-            let rendered = ops::sync(&store, project_id, &root, &config, from, dry_run, paths, full)?;
+            let rendered =
+                ops::sync(&store, project_id, &root, &config, from, staged, dry_run, paths, full)?;
             println!("{rendered}");
         }
         Command::AutoArchive { apply } => {
