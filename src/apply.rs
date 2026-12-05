@@ -139,6 +139,9 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 position: None,
                 blockers_add: request.blockers_add.clone(),
                 blockers_remove: request.blockers_remove.clone(),
+                relates_add: request.relates_add.clone(),
+                relates_remove: request.relates_remove.clone(),
+                supersedes: request.supersedes.clone(),
             };
             match store.update_task(plan.project_id, &plan.task_id, update, request.expected_version)? {
                 crate::store::UpdateOutcome::Updated(_) => {

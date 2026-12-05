@@ -509,11 +509,9 @@ fn migrate_v8(conn: &Connection) -> Result<()> {
                 project_id INTEGER NOT NULL,
                 task_id    TEXT    NOT NULL,
                 related_id TEXT    NOT NULL,
-                PRIMARY KEY (project_id, task_id, related_id),
-                FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
-                FOREIGN KEY (project_id, related_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE
+                PRIMARY KEY (project_id, task_id, related_id)
             );
-            CREATE INDEX IF NOT EXISTS idx_relations_related ON task_relations(project_id, related_id);
+            CREATE INDEX IF NOT EXISTS idx_relations_related ON task_relations(related_id);
             "#,
         )?;
 

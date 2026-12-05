@@ -683,13 +683,13 @@ fn cycle_detection_rejects_self_and_chain() {
         .add_blockers(pid, &a.id, std::slice::from_ref(&a.id))
         .unwrap_err()
         .to_string();
-    assert!(self_err.contains("cycle"), "{self_err}");
+    assert!(self_err.to_uppercase().contains("CYCLE"), "{self_err}");
 
     let chain_err = store
         .add_blockers(pid, &a.id, std::slice::from_ref(&b.id))
         .unwrap_err()
         .to_string();
-    assert!(chain_err.contains("cycle"), "{chain_err}");
+    assert!(chain_err.to_uppercase().contains("CYCLE"), "{chain_err}");
 }
 
 #[test]

@@ -545,6 +545,11 @@ pub struct UpdateRequest {
     pub set_tags: Option<Vec<String>>,
     pub blockers_add: Vec<String>,
     pub blockers_remove: Vec<String>,
+    /// Symmetric informational links.
+    pub relates_add: Vec<String>,
+    pub relates_remove: Vec<String>,
+    /// Archive this target as superseded by the task.
+    pub supersedes: Option<String>,
     pub expected_version: Option<i64>,
     /// Allow starting a blocked task (same guard as `start_task`).
     pub force: bool,
@@ -559,6 +564,8 @@ pub struct Update {
     pub request: UpdateRequest,
     /// Only the fields that actually change.
     pub changes: Vec<FieldChange>,
+    /// Non-fatal notes (e.g. superseding an in_progress task).
+    pub warnings: Vec<String>,
 }
 
 /// Build the `restore_task` plan.
@@ -704,12 +711,21 @@ pub fn update(
         effective.assignee = None;
     }
 
+    // Superseding an in_progress task is allowed but flagged.
+    let mut warnings = Vec::new();
+    if let Some(target) = &effective.supersedes {
+        if store.task_status(project_id, target)?.as_deref() == Some("in_progress") {
+            warnings.push("warn: superseded an in_progress task".to_string());
+        }
+    }
+
     Ok(Plan::Update(Update {
         project_id,
         dry_run,
         task_id: task_id.to_string(),
         request: effective,
         changes,
+        warnings,
     }))
 }
 
@@ -998,6 +1014,25 @@ pub fn render(plan: &Plan) -> String {
                     hash_ids(&request.blockers_remove)
                 ));
             }
+            if !request.relates_add.is_empty() {
+                out.push_str(&format!(
+                    "- relates add: {}\n",
+                    hash_ids(&request.relates_add)
+                ));
+            }
+            if !request.relates_remove.is_empty() {
+                out.push_str(&format!(
+                    "- relates remove: {}\n",
+                    hash_ids(&request.relates_remove)
+                ));
+            }
+            if let Some(target) = &request.supersedes {
+                out.push_str(&format!("- supersedes: #{target}\n"));
+            }
+            for warning in &plan.warnings {
+                out.push_str(warning);
+                out.push('\n');
+            }
             out.trim_end().to_string()
         }
         Plan::Import(plan) => {
@@ -1196,7 +1231,12 @@ pub fn summary(plan: &Plan, outcome: &CommitOutcome) -> String {
             format!("restore_task: {restored} task(s)")
         }
         (Plan::Update(plan), CommitOutcome::Update { changed }) => {
-            format!("update_task #{}: {changed} field(s) changed", plan.task_id)
+            let mut out = format!("update_task #{}: {changed} field(s) changed", plan.task_id);
+            for warning in &plan.warnings {
+                out.push('\n');
+                out.push_str(warning);
+            }
+            out
         }
         (
             Plan::Import(_),

@@ -55,6 +55,11 @@ pub struct TaskUpdate {
     pub position: Option<i64>,
     pub blockers_add: Vec<String>,
     pub blockers_remove: Vec<String>,
+    /// Symmetric informational links (`relates`).
+    pub relates_add: Vec<String>,
+    pub relates_remove: Vec<String>,
+    /// Archive this target as superseded by the task.
+    pub supersedes: Option<String>,
 }
 
 /// Result of an [`Store::update_task`] call.
@@ -256,6 +261,43 @@ impl Store {
         note: Option<&str>,
         source: Option<(&str, i64, &str, &str)>,
     ) -> Result<Task> {
+        self.add_task_with_blockers(
+            project_id,
+            title,
+            description,
+            status,
+            priority,
+            due,
+            assignee,
+            tags,
+            parent_id,
+            note,
+            source,
+            &[],
+        )
+    }
+
+    /// Like [`add_task`], but declares initial `blocks` in the same transaction.
+    ///
+    /// The new task's id is only known after the insert, so a `blocks` entry
+    /// that names the task being created is rejected (`cannot block the task
+    /// being created`) rather than silently self-blocking.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task_with_blockers(
+        &self,
+        project_id: i64,
+        title: &str,
+        description: Option<&str>,
+        status: Option<&str>,
+        priority: Option<&str>,
+        due: Option<&str>,
+        assignee: Option<&str>,
+        tags: &[String],
+        parent_id: Option<&str>,
+        note: Option<&str>,
+        source: Option<(&str, i64, &str, &str)>,
+        blocks: &[String],
+    ) -> Result<Task> {
         let title = title.trim();
         if title.is_empty() {
             return Err(anyhow!("title must not be empty"));
@@ -329,6 +371,14 @@ impl Store {
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![project_id, task_id, path, line, kind, hash, ts],
             )?;
+        }
+        for blocker in blocks {
+            let blocker = clean_ref(blocker);
+            if blocker == task_id {
+                bail!("error: cannot block the task being created");
+            }
+            add_blocker(&tx, project_id, &task_id, &blocker)?;
+            log_relation(&tx, project_id, &task_id, "blockers_add", &blocker)?;
         }
         self.log(
             &tx,
@@ -552,14 +602,33 @@ impl Store {
             )?;
         }
         for blocker in &update.blockers_add {
-            add_blocker(&tx, project_id, task_id, &clean_ref(blocker))?;
+            let blocker = clean_ref(blocker);
+            add_blocker(&tx, project_id, task_id, &blocker)?;
+            log_relation(&tx, project_id, task_id, "blockers_add", &blocker)?;
         }
         for blocker in &update.blockers_remove {
+            let blocker = clean_ref(blocker);
             tx.execute(
                 "DELETE FROM task_blockers
                   WHERE project_id = ?1 AND task_id = ?2 AND blocker_id = ?3",
-                params![project_id, task_id, clean_ref(blocker)],
+                params![project_id, task_id, blocker],
             )?;
+            log_relation(&tx, project_id, task_id, "blockers_remove", &blocker)?;
+        }
+        for related in &update.relates_add {
+            let related = clean_ref(related);
+            add_relation(&tx, project_id, task_id, &related)?;
+            log_relation(&tx, project_id, task_id, "relates_add", &related)?;
+        }
+        for related in &update.relates_remove {
+            let related = clean_ref(related);
+            remove_relation(&tx, project_id, task_id, &related)?;
+            log_relation(&tx, project_id, task_id, "relates_remove", &related)?;
+        }
+        if let Some(target) = &update.supersedes {
+            let target = clean_ref(target);
+            supersede_task(&tx, project_id, task_id, &target)?;
+            log_relation(&tx, project_id, task_id, "supersedes", &target)?;
         }
         let mut changed: Vec<&str> = Vec::new();
         if update.title.is_some() {
@@ -588,6 +657,12 @@ impl Store {
         }
         if !update.blockers_add.is_empty() || !update.blockers_remove.is_empty() {
             changed.push("blockers");
+        }
+        if !update.relates_add.is_empty() || !update.relates_remove.is_empty() {
+            changed.push("relates");
+        }
+        if update.supersedes.is_some() {
+            changed.push("supersedes");
         }
         self.log(
             &tx,
@@ -2364,18 +2439,46 @@ impl Store {
         unresolved_blockers_conn(&conn, project_id, task_id)
     }
 
-    /// Add dependency edges, rejecting self-references and cycles.
+    /// The status of a task, or `None` if it does not exist.
+    pub fn task_status(&self, project_id: i64, id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT status FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Informational `relates` links of a task (both directions are stored).
+    pub fn relations(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT related_id FROM task_relations
+              WHERE project_id = ?1 AND task_id = ?2 ORDER BY related_id",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Add dependency edges, rejecting self-references, cycles, cross-project
+    /// blockers, and merged/deleted endpoints. One activity row per edge.
     pub fn add_blockers(&self, project_id: i64, task_id: &str, blockers: &[String]) -> Result<()> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for blocker in blockers {
-            add_blocker(&tx, project_id, task_id, &clean_ref(blocker))?;
+            let blocker = clean_ref(blocker);
+            add_blocker(&tx, project_id, task_id, &blocker)?;
+            log_relation(&tx, project_id, task_id, "blockers_add", &blocker)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Remove dependency edges.
+    /// Remove dependency edges. One activity row per edge.
     pub fn remove_blockers(
         &self,
         project_id: i64,
@@ -2385,11 +2488,13 @@ impl Store {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for blocker in blockers {
+            let blocker = clean_ref(blocker);
             tx.execute(
                 "DELETE FROM task_blockers
                   WHERE project_id = ?1 AND task_id = ?2 AND blocker_id = ?3",
-                params![project_id, task_id, clean_ref(blocker)],
+                params![project_id, task_id, blocker],
             )?;
+            log_relation(&tx, project_id, task_id, "blockers_remove", &blocker)?;
         }
         tx.commit()?;
         Ok(())
@@ -3176,12 +3281,162 @@ fn unresolved_blockers_conn(
 }
 
 /// Insert a dependency edge, rejecting self-references and cycles.
+/// `(status, deleted_at)` for a task in `project_id`, or `None` if absent.
+fn task_state(
+    conn: &Connection,
+    project_id: i64,
+    id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT status, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Both ends of a `blocks` edge must be live, and the blocker must be local
+/// (a `blocks` edge never crosses projects; use `relates` for that).
+fn ensure_blockable(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    blocker_id: &str,
+) -> Result<()> {
+    match task_state(conn, project_id, task_id)? {
+        Some((status, deleted)) if deleted.is_none() && status != "merged" => {}
+        _ => bail!("error: #{task_id} is merged or deleted"),
+    }
+    match task_state(conn, project_id, blocker_id)? {
+        Some((status, deleted)) => {
+            if deleted.is_some() || status == "merged" {
+                bail!("error: cannot block on #{blocker_id} (merged or deleted)");
+            }
+        }
+        None => {
+            let elsewhere: Option<i64> = conn
+                .query_row(
+                    "SELECT project_id FROM tasks WHERE id = ?1 LIMIT 1",
+                    params![blocker_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if elsewhere.is_some() {
+                bail!(
+                    "CROSS_PROJECT: blocker #{blocker_id} is in another project (use relates, or move the task)"
+                );
+            }
+            bail!("error: blocker #{blocker_id} not found");
+        }
+    }
+    Ok(())
+}
+
+/// One activity row per relation change (`blockers_add`, `relates_remove`, …).
+fn log_relation(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    field: &str,
+    value: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO activity_log(project_id, task_id, actor, action, field, old_value, new_value, at)
+         VALUES(?1, ?2, ?3, 'relation', ?4, NULL, ?5, ?6)",
+        params![project_id, task_id, current_actor(), field, value, now_iso()],
+    )?;
+    Ok(())
+}
+
+/// Insert a symmetric `relates` pair (both directions) with `OR IGNORE`.
+fn add_relation(conn: &Connection, project_id: i64, task_id: &str, related_id: &str) -> Result<()> {
+    let related_project: Option<i64> = conn
+        .query_row(
+            "SELECT project_id FROM tasks WHERE id = ?1 ORDER BY project_id LIMIT 1",
+            params![related_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(related_project) = related_project else {
+        bail!("error: related task #{related_id} not found");
+    };
+    if related_project == project_id && task_id == related_id {
+        bail!("error: cannot relate #{task_id} to itself");
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO task_relations(project_id, task_id, related_id) VALUES(?1, ?2, ?3)",
+        params![project_id, task_id, related_id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO task_relations(project_id, task_id, related_id) VALUES(?1, ?2, ?3)",
+        params![related_project, related_id, task_id],
+    )?;
+    Ok(())
+}
+
+fn remove_relation(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    related_id: &str,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM task_relations
+          WHERE (project_id = ?1 AND task_id = ?2 AND related_id = ?3)
+             OR (task_id = ?3 AND related_id = ?2)",
+        params![project_id, task_id, related_id],
+    )?;
+    Ok(())
+}
+
+/// Archive `target` as superseded by `task_id`. Returns true when the target
+/// was `in_progress` (the caller should warn).
+fn supersede_task(conn: &Connection, project_id: i64, task_id: &str, target: &str) -> Result<bool> {
+    if task_id == target {
+        bail!("error: cannot supersede #{task_id} with itself");
+    }
+    // Check the chain guard first: a target that already has `superseded_by`
+    // is rejected even if it is (now) archived.
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT superseded_by FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, target],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if already.is_some() {
+        bail!("error: #{target} is already superseded");
+    }
+    let warned = match task_state(conn, project_id, target)? {
+        None => bail!("error: supersede target #{target} not found"),
+        Some((status, deleted)) => {
+            if deleted.is_some() {
+                bail!("error: #{target} is deleted");
+            }
+            if !matches!(status.as_str(), "todo" | "done" | "blocked" | "in_progress") {
+                bail!("error: cannot supersede #{target} (status {status})");
+            }
+            status == "in_progress"
+        }
+    };
+    conn.execute(
+        "UPDATE tasks SET status = 'archived', archived_reason = 'superseded', superseded_by = ?1,
+            updated_at = ?2, version = version + 1
+          WHERE project_id = ?3 AND id = ?4",
+        params![task_id, now_iso(), project_id, target],
+    )?;
+    Ok(warned)
+}
+
 fn add_blocker(conn: &Connection, project_id: i64, task_id: &str, blocker_id: &str) -> Result<()> {
     if task_id == blocker_id {
-        bail!("cycle: #{task_id} -> #{task_id}");
+        bail!("CYCLE: #{task_id} -> #{task_id}");
     }
+    ensure_blockable(conn, project_id, task_id, blocker_id)?;
     if let Some(path) = find_cycle(conn, project_id, task_id, blocker_id)? {
-        bail!("cycle: {}", format_cycle(&path));
+        bail!("CYCLE: {}", format_cycle(&path));
     }
     conn.execute(
         "INSERT OR IGNORE INTO task_blockers(project_id, task_id, blocker_id) VALUES(?1, ?2, ?3)",

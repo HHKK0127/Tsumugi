@@ -55,6 +55,9 @@ struct AddTaskArgs {
     /// Optional first note to attach.
     #[serde(default)]
     note: Option<String>,
+    /// Tasks this one is blocked by (same project; merged/deleted rejected).
+    #[serde(default)]
+    blocks: Option<Vec<String>>,
     /// Bypass the duplicate-title guard.
     #[serde(default)]
     force: bool,
@@ -279,6 +282,15 @@ struct UpdateTaskArgs {
     /// Task ids this task should stop depending on.
     #[serde(default)]
     blockers_remove: Option<Vec<String>>,
+    /// Symmetric informational links to add (cross-project allowed).
+    #[serde(default)]
+    relates_add: Option<Vec<String>>,
+    /// Symmetric informational links to remove.
+    #[serde(default)]
+    relates_remove: Option<Vec<String>>,
+    /// Archive this task as superseded by the one being updated.
+    #[serde(default)]
+    supersedes: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -542,9 +554,10 @@ impl TodoServer {
             }
         }
         let tags = args.tags.unwrap_or_default();
+        let blocks = args.blocks.unwrap_or_default();
         let task = self
             .store
-            .add_task(
+            .add_task_with_blockers(
                 project_id,
                 &args.title,
                 args.description.as_deref(),
@@ -556,6 +569,7 @@ impl TodoServer {
                 args.parent_id.as_deref(),
                 args.note.as_deref(),
                 None,
+                &blocks,
             )
             .map_err(logical)?;
         text_result(format!(
@@ -876,6 +890,9 @@ impl TodoServer {
             set_tags: args.set_tags,
             blockers_add: args.blockers_add.unwrap_or_default(),
             blockers_remove: args.blockers_remove.unwrap_or_default(),
+            relates_add: args.relates_add.unwrap_or_default(),
+            relates_remove: args.relates_remove.unwrap_or_default(),
+            supersedes: args.supersedes,
             expected_version: args.expected_version,
             force: args.force.unwrap_or(false),
         };
