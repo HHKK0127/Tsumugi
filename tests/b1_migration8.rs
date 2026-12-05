@@ -98,7 +98,7 @@ fn rebuild_preserves_schema_and_rows() {
         .unwrap();
     drop(conn);
 
-    // Migrate 7 -> 8 (this also takes the M1 snapshot).
+    // Migrate 7 -> current (v8 rebuild, then v9); this also takes the M1 snapshot.
     let outcome = tsumugi::migrate::ensure_current(&path, false).unwrap();
     assert!(matches!(
         outcome,
@@ -106,7 +106,10 @@ fn rebuild_preserves_schema_and_rows() {
     ));
 
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(migrations::user_version(&conn).unwrap(), 8);
+    assert_eq!(
+        migrations::user_version(&conn).unwrap(),
+        migrations::SCHEMA_VERSION
+    );
 
     // B1-1: every column/constraint survived; only expected items were added.
     let after_sql = table_sql(&conn);
@@ -119,6 +122,7 @@ fn rebuild_preserves_schema_and_rows() {
     for item in &added {
         let ok = item.starts_with("superseded_by")
             || item.starts_with("defer_until")
+            || item.starts_with("blocked_manual")
             || item.starts_with("CHECK");
         assert!(ok, "unexpected addition: {item}");
     }
@@ -196,7 +200,7 @@ fn manual_archived_reason_is_allowed() {
     assert_eq!(reason, "manual");
 }
 
-// B1-4: the 7 -> 8 migration writes a `backup/v8-*.db` snapshot.
+// B1-4: the pre-migration snapshot is named for the target schema version.
 #[test]
 fn migration_creates_v8_snapshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -205,14 +209,15 @@ fn migration_creates_v8_snapshot() {
     tsumugi::migrate::ensure_current(&path, false).unwrap();
 
     let backup = dir.path().join("backup");
+    let prefix = format!("v{}-", migrations::SCHEMA_VERSION);
     let snapshots: Vec<String> = std::fs::read_dir(&backup)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|name| name.starts_with("v8-") && name.ends_with(".db"))
+        .filter(|name| name.starts_with(&prefix) && name.ends_with(".db"))
         .collect();
     assert!(
         !snapshots.is_empty(),
-        "expected backup/v8-*.db, found {snapshots:?}"
+        "expected backup/{prefix}*.db, found {snapshots:?}"
     );
 }

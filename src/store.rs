@@ -336,8 +336,9 @@ impl Store {
 
         tx.execute(
             "INSERT INTO tasks(project_id, id, id_sort, parent_id, title, description, status, priority,
-                               due, assignee, position, created_at, updated_at, completed_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                               due, assignee, position, created_at, updated_at, completed_at,
+                               blocked_manual)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project_id,
                 task_id,
@@ -353,6 +354,7 @@ impl Store {
                 ts,
                 ts,
                 completed_at,
+                i64::from(parsed_status == Status::Blocked),
             ],
         )?;
         write_tags(&tx, project_id, &task_id, tags)?;
@@ -379,6 +381,15 @@ impl Store {
             }
             add_blocker(&tx, project_id, &task_id, &blocker)?;
             log_relation(&tx, project_id, &task_id, "blockers_add", &blocker)?;
+        }
+        if !blocks.is_empty() {
+            recompute_blocked_states(
+                &tx,
+                project_id,
+                std::slice::from_ref(&task_id),
+                self.logging_on(),
+                &ts,
+            )?;
         }
         self.log(
             &tx,
@@ -560,6 +571,11 @@ impl Store {
             let parsed = Status::parse(status).map_err(|e| anyhow!(e))?;
             sets.push(format!("status = ?{}", args.len() + 1));
             args.push(Box::new(parsed.as_str().to_string()));
+            match parsed {
+                Status::Blocked => sets.push("blocked_manual = 1".into()),
+                Status::Todo => sets.push("blocked_manual = 0".into()),
+                _ => {}
+            }
             if parsed.is_done() {
                 sets.push(format!(
                     "completed_at = COALESCE(completed_at, ?{})",
@@ -635,6 +651,24 @@ impl Store {
                 "supersedes",
                 &format!("#{target} inherited={inherited}"),
             )?;
+        }
+        // Recompute blocked/todo for anything this update could affect: the
+        // task itself (status or blocker edges) and, when superseding, the
+        // dependents of the archived target.
+        let mut seeds: Vec<String> = Vec::new();
+        if update.status.is_some()
+            || !update.blockers_add.is_empty()
+            || !update.blockers_remove.is_empty()
+            || update.supersedes.is_some()
+        {
+            seeds.push(task_id.to_string());
+        }
+        if let Some(target) = &update.supersedes {
+            let target = clean_ref(target);
+            seeds.extend(direct_dependents(&tx, project_id, &target)?);
+        }
+        if !seeds.is_empty() {
+            recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &ts)?;
         }
         let mut changed: Vec<&str> = Vec::new();
         if update.title.is_some() {
@@ -746,6 +780,11 @@ impl Store {
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
+        // Tasks blocked by anything we are completing may become ready.
+        let mut dependents: Vec<String> = Vec::new();
+        for id in &ids {
+            dependents.extend(direct_dependents(&tx, project_id, id)?);
+        }
         let ts = now_iso();
         let mut affected = 0usize;
         for id in &ids {
@@ -755,6 +794,9 @@ impl Store {
                   WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
                 params![Status::Done.as_str(), ts, project_id, id],
             )?;
+        }
+        if !dependents.is_empty() {
+            recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
         }
         if let Some(reason) = reason {
             if !reason.trim().is_empty() {
@@ -803,6 +845,11 @@ impl Store {
                     SET status = ?1,
                         updated_at = ?2,
                         version = version + 1,
+                        blocked_manual = CASE
+                            WHEN ?1 = 'blocked' THEN 1
+                            WHEN ?1 = 'todo' THEN 0
+                            ELSE blocked_manual
+                        END,
                         archived_reason = CASE
                             WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
                             ELSE archived_reason
@@ -815,6 +862,7 @@ impl Store {
                 params![status.as_str(), ts, project_id, id],
             )?;
         }
+        recompute_blocked_states(&tx, project_id, &ids, self.logging_on(), &ts)?;
         self.log(
             &tx,
             project_id,
@@ -843,8 +891,16 @@ impl Store {
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
+        // Deleting a blocker resolves it for its dependents.
+        let mut dependents: Vec<String> = Vec::new();
+        for id in &ids {
+            dependents.extend(direct_dependents(&tx, project_id, id)?);
+        }
         let ts = now_iso();
         let affected = set_deleted_at(&tx, project_id, &ids, Some(&ts))?;
+        if !dependents.is_empty() {
+            recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
+        }
         self.log(&tx, project_id, Some(task_id), "delete", None, None, None)?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
@@ -865,6 +921,11 @@ impl Store {
         if with_subtasks {
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
         }
+        // Restored tasks can be blockers again, and may themselves still be blocked.
+        let mut seeds = ids.clone();
+        for id in &ids {
+            seeds.extend(direct_dependents(&tx, project_id, id)?);
+        }
         let ts = now_iso();
         let mut affected = 0usize;
         for id in &ids {
@@ -872,6 +933,7 @@ impl Store {
                 "UPDATE tasks
                     SET deleted_at = NULL,
                         archived_reason = NULL,
+                        blocked_manual = 0,
                         status = CASE WHEN status = 'archived' THEN 'todo' ELSE status END,
                         updated_at = ?1,
                         version = version + 1
@@ -880,6 +942,7 @@ impl Store {
                 params![ts, project_id, id],
             )?;
         }
+        recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &ts)?;
         self.log(&tx, project_id, Some(task_id), "restore", None, None, None)?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
@@ -893,6 +956,11 @@ impl Store {
         if with_subtasks {
             let mut ids = vec![task_id.to_string()];
             ids.extend(descendant_ids(&tx, project_id, task_id)?);
+            // Purging removes blocker rows via CASCADE; dependents may free up.
+            let mut dependents: Vec<String> = Vec::new();
+            for id in &ids {
+                dependents.extend(direct_dependents(&tx, project_id, id)?);
+            }
             let ts = now_iso();
             let mut deleted = 0usize;
             // Delete descendants before ancestors so ON DELETE CASCADE does not
@@ -903,11 +971,18 @@ impl Store {
                     params![project_id, id],
                 )?;
             }
+            if !dependents.is_empty() {
+                recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
+            }
             self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
             touch_project(&tx, project_id, &ts)?;
             tx.commit()?;
             Ok(deleted)
         } else {
+            let ts = now_iso();
+            let mut dependents = direct_dependents(&tx, project_id, task_id)?;
+            // Children survive (re-parented), so their ancestor chain changes.
+            dependents.extend(descendant_ids(&tx, project_id, task_id)?);
             tx.execute(
                 "UPDATE tasks SET parent_id = NULL WHERE project_id = ?1 AND parent_id = ?2",
                 params![project_id, task_id],
@@ -916,8 +991,11 @@ impl Store {
                 "DELETE FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, task_id],
             )?;
+            if !dependents.is_empty() {
+                recompute_blocked_states(&tx, project_id, &dependents, self.logging_on(), &ts)?;
+            }
             self.log(&tx, project_id, Some(task_id), "purge", None, None, None)?;
-            touch_project(&tx, project_id, &now_iso())?;
+            touch_project(&tx, project_id, &ts)?;
             tx.commit()?;
             Ok(deleted)
         }
@@ -2316,7 +2394,17 @@ impl Store {
             )?;
         }
 
-        // 8. activity.
+        // 8. recompute blocked state for dependents of the merged tasks, the
+        // re-parented children (their ancestor chain changed), and the keep task.
+        let mut seeds: Vec<String> = Vec::new();
+        for id in &materials.merge_ids {
+            seeds.extend(direct_dependents(&tx, project_id, id)?);
+        }
+        seeds.extend(materials.children.iter().map(|(child, _, _)| child.clone()));
+        seeds.push(materials.keep_id.clone());
+        recompute_blocked_states(&tx, project_id, &seeds, self.logging_on(), &materials.now)?;
+
+        // 9. activity.
         self.log(
             &tx,
             project_id,
@@ -2461,6 +2549,82 @@ impl Store {
         unresolved_blockers_conn(&conn, project_id, task_id)
     }
 
+    /// Predict the `blocked`/`todo` transitions for *seeds* and their
+    /// descendants without writing (used by dry-run output). Returns
+    /// `(task_id, old_status, new_status)`.
+    pub fn predict_blocked_changes(
+        &self,
+        project_id: i64,
+        seeds: &[String],
+    ) -> Result<Vec<(String, String, String)>> {
+        let conn = self.lock();
+        blocked_status_plan(&conn, project_id, seeds)
+    }
+
+    /// The manual-block flag for *task_id* (`None` when the task is missing).
+    pub fn blocked_manual(&self, project_id: i64, task_id: &str) -> Result<Option<bool>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT blocked_manual FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|v| v != 0))
+    }
+
+    /// Live tasks that name *blocker_id* as a blocker (read-only).
+    pub fn direct_dependents(&self, project_id: i64, blocker_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        direct_dependents(&conn, project_id, blocker_id)
+    }
+
+    /// Predict how adding/removing *task_id*'s own blocker edges changes its
+    /// status, without writing. Used by dry-run output.
+    pub fn predict_blocker_transition(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        adds: &[String],
+        removes: &[String],
+    ) -> Result<Option<(String, String, String)>> {
+        let conn = self.lock();
+        let row: Option<(String, i64, Option<String>)> = conn
+            .query_row(
+                "SELECT status, blocked_manual, deleted_at
+                   FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((status, manual, deleted)) = row else {
+            return Ok(None);
+        };
+        if deleted.is_some() {
+            return Ok(None);
+        }
+        let mut open: HashSet<String> = unresolved_blockers_conn(&conn, project_id, task_id)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        for remove in removes {
+            open.remove(&clean_ref(remove));
+        }
+        for add in adds {
+            let add = clean_ref(add);
+            if blocker_is_open(&conn, project_id, &add)? {
+                open.insert(add);
+            }
+        }
+        let next = match status.as_str() {
+            "todo" if !open.is_empty() => "blocked",
+            "blocked" if open.is_empty() && manual == 0 => "todo",
+            _ => return Ok(None),
+        };
+        Ok(Some((task_id.to_string(), status, next.to_string())))
+    }
+
     /// All direct blockers of a task (raw edges, not only unresolved ones).
     pub fn blockers_of(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
         let conn = self.lock();
@@ -2510,6 +2674,17 @@ impl Store {
             add_blocker(&tx, project_id, task_id, &blocker)?;
             log_relation(&tx, project_id, task_id, "blockers_add", &blocker)?;
         }
+        if !blockers.is_empty() {
+            let ts = now_iso();
+            let seed = task_id.to_string();
+            recompute_blocked_states(
+                &tx,
+                project_id,
+                std::slice::from_ref(&seed),
+                self.logging_on(),
+                &ts,
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -2531,6 +2706,17 @@ impl Store {
                 params![project_id, task_id, blocker],
             )?;
             log_relation(&tx, project_id, task_id, "blockers_remove", &blocker)?;
+        }
+        if !blockers.is_empty() {
+            let ts = now_iso();
+            let seed = task_id.to_string();
+            recompute_blocked_states(
+                &tx,
+                project_id,
+                std::slice::from_ref(&seed),
+                self.logging_on(),
+                &ts,
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -2803,6 +2989,8 @@ fn in_scope(file: &str, paths: Option<&[String]>) -> bool {
 
 fn descendant_ids(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
     let mut all = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(task_id.to_string());
     let mut frontier = vec![task_id.to_string()];
     while !frontier.is_empty() {
         let placeholders = (1..=frontier.len())
@@ -2816,13 +3004,126 @@ fn descendant_ids(conn: &Connection, project_id: i64, task_id: &str) -> Result<V
         for id in &frontier {
             args.push(id);
         }
-        let next = stmt
+        let next: Vec<String> = stmt
             .query_map(args.as_slice(), |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            // A corrupted parent cycle must not make this walk forever.
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
         all.extend(next.clone());
         frontier = next;
     }
     Ok(all)
+}
+
+/// Live tasks that name *blocker_id* as a blocker (they may become unblocked).
+fn direct_dependents(conn: &Connection, project_id: i64, blocker_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id FROM task_blockers WHERE project_id = ?1 AND blocker_id = ?2
+          ORDER BY task_id",
+    )?;
+    let rows = stmt
+        .query_map(params![project_id, blocker_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// `seeds` plus every descendant, deduplicated, in a stable order.
+fn blocked_candidates(conn: &Connection, project_id: i64, seeds: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for seed in seeds {
+        if seen.insert(seed.clone()) {
+            out.push(seed.clone());
+        }
+        for descendant in descendant_ids(conn, project_id, seed)? {
+            if seen.insert(descendant.clone()) {
+                out.push(descendant);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Predict the `blocked`/`todo` transitions for *seeds* and their descendants
+/// without writing anything. Returns `(task_id, old_status, new_status)`.
+///
+/// Rules (spec B4):
+/// - an open effective blocker turns `todo` into `blocked`;
+/// - a `blocked` task with no open blocker and `blocked_manual = 0` returns to
+///   `todo`;
+/// - a manual `blocked` flag is never cleared here;
+/// - `in_progress`, `done`, `archived`, `merged` and deleted tasks are left
+///   alone.
+pub(crate) fn blocked_status_plan(
+    conn: &Connection,
+    project_id: i64,
+    seeds: &[String],
+) -> Result<Vec<(String, String, String)>> {
+    let mut out = Vec::new();
+    for id in blocked_candidates(conn, project_id, seeds)? {
+        let row: Option<(String, i64, Option<String>)> = conn
+            .query_row(
+                "SELECT status, blocked_manual, deleted_at
+                   FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((status, manual, deleted)) = row else {
+            continue;
+        };
+        if deleted.is_some() {
+            continue;
+        }
+        let has_open = !unresolved_blockers_conn(conn, project_id, &id)?.is_empty();
+        let next = match status.as_str() {
+            "todo" if has_open => "blocked",
+            "blocked" if !has_open && manual == 0 => "todo",
+            _ => continue,
+        };
+        out.push((id, status, next.to_string()));
+    }
+    Ok(out)
+}
+
+/// Apply [`blocked_status_plan`]: update the changed rows and log one
+/// `transition` activity row each. Returns the number of rows changed.
+pub(crate) fn recompute_blocked_states(
+    conn: &Connection,
+    project_id: i64,
+    seeds: &[String],
+    log: bool,
+    at: &str,
+) -> Result<usize> {
+    let plan = blocked_status_plan(conn, project_id, seeds)?;
+    let mut changed = 0usize;
+    for (id, old, new) in plan {
+        let n = conn.execute(
+            "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
+                              version = version + 1
+              WHERE project_id = ?3 AND id = ?4 AND status = ?5",
+            params![new, at, project_id, id, old],
+        )?;
+        if n == 0 {
+            continue;
+        }
+        if log {
+            log_activity(
+                conn,
+                project_id,
+                Some(&id),
+                "transition",
+                None,
+                Some(&old),
+                Some(&new),
+                at,
+            )?;
+        }
+        changed += 1;
+    }
+    Ok(changed)
 }
 
 /// Set (or clear) `deleted_at` on a set of tasks. Returns rows changed.
@@ -3316,8 +3617,25 @@ fn priority_rank(priority: &str) -> u8 {
     Priority::parse(priority).map(|p| p.rank()).unwrap_or(9)
 }
 
-fn clean_ref(value: &str) -> String {
+pub(crate) fn clean_ref(value: &str) -> String {
     value.trim().trim_start_matches('#').to_string()
+}
+
+/// True when *id* exists, is live, and is not resolved.
+fn blocker_is_open(conn: &Connection, project_id: i64, id: &str) -> Result<bool> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT status, deleted_at FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((status, deleted)) => {
+            deleted.is_none() && !matches!(status.as_str(), "done" | "archived" | "merged")
+        }
+        None => false,
+    })
 }
 
 /// Blockers of *task_id* whose own status is still open (deleted = satisfied).

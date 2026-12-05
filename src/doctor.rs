@@ -96,6 +96,7 @@ pub fn run(
     check_export_parent(root, config, &mut diagnostics);
     check_stale(&conn, project_id, &mut diagnostics);
     check_relations(&conn, &mut diagnostics);
+    check_blocked_drift(&conn, project_id, &mut diagnostics);
     check_errors(logger, ledger_path, &mut diagnostics);
 
     if fix {
@@ -508,6 +509,50 @@ fn check_relations(conn: &Connection, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// `BLOCKED_STATE_DRIFT`: a `blocked`/`todo` status that disagrees with the
+/// effective-blocker graph. Both directions are reported; `--fix` recomputes.
+fn check_blocked_drift(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) {
+    if project_id == 0 {
+        return;
+    }
+    let ids = live_task_ids(conn, project_id);
+    let drift = match crate::store::blocked_status_plan(conn, project_id, &ids) {
+        Ok(drift) => drift,
+        Err(_) => return,
+    };
+    if drift.is_empty() {
+        return;
+    }
+    let sample = drift
+        .iter()
+        .take(3)
+        .map(|(id, old, new)| format!("#{id} {old}->{new}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push(
+        Diagnostic::warn(
+            "BLOCKED_STATE_DRIFT",
+            format!(
+                "{} task(s) with a stale blocked/todo state ({sample})",
+                drift.len()
+            ),
+        )
+        .with_hint("run `doctor --fix` to recompute"),
+    );
+}
+
+/// Every live (not deleted) task id in the project.
+fn live_task_ids(conn: &Connection, project_id: i64) -> Vec<String> {
+    let Ok(mut stmt) =
+        conn.prepare("SELECT id FROM tasks WHERE project_id = ?1 AND deleted_at IS NULL")
+    else {
+        return Vec::new();
+    };
+    stmt.query_map(params![project_id], |r| r.get::<_, String>(0))
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+}
+
 fn check_errors(logger: &Logger, ledger_path: &Path, out: &mut Vec<Diagnostic>) {
     // Log readability.
     let recent = match logger.read(Some("24h"), None, usize::MAX) {
@@ -631,6 +676,17 @@ fn apply_fixes(
 
     if codes.contains("MISSING_SINCE_OLD") {
         applied += recompute_missing(&tx, project_id, root, config)?;
+    }
+
+    if codes.contains("BLOCKED_STATE_DRIFT") {
+        let ids = live_task_ids(&tx, project_id);
+        applied += crate::store::recompute_blocked_states(
+            &tx,
+            project_id,
+            &ids,
+            true,
+            &crate::models::now_iso(),
+        )?;
     }
     tx.commit()?;
 

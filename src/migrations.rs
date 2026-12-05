@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
 
 /// The schema version this build expects after migration.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// v1 — the initial schema. Every statement is `IF NOT EXISTS`, so this is
 /// idempotent on databases created before `user_version` was tracked.
@@ -166,6 +166,14 @@ CREATE TABLE IF NOT EXISTS saved_views (
 );
 "#;
 
+/// v9 — distinguish a manually blocked task from one the blocker recompute
+/// put there. Existing `blocked` rows are marked manual so the first recompute
+/// does not silently unblock them.
+const V9: &str = r#"
+ALTER TABLE tasks ADD COLUMN blocked_manual INTEGER NOT NULL DEFAULT 0;
+UPDATE tasks SET blocked_manual = 1 WHERE status = 'blocked';
+"#;
+
 /// A single migration step.
 pub enum Migration {
     /// One or more `;`-separated statements, run in a transaction.
@@ -184,6 +192,7 @@ pub const MIGRATIONS: &[(u32, Migration)] = &[
     (6, Migration::Sql(V6)),
     (7, Migration::Sql(V7)),
     (8, Migration::Rebuild(migrate_v8)),
+    (9, Migration::Sql(V9)),
 ];
 
 /// Zero-pad every `.`-separated segment of *id* to six digits.

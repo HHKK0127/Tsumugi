@@ -566,6 +566,8 @@ pub struct Update {
     pub changes: Vec<FieldChange>,
     /// Non-fatal notes (e.g. superseding an in_progress task).
     pub warnings: Vec<String>,
+    /// Predicted `(task_id, old, new)` blocked/todo transitions (read-only).
+    pub transitions: Vec<(String, String, String)>,
 }
 
 /// Build the `restore_task` plan.
@@ -725,6 +727,23 @@ pub fn update(
         }
     }
 
+    // Predict the automatic blocked/todo transition this update would cause.
+    // Only the task's own blocker edges can be simulated without writing, so
+    // that is what we report (descendants are recomputed at apply time).
+    let mut transitions: Vec<(String, String, String)> = Vec::new();
+    if effective.status.is_none()
+        && (!effective.blockers_add.is_empty() || !effective.blockers_remove.is_empty())
+    {
+        if let Some(t) = store.predict_blocker_transition(
+            project_id,
+            task_id,
+            &effective.blockers_add,
+            &effective.blockers_remove,
+        )? {
+            transitions.push(t);
+        }
+    }
+
     Ok(Plan::Update(Update {
         project_id,
         dry_run,
@@ -732,6 +751,7 @@ pub fn update(
         request: effective,
         changes,
         warnings,
+        transitions,
     }))
 }
 
@@ -1034,6 +1054,9 @@ pub fn render(plan: &Plan) -> String {
             }
             if let Some(target) = &request.supersedes {
                 out.push_str(&format!("- supersedes: #{target}\n"));
+            }
+            for (id, old, new) in &plan.transitions {
+                out.push_str(&format!("- transition: #{id} {old} -> {new}\n"));
             }
             for warning in &plan.warnings {
                 out.push_str(warning);
