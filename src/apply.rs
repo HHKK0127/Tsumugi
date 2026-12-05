@@ -96,7 +96,8 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         Plan::Delete(plan) => {
             let mut deleted = 0usize;
             for target in &plan.targets {
-                deleted += store.soft_delete_task(plan.project_id, &target.id, plan.with_subtasks)?;
+                deleted +=
+                    store.soft_delete_task(plan.project_id, &target.id, plan.with_subtasks)?;
             }
             Ok(CommitOutcome::Delete {
                 deleted,

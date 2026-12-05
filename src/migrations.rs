@@ -417,7 +417,9 @@ fn migrate_v5(conn: &Connection) -> Result<()> {
         )?;
 
         let violations: i64 =
-            conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+            conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
         if violations > 0 {
             bail!("foreign key violations after v5 rebuild: {violations}");
         }

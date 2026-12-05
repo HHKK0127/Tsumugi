@@ -7,13 +7,27 @@ use tsumugi::store::Store;
 fn setup() -> (Store, tempfile::TempDir, i64) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(db::connect(&dir.path().join("t.db")).unwrap());
-    let pid = store.ensure_project(dir.path().to_str().unwrap(), None).unwrap();
+    let pid = store
+        .ensure_project(dir.path().to_str().unwrap(), None)
+        .unwrap();
     (store, dir, pid)
 }
 
 fn add(store: &Store, pid: i64, title: &str) -> String {
     store
-        .add_task(pid, title, None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap()
         .id
 }
@@ -38,13 +52,28 @@ fn delete_and_purge_dry_run_list_impact() {
         )
         .unwrap();
     store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
 
     let del = plan::delete(&store, pid, std::slice::from_ref(&parent.id), true, true).unwrap();
     let del_text = plan::render(&del);
     assert!(del_text.starts_with("dry-run"));
-    assert!(del_text.contains("2 to delete, 0 already deleted"), "{del_text}");
+    assert!(
+        del_text.contains("2 to delete, 0 already deleted"),
+        "{del_text}"
+    );
     assert!(del_text.contains("restore_task to undo"), "{del_text}");
     assert!(del_text.contains("- descendant: #1.1 child"), "{del_text}");
 

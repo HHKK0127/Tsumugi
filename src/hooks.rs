@@ -19,9 +19,15 @@ const LEGACY_END: &str = "# opencode-todo end";
 pub enum HookOutcome {
     /// The hook was written (or updated). `locked` is false when `flock` was
     /// unavailable and the block runs unserialized.
-    Installed { path: std::path::PathBuf, locked: bool },
+    Installed {
+        path: std::path::PathBuf,
+        locked: bool,
+    },
     /// A foreign hook manager is present; the caller must add the block by hand.
-    Manual { manager: &'static str, block: String },
+    Manual {
+        manager: &'static str,
+        block: String,
+    },
 }
 
 /// The managed block, using the absolute path of `exe` (shell-quoted so paths
@@ -108,7 +114,10 @@ pub fn hook_install_with(
 
     let hooks_dir = root.join(".git/hooks");
     if !root.join(".git").exists() {
-        bail!("not a git repository: {} has no .git directory", root.display());
+        bail!(
+            "not a git repository: {} has no .git directory",
+            root.display()
+        );
     }
     std::fs::create_dir_all(&hooks_dir).context("creating .git/hooks")?;
     let path = hooks_dir.join("pre-commit");
@@ -135,7 +144,10 @@ pub fn hook_install_with(
         std::fs::set_permissions(&path, perms)?;
     }
 
-    Ok(HookOutcome::Installed { path, locked: use_lock })
+    Ok(HookOutcome::Installed {
+        path,
+        locked: use_lock,
+    })
 }
 
 /// Remove a `[begin..end]` block, tolerating a legacy block with no end marker
@@ -229,7 +241,10 @@ mod tests {
 
         hook_install(dir.path(), Path::new("/opt/bin/tsumugi"), &db()).unwrap();
         let content = std::fs::read_to_string(&hook).unwrap();
-        assert!(!content.contains("# opencode-todo"), "legacy marker removed");
+        assert!(
+            !content.contains("# opencode-todo"),
+            "legacy marker removed"
+        );
         let markers = content.lines().filter(|l| l.trim_end() == BEGIN).count();
         assert_eq!(markers, 1);
     }

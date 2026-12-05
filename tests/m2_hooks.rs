@@ -11,7 +11,11 @@ fn bin() -> &'static str {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "git {args:?}");
 }
 
@@ -75,7 +79,10 @@ fn lock_timeout_is_not_fatal() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(elapsed < Duration::from_secs(4), "gave up after {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "gave up after {elapsed:?}"
+    );
 }
 
 // M2-3 / M2-5: two hooks serialize; both succeed, and the lock is released.
@@ -130,6 +137,9 @@ fn install_is_idempotent() {
     let (root, db, hook) = fixture(dir.path());
     hooks::hook_install(&root, Path::new(bin()), &db).unwrap();
     let content = std::fs::read_to_string(&hook).unwrap();
-    let markers = content.lines().filter(|l| l.trim_end() == "# tsumugi").count();
+    let markers = content
+        .lines()
+        .filter(|l| l.trim_end() == "# tsumugi")
+        .count();
     assert_eq!(markers, 1);
 }

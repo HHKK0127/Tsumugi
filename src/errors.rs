@@ -215,13 +215,19 @@ impl Logger {
             .append(true)
             .open(&self.path)
             .context("open error log")?;
-        file.write_all(line.as_bytes()).context("append error log")?;
+        file.write_all(line.as_bytes())
+            .context("append error log")?;
         Ok(())
     }
 
     /// All records, newest first, filtered by `since` (a duration or RFC3339)
     /// and `code`.
-    pub fn read(&self, since: Option<&str>, code: Option<&str>, limit: usize) -> Result<Vec<ErrorRecord>> {
+    pub fn read(
+        &self,
+        since: Option<&str>,
+        code: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ErrorRecord>> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -257,7 +263,11 @@ impl Logger {
 
     /// Truncate the log to nothing. Appends resume afterwards.
     pub fn clear(&self) -> Result<()> {
-        match OpenOptions::new().write(true).truncate(true).open(&self.path) {
+        match OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.path)
+        {
             Ok(_) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err).context("clear error log"),
@@ -441,7 +451,10 @@ fn fit_record(record: &ErrorRecord) -> String {
         line = serde_json::to_string(&record).unwrap_or_default();
     }
     while line.len() > MAX_RECORD_BYTES && !record.message.is_empty() {
-        let keep = record.message.len().saturating_sub(line.len() - MAX_RECORD_BYTES + 8);
+        let keep = record
+            .message
+            .len()
+            .saturating_sub(line.len() - MAX_RECORD_BYTES + 8);
         record.message = truncate_bytes(&record.message, keep);
         line = serde_json::to_string(&record).unwrap_or_default();
     }
@@ -610,7 +623,10 @@ pub fn signature(record: &ErrorRecord) -> String {
         normalize_message(&record.message),
         frame
     );
-    crate::hash::sha1_hex(material.as_bytes()).chars().take(12).collect()
+    crate::hash::sha1_hex(material.as_bytes())
+        .chars()
+        .take(12)
+        .collect()
 }
 
 /// One aggregated signature in the ledger.
@@ -720,21 +736,24 @@ pub fn triage(
         let first = firsts.get(sig).cloned().unwrap_or_default();
         let last = lasts.get(sig).cloned().unwrap_or_default();
         let meta = latest.get(sig);
-        let entry = ledger.signatures.entry(sig.clone()).or_insert_with(|| Signature {
-            sig: sig.clone(),
-            status: "open".to_string(),
-            first_seen: first.clone(),
-            last_seen: last.clone(),
-            count: 0,
-            seen: 0,
-            note: None,
-            test: None,
-            code: String::new(),
-            tool: String::new(),
-            message: String::new(),
-            task_id: None,
-            sigv: SIGV,
-        });
+        let entry = ledger
+            .signatures
+            .entry(sig.clone())
+            .or_insert_with(|| Signature {
+                sig: sig.clone(),
+                status: "open".to_string(),
+                first_seen: first.clone(),
+                last_seen: last.clone(),
+                count: 0,
+                seen: 0,
+                note: None,
+                test: None,
+                code: String::new(),
+                tool: String::new(),
+                message: String::new(),
+                task_id: None,
+                sigv: SIGV,
+            });
         // New occurrences = log_count minus what was already folded in. A
         // shrinking log (rotation) cannot reveal new records.
         if *log_count >= entry.seen {
@@ -983,4 +1002,3 @@ pub fn replay(
     }
     bail!("error: no response from replay")
 }
-

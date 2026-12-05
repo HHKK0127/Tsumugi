@@ -279,7 +279,10 @@ fn serve(root: Option<String>, db_path: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 /// Open the store and resolve the active project.
-fn open(root_override: Option<&str>, db_path: Option<PathBuf>) -> anyhow::Result<(Store, Config, PathBuf, i64)> {
+fn open(
+    root_override: Option<&str>,
+    db_path: Option<PathBuf>,
+) -> anyhow::Result<(Store, Config, PathBuf, i64)> {
     let path = db_path.unwrap_or_else(config::db_path);
     let store = Store::new(db::connect(&path)?);
     let config = Config::load();
@@ -307,24 +310,30 @@ fn run_command(
         } => {
             let (store, config, root, project_id) = open(root_override, db_path)?;
             let from = if staged { "staged" } else { "HEAD" };
-            let paths = if path.is_empty() { None } else { Some(path.as_slice()) };
-            let dry_run = tsumugi::plan::resolve_dry_run(apply, None)
-                .map_err(|e| anyhow::anyhow!(e))?;
-            let rendered =
-                ops::sync(&store, project_id, &root, &config, from, staged, dry_run, paths, full)?;
+            let paths = if path.is_empty() {
+                None
+            } else {
+                Some(path.as_slice())
+            };
+            let dry_run =
+                tsumugi::plan::resolve_dry_run(apply, None).map_err(|e| anyhow::anyhow!(e))?;
+            let rendered = ops::sync(
+                &store, project_id, &root, &config, from, staged, dry_run, paths, full,
+            )?;
             println!("{rendered}");
         }
         Command::AutoArchive { apply } => {
             let (store, config, _root, project_id) = open(root_override, db_path)?;
-            let dry_run = tsumugi::plan::resolve_dry_run(apply, None)
-                .map_err(|e| anyhow::anyhow!(e))?;
+            let dry_run =
+                tsumugi::plan::resolve_dry_run(apply, None).map_err(|e| anyhow::anyhow!(e))?;
             let rendered = ops::auto_archive(&store, project_id, &config, dry_run)?;
             println!("{rendered}");
         }
         Command::Export { check, reflow } => {
             let (store, config, root, project_id) = open(root_override, db_path)?;
-            let outcome =
-                tsumugi::export::export_markdown(&store, project_id, &root, &config, check, reflow)?;
+            let outcome = tsumugi::export::export_markdown(
+                &store, project_id, &root, &config, check, reflow,
+            )?;
             if check {
                 if outcome.changed {
                     eprintln!("out of date: {}", outcome.path.display());
@@ -338,7 +347,11 @@ fn run_command(
                 };
                 println!(
                     "{} {}{}",
-                    if outcome.changed { "wrote" } else { "unchanged" },
+                    if outcome.changed {
+                        "wrote"
+                    } else {
+                        "unchanged"
+                    },
                     outcome.path.display(),
                     note
                 );
@@ -423,14 +436,21 @@ fn run_command(
                                 ("tool", serde_json::Value::from(r.tool.clone())),
                                 (
                                     "task_id",
-                                    r.task_id.clone().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+                                    r.task_id
+                                        .clone()
+                                        .map(serde_json::Value::from)
+                                        .unwrap_or(serde_json::Value::Null),
                                 ),
                                 ("message", serde_json::Value::from(r.message.clone())),
                             ])
                         })
                         .collect();
-                    let (slice, total, truncated) = output::paginate(records, Some(limit), Some(offset));
-                    println!("{}", output::render(mode, &slice, total, truncated, &fields));
+                    let (slice, total, truncated) =
+                        output::paginate(records, Some(limit), Some(offset));
+                    println!(
+                        "{}",
+                        output::render(mode, &slice, total, truncated, &fields)
+                    );
                 }
             }
         }
@@ -444,7 +464,17 @@ fn run_command(
             fields,
             limit,
             offset,
-        } => run_doctor(fix, json, jsonl, porcelain, fields, limit, offset, root_override, db_path)?,
+        } => run_doctor(
+            fix,
+            json,
+            jsonl,
+            porcelain,
+            fields,
+            limit,
+            offset,
+            root_override,
+            db_path,
+        )?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
     Ok(())
@@ -471,7 +501,12 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
             }
             let mode = match output::resolve_mode(args.json, args.jsonl, args.porcelain) {
                 Ok(mode) => mode,
-                Err(code) => emit_output_error(args.json || args.jsonl, &code, "choose one output mode", None),
+                Err(code) => emit_output_error(
+                    args.json || args.jsonl,
+                    &code,
+                    "choose one output mode",
+                    None,
+                ),
             };
             let valid = ["sig", "count", "last_seen", "code", "tool", "message"];
             if let Err((code, hint)) = output::validate_fields(&args.fields, &valid) {
@@ -489,7 +524,10 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
                 let records: Vec<output::Record> = list.iter().map(signature_record).collect();
                 let (slice, total, truncated) =
                     output::paginate(records, Some(args.limit), Some(args.offset));
-                println!("{}", output::render(mode, &slice, total, truncated, &args.fields));
+                println!(
+                    "{}",
+                    output::render(mode, &slice, total, truncated, &args.fields)
+                );
             }
         }
         Some(TriageAction::Show { sig, json }) => {
@@ -604,7 +642,8 @@ fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&s
 }
 
 /// Doctor output for `triage export`, run in-process (never a subprocess).
-fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {    let logger = tsumugi::errors::Logger::from_env();
+fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {
+    let logger = tsumugi::errors::Logger::from_env();
     let ledger = tsumugi::errors::signatures_path();
     match tsumugi::doctor::run(db, root, config, &logger, &ledger, false) {
         Ok(diagnostics) => tsumugi::doctor::render(&diagnostics),
@@ -648,7 +687,10 @@ fn run_doctor(
     } else {
         let records = tsumugi::doctor::records(&diagnostics);
         let (slice, total, truncated) = output::paginate(records, limit, Some(offset));
-        println!("{}", output::render(mode, &slice, total, truncated, &fields));
+        println!(
+            "{}",
+            output::render(mode, &slice, total, truncated, &fields)
+        );
     }
     if tsumugi::doctor::has_error(&diagnostics) {
         std::process::exit(1);

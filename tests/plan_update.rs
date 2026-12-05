@@ -7,13 +7,27 @@ use tsumugi::store::Store;
 fn setup() -> (Store, tempfile::TempDir, i64) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(db::connect(&dir.path().join("t.db")).unwrap());
-    let pid = store.ensure_project(dir.path().to_str().unwrap(), None).unwrap();
+    let pid = store
+        .ensure_project(dir.path().to_str().unwrap(), None)
+        .unwrap();
     (store, dir, pid)
 }
 
 fn add(store: &Store, pid: i64, title: &str) -> String {
     store
-        .add_task(pid, title, None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap()
         .id
 }
@@ -52,7 +66,19 @@ fn restore_lists_descendants() {
     let (store, _d, pid) = setup();
     let parent = add(&store, pid, "parent");
     store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent),
+            None,
+            None,
+        )
         .unwrap();
     store.soft_delete_task(pid, &parent, true).unwrap();
 
@@ -80,7 +106,12 @@ fn restore_from_archive_clears_reason() {
     assert!(text.contains("archived_reason: auto -> (clear)"), "{text}");
     let apply = plan::restore(&store, pid, std::slice::from_ref(&id), true, false).unwrap();
     plan::commit(&store, &apply).unwrap();
-    assert!(store.get_task(pid, &id).unwrap().unwrap().archived_reason.is_none());
+    assert!(store
+        .get_task(pid, &id)
+        .unwrap()
+        .unwrap()
+        .archived_reason
+        .is_none());
 }
 
 // M6-33: `update_task(status=in_progress)` honours the blocker guard.
@@ -155,7 +186,10 @@ fn update_dry_run_shows_field_diff() {
     let text = plan::render(&plan);
     assert!(text.contains("priority: medium -> high"), "{text}");
     assert!(text.contains("status: todo -> in_progress"), "{text}");
-    assert!(!text.contains("title:"), "unchanged field must be omitted: {text}");
+    assert!(
+        !text.contains("title:"),
+        "unchanged field must be omitted: {text}"
+    );
 }
 
 // M6-7: validation errors surface during the dry run, not only on commit.

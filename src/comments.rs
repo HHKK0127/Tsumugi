@@ -186,7 +186,10 @@ pub fn scan_report(
                 text: caps["text"].trim().to_string(),
             });
             if results.len() >= max_results {
-                return Ok(ScanResult { comments: results, unreadable });
+                return Ok(ScanResult {
+                    comments: results,
+                    unreadable,
+                });
             }
         }
     }

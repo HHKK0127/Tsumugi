@@ -114,8 +114,16 @@ pub fn similarity(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> f64 {
     let nb = normalize(&b.title);
     let jac = jaccard(&bigrams(&na), &bigrams(&nb));
     let lev = strsim::normalized_levenshtein(&na, &nb);
-    let same_file = if a.files.is_disjoint(&b.files) { 0.0 } else { 0.10 };
-    let tag_overlap = if a.tags.is_disjoint(&b.tags) { 0.0 } else { 0.05 };
+    let same_file = if a.files.is_disjoint(&b.files) {
+        0.0
+    } else {
+        0.10
+    };
+    let tag_overlap = if a.tags.is_disjoint(&b.tags) {
+        0.0
+    } else {
+        0.05
+    };
     (0.7 * jac + 0.3 * lev + same_file + tag_overlap).clamp(0.0, 1.0)
 }
 
@@ -134,8 +142,14 @@ mod tests {
 
     #[test]
     fn normalize_strips_prefix_tags_owner_and_symbols() {
-        assert_eq!(normalize("TODO: Refactor the auth module"), "refactor the auth module");
-        assert_eq!(normalize("TODO Handle 404 responses"), "handle 404 responses");
+        assert_eq!(
+            normalize("TODO: Refactor the auth module"),
+            "refactor the auth module"
+        );
+        assert_eq!(
+            normalize("TODO Handle 404 responses"),
+            "handle 404 responses"
+        );
         assert_eq!(normalize("#12 fix parser @alice"), "fix parser");
         assert_eq!(normalize("Handle  404  responses!"), "handle 404 responses");
     }
@@ -157,10 +171,22 @@ mod tests {
     #[test]
     fn reversal_scores_lower_than_paraphrase() {
         let cfg = SimConfig::default();
-        let paraphrase_a = SimInput { title: "the network client needs a retry".into(), ..Default::default() };
-        let paraphrase_b = SimInput { title: "the network client should retry".into(), ..Default::default() };
-        let add = SimInput { title: "add logging to the parser".into(), ..Default::default() };
-        let remove = SimInput { title: "remove logging from the parser".into(), ..Default::default() };
+        let paraphrase_a = SimInput {
+            title: "the network client needs a retry".into(),
+            ..Default::default()
+        };
+        let paraphrase_b = SimInput {
+            title: "the network client should retry".into(),
+            ..Default::default()
+        };
+        let add = SimInput {
+            title: "add logging to the parser".into(),
+            ..Default::default()
+        };
+        let remove = SimInput {
+            title: "remove logging from the parser".into(),
+            ..Default::default()
+        };
 
         let para = similarity(&paraphrase_a, &paraphrase_b, &cfg);
         let rev = similarity(&add, &remove, &cfg);
@@ -169,8 +195,14 @@ mod tests {
 
     #[test]
     fn short_titles_need_a_shared_file() {
-        let a = SimInput { title: "fix bug".into(), ..Default::default() };
-        let b = SimInput { title: "add bug".into(), ..Default::default() };
+        let a = SimInput {
+            title: "fix bug".into(),
+            ..Default::default()
+        };
+        let b = SimInput {
+            title: "add bug".into(),
+            ..Default::default()
+        };
         assert!(!is_candidate(&a, &b));
         let mut c = b.clone();
         c.files.insert("src/main.rs".into());

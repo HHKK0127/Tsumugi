@@ -52,9 +52,15 @@ fn identical_failures_collapse() {
     let dir = tempfile::tempdir().unwrap();
     let logger = logger(dir.path());
     for _ in 0..7 {
-        record(&logger, "merge_tasks", ErrorCode::VersionConflict, "conflict on #12");
+        record(
+            &logger,
+            "merge_tasks",
+            ErrorCode::VersionConflict,
+            "conflict on #12",
+        );
     }
-    let (list, _) = errors::triage(&logger, &ledger_path(dir.path()), &TriageOptions::default()).unwrap();
+    let (list, _) =
+        errors::triage(&logger, &ledger_path(dir.path()), &TriageOptions::default()).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].count, 7);
 }
@@ -63,7 +69,10 @@ fn identical_failures_collapse() {
 #[test]
 fn volatile_parts_are_normalised() {
     assert_eq!(sig_of("task #12 not found"), sig_of("task #99 not found"));
-    assert_eq!(sig_of("read /a/b.rs failed"), sig_of("read /x/y/z.rs failed"));
+    assert_eq!(
+        sig_of("read /a/b.rs failed"),
+        sig_of("read /x/y/z.rs failed")
+    );
     assert_eq!(
         sig_of("at 2026-12-05T03:11:20Z boom"),
         sig_of("at 2026-01-01T00:00:00Z boom")
@@ -77,13 +86,26 @@ fn volatile_parts_are_normalised() {
 fn distinct_failures_are_distinct() {
     assert_ne!(sig_of("alpha failed"), sig_of("beta failed"));
     let mut a = ErrorRecord {
-        at: "t".into(), actor: "a".into(), tool: "x".into(), code: "INTERNAL".into(),
-        message: "boom".into(), task_id: None, backtrace: Some("   0: crate::a::b\n      at ./src/a.rs:1:2".into()),
-        args: None, args_truncated: false, project_root: None, sigv: 1, schema_version: 7,
+        at: "t".into(),
+        actor: "a".into(),
+        tool: "x".into(),
+        code: "INTERNAL".into(),
+        message: "boom".into(),
+        task_id: None,
+        backtrace: Some("   0: crate::a::b\n      at ./src/a.rs:1:2".into()),
+        args: None,
+        args_truncated: false,
+        project_root: None,
+        sigv: 1,
+        schema_version: 7,
     };
     let sig_a = errors::signature(&a);
     a.backtrace = Some("   0: crate::c::d\n      at ./src/c.rs:9:9".into());
-    assert_ne!(sig_a, errors::signature(&a), "different frame, different sig");
+    assert_ne!(
+        sig_a,
+        errors::signature(&a),
+        "different frame, different sig"
+    );
 }
 
 // M11-4: triage hides fixed / wontfix signatures.
@@ -158,9 +180,19 @@ fn resolve_validates_inputs() {
     record(&logger, "a", ErrorCode::Internal, "boom");
     let (list, _) = errors::triage(&logger, &ledger, &TriageOptions::default()).unwrap();
     let sig = &list[0].sig;
-    assert!(errors::set_status(&ledger, sig, "fixed", "  ", None).is_err(), "note required");
     assert!(
-        errors::set_status(&ledger, sig, "fixed", "ok", Some(Path::new("/no/such/test.rs"))).is_err(),
+        errors::set_status(&ledger, sig, "fixed", "  ", None).is_err(),
+        "note required"
+    );
+    assert!(
+        errors::set_status(
+            &ledger,
+            sig,
+            "fixed",
+            "ok",
+            Some(Path::new("/no/such/test.rs"))
+        )
+        .is_err(),
         "missing test rejected"
     );
     let real = dir.path().join("t.rs");
@@ -216,7 +248,19 @@ fn replay_fixture(dir: &Path, root: &Path) -> (String, std::path::PathBuf, std::
     let store = tsumugi::store::Store::new(tsumugi::db::connect(&db).unwrap());
     let pid = store.ensure_project(root.to_str().unwrap(), None).unwrap();
     store
-        .add_task(pid, "doomed", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "doomed",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let log = dir.join("errors.log");
     let logger = Logger::with_path(&log);
@@ -256,7 +300,12 @@ fn replay_defaults_to_dry_run() {
     let store = tsumugi::store::Store::new(tsumugi::db::connect(&db).unwrap());
     let pid = store.ensure_project(root.to_str().unwrap(), None).unwrap();
     assert!(
-        store.get_task(pid, "1").unwrap().unwrap().deleted_at.is_none(),
+        store
+            .get_task(pid, "1")
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_none(),
         "dry-run must not delete"
     );
 
@@ -265,7 +314,12 @@ fn replay_defaults_to_dry_run() {
     let store = tsumugi::store::Store::new(tsumugi::db::connect(&db).unwrap());
     let pid = store.ensure_project(root.to_str().unwrap(), None).unwrap();
     assert!(
-        store.get_task(pid, "1").unwrap().unwrap().deleted_at.is_some(),
+        store
+            .get_task(pid, "1")
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_some(),
         "--apply must delete"
     );
 }

@@ -573,7 +573,8 @@ pub fn restore(
     let mut descendants = Vec::new();
     let mut already_active = Vec::new();
     for id in ids {
-        if let Some((title, status, deleted_at, archived_reason)) = store.task_state(project_id, id)?
+        if let Some((title, status, deleted_at, archived_reason)) =
+            store.task_state(project_id, id)?
         {
             let is_deleted = deleted_at.is_some();
             let is_archived = status == "archived";
@@ -672,7 +673,11 @@ pub fn update(
         diff("title", &Some(current.title.clone()), &request.title);
         diff("description", &current.description, &request.description);
         diff("status", &Some(current.status.clone()), &request.status);
-        diff("priority", &Some(current.priority.clone()), &request.priority);
+        diff(
+            "priority",
+            &Some(current.priority.clone()),
+            &request.priority,
+        );
         diff("due", &current.due, &request.due);
         diff("assignee", &current.assignee, &request.assignee);
     }
@@ -837,16 +842,20 @@ pub fn render(plan: &Plan) -> String {
                         "- new {}:{} {} {}\n",
                         comment.path, comment.line, comment.kind, comment.text
                     )),
-                    CommentAction::Duplicate(id) => {
-                        out.push_str(&format!("- duplicate of #{id} {}:{}\n", comment.path, comment.line))
-                    }
+                    CommentAction::Duplicate(id) => out.push_str(&format!(
+                        "- duplicate of #{id} {}:{}\n",
+                        comment.path, comment.line
+                    )),
                     CommentAction::AlreadyTracked => {
                         out.push_str(&format!("- tracked {}:{}\n", comment.path, comment.line))
                     }
                 }
             }
             if plan.comments.len() > RENDER_LIMIT {
-                out.push_str(&format!("... and {} more\n", plan.comments.len() - RENDER_LIMIT));
+                out.push_str(&format!(
+                    "... and {} more\n",
+                    plan.comments.len() - RENDER_LIMIT
+                ));
             }
             for (file, _hash) in &plan.missing {
                 out.push_str(&format!("- removed {file}\n"));
@@ -889,10 +898,7 @@ pub fn render(plan: &Plan) -> String {
             if plan.dry_run {
                 out.push_str("dry-run\n");
             }
-            out.push_str(&format!(
-                "purge: {} task(s) (irreversible)\n",
-                plan.total
-            ));
+            out.push_str(&format!("purge: {} task(s) (irreversible)\n", plan.total));
             for target in &plan.targets {
                 out.push_str(&format!("- #{} {}\n", target.id, target.title));
             }
@@ -975,10 +981,16 @@ pub fn render(plan: &Plan) -> String {
                 out.push_str(&format!("- tags add: {}\n", request.add_tags.join(",")));
             }
             if !request.remove_tags.is_empty() {
-                out.push_str(&format!("- tags remove: {}\n", request.remove_tags.join(",")));
+                out.push_str(&format!(
+                    "- tags remove: {}\n",
+                    request.remove_tags.join(",")
+                ));
             }
             if !request.blockers_add.is_empty() {
-                out.push_str(&format!("- blockers add: {}\n", hash_ids(&request.blockers_add)));
+                out.push_str(&format!(
+                    "- blockers add: {}\n",
+                    hash_ids(&request.blockers_add)
+                ));
             }
             if !request.blockers_remove.is_empty() {
                 out.push_str(&format!(
@@ -1021,7 +1033,10 @@ pub fn render(plan: &Plan) -> String {
                 }
             }
             if plan.comments.len() > RENDER_LIMIT {
-                out.push_str(&format!("... and {} more\n", plan.comments.len() - RENDER_LIMIT));
+                out.push_str(&format!(
+                    "... and {} more\n",
+                    plan.comments.len() - RENDER_LIMIT
+                ));
             }
             out.trim_end().to_string()
         }
@@ -1039,7 +1054,10 @@ pub fn render(plan: &Plan) -> String {
             ));
             out.push_str(&format!("- sources: {}\n", materials.sources.len()));
             out.push_str(&format!("- notes: {}\n", materials.notes_count));
-            out.push_str(&format!("- children: {} (reparent)\n", materials.children.len()));
+            out.push_str(&format!(
+                "- children: {} (reparent)\n",
+                materials.children.len()
+            ));
             if !materials.tags_add.is_empty() {
                 out.push_str(&format!(
                     "- tags {}\n",
@@ -1249,6 +1267,9 @@ mod tests {
         });
         let text = render(&plan);
         assert!(text.starts_with("dry-run"));
-        assert!(text.contains("- #1 x (done: 2026-11-20T00:00:00Z)"), "{text}");
+        assert!(
+            text.contains("- #1 x (done: 2026-11-20T00:00:00Z)"),
+            "{text}"
+        );
     }
 }

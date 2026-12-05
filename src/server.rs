@@ -22,9 +22,7 @@ use crate::formatting;
 use crate::models::{Status, OPEN_STATUSES};
 use crate::project::{self, Reason};
 use crate::similarity::SimConfig;
-use crate::store::{
-    DuePolicy, PriorityPolicy, StartOutcome, Stats, Store,
-};
+use crate::store::{DuePolicy, PriorityPolicy, StartOutcome, Stats, Store};
 
 // --------------------------------------------------------------------------- //
 // Tool argument structs
@@ -505,16 +503,12 @@ impl TodoServer {
     }
 
     // ------------------------------ tasks ------------------------------ //
-    #[tool(
-        description = "Create a new TODO task. Returns the created task with its id."
-    )]
+    #[tool(description = "Create a new TODO task. Returns the created task with its id.")]
     async fn add_task(
         &self,
         Parameters(args): Parameters<AddTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let (project_id, _root, _) = self
-            .resolve(args.project.as_deref())
-            .map_err(internal)?;
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         if !args.force {
             if let Some(existing) = self
                 .store
@@ -543,7 +537,10 @@ impl TodoServer {
                 None,
             )
             .map_err(logical)?;
-        text_result(format!("Created task.\n\n{}", formatting::render_task_detail(&task)))
+        text_result(format!(
+            "Created task.\n\n{}",
+            formatting::render_task_detail(&task)
+        ))
     }
 
     #[tool(description = "Create a subtask under an existing task.")]
@@ -554,9 +551,7 @@ impl TodoServer {
         if args.parent_id.is_none() {
             return error_result("Error: parent_id is required for add_subtask");
         }
-        let (project_id, _root, _) = self
-            .resolve(args.project.as_deref())
-            .map_err(internal)?;
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let tags = args.tags.unwrap_or_default();
         let task = self
             .store
@@ -574,7 +569,10 @@ impl TodoServer {
                 None,
             )
             .map_err(logical)?;
-        text_result(format!("Created subtask.\n\n{}", formatting::render_task_detail(&task)))
+        text_result(format!(
+            "Created subtask.\n\n{}",
+            formatting::render_task_detail(&task)
+        ))
     }
 
     #[tool(description = "List tasks as a Markdown tree.")]
@@ -609,7 +607,10 @@ impl TodoServer {
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
         });
-        let tag = args.tag.as_deref().map(|t| t.trim_start_matches('#').to_string());
+        let tag = args
+            .tag
+            .as_deref()
+            .map(|t| t.trim_start_matches('#').to_string());
         let tasks = self
             .store
             .list_tasks(
@@ -775,7 +776,13 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
-        match crate::plan::restore(&self.store, project_id, &ids, args.with_subtasks, args.dry_run) {
+        match crate::plan::restore(
+            &self.store,
+            project_id,
+            &ids,
+            args.with_subtasks,
+            args.dry_run,
+        ) {
             Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
                 Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
@@ -893,9 +900,7 @@ impl TodoServer {
         }
     }
 
-    #[tool(
-        description = "Scan source files for TODO/FIXME comments and optionally create tasks."
-    )]
+    #[tool(description = "Scan source files for TODO/FIXME comments and optionally create tasks.")]
     async fn import_comments(
         &self,
         Parameters(args): Parameters<ImportCommentsArgs>,
@@ -1051,7 +1056,9 @@ impl TodoServer {
                 else {
                     return error_result("error: save requires name and query");
                 };
-                self.store.view_save(project_id, name, query).map_err(internal)?;
+                self.store
+                    .view_save(project_id, name, query)
+                    .map_err(internal)?;
                 text_result(format!("Saved view `{name}` = `{query}`."))
             }
             "list" => {
@@ -1073,9 +1080,9 @@ impl TodoServer {
                 let deleted = self.store.view_delete(project_id, name).map_err(internal)?;
                 text_result(format!("Deleted {deleted} view(s)."))
             }
-            other => {
-                error_result(format!("error: unknown action {other:?} (use save, list, delete)"))
-            }
+            other => error_result(format!(
+                "error: unknown action {other:?} (use save, list, delete)"
+            )),
         }
     }
 
@@ -1099,7 +1106,11 @@ impl TodoServer {
         ) {
             Ok(outcome) => text_result(format!(
                 "{} {}{}",
-                if outcome.changed { "wrote" } else { "unchanged" },
+                if outcome.changed {
+                    "wrote"
+                } else {
+                    "unchanged"
+                },
                 outcome.path.display(),
                 if outcome.migrated {
                     " (migrated: format 1 -> 2)"
@@ -1177,7 +1188,15 @@ impl TodoServer {
         };
         let keep = clean_id(&args.keep_id);
         let merge_ids: Vec<String> = args.merge_ids.iter().map(|s| clean_id(s)).collect();
-        match crate::plan::merge(&self.store, project_id, &keep, &merge_ids, due, priority, args.dry_run) {
+        match crate::plan::merge(
+            &self.store,
+            project_id,
+            &keep,
+            &merge_ids,
+            due,
+            priority,
+            args.dry_run,
+        ) {
             Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
                 Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
@@ -1201,16 +1220,17 @@ impl TodoServer {
         }
     }
 
-    #[tool(
-        description = "Return the next actionable tasks: todo, unblocked, most urgent first."
-    )]
+    #[tool(description = "Return the next actionable tasks: todo, unblocked, most urgent first.")]
     async fn ready(
         &self,
         Parameters(args): Parameters<ReadyArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(20);
-        let tasks = self.store.ready_tasks(project_id, limit).map_err(internal)?;
+        let tasks = self
+            .store
+            .ready_tasks(project_id, limit)
+            .map_err(internal)?;
         if tasks.is_empty() {
             return text_result(format!("Nothing ready in `{root}`."));
         }
@@ -1276,7 +1296,9 @@ impl TodoServer {
             config.default_project = Some(args.root.clone());
             config.save().map_err(internal)?;
         }
-        self.store.ensure_project(&args.root, None).map_err(internal)?;
+        self.store
+            .ensure_project(&args.root, None)
+            .map_err(internal)?;
         text_result(format!("Default project set to `{}`.", args.root))
     }
 
@@ -1291,7 +1313,10 @@ impl TodoServer {
         Parameters(args): Parameters<ErrorsArgs>,
     ) -> Result<CallToolResult, McpError> {
         let limit = args.limit.unwrap_or(50);
-        match self.logger.read(args.since.as_deref(), args.code.as_deref(), limit) {
+        match self
+            .logger
+            .read(args.since.as_deref(), args.code.as_deref(), limit)
+        {
             Ok(records) => {
                 if args.json {
                     let text = records
@@ -1299,7 +1324,11 @@ impl TodoServer {
                         .map(|r| serde_json::to_string(r).unwrap_or_default())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    text_result(if text.is_empty() { "no errors".to_string() } else { text })
+                    text_result(if text.is_empty() {
+                        "no errors".to_string()
+                    } else {
+                        text
+                    })
                 } else {
                     text_result(crate::errors::render_human(&records))
                 }
@@ -1411,7 +1440,11 @@ fn extract_task_id(args: Option<&serde_json::Value>) -> Option<String> {
         }
     }
     for key in ["task_ids", "merge_ids"] {
-        if let Some(value) = map.get(key).and_then(|v| v.as_array()).and_then(|a| a.first()) {
+        if let Some(value) = map
+            .get(key)
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+        {
             if let Some(s) = value.as_str() {
                 return Some(s.to_string());
             }
@@ -1467,7 +1500,9 @@ fn page<T: Clone>(items: &[T], offset: usize, limit: usize) -> Vec<T> {
 /// A trailing hint shown only when the page does not cover every item.
 fn paging_note(offset: usize, shown: usize, total: usize) -> Option<String> {
     if shown == 0 && total > 0 {
-        return Some(format!("_offset {offset} is past the end ({total} tasks)._"));
+        return Some(format!(
+            "_offset {offset} is past the end ({total} tasks)._"
+        ));
     }
     if offset + shown >= total {
         return None;

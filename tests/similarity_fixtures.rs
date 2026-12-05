@@ -61,7 +61,10 @@ fn fixture_corpus_is_well_formed() {
     let dup = rows.iter().filter(|r| r.label == "dup").count();
     let near = rows.iter().filter(|r| r.label == "near").count();
     let diff = rows.iter().filter(|r| r.label == "diff").count();
-    assert!(dup >= 12 && near >= 8 && diff >= 5, "bad mix: dup={dup} near={near} diff={diff}");
+    assert!(
+        dup >= 12 && near >= 8 && diff >= 5,
+        "bad mix: dup={dup} near={near} diff={diff}"
+    );
 }
 
 #[test]
@@ -70,16 +73,28 @@ fn reversal_pairs_stay_below_auto_threshold() {
     // auto-merged by mistake. Reversal pairs are the lexical near-identical ones.
     let cfg = SimConfig::default();
     let reversals = [
-        ("add logging to the parser", "remove logging from the parser"),
+        (
+            "add logging to the parser",
+            "remove logging from the parser",
+        ),
         ("enable the feature flag", "disable the feature flag"),
         ("increase the retry count", "decrease the retry count"),
         ("sort the list ascending", "sort the list descending"),
         ("start the background worker", "stop the background worker"),
-        ("open the database connection", "close the database connection"),
+        (
+            "open the database connection",
+            "close the database connection",
+        ),
     ];
     for (a, b) in reversals {
-        let input_a = SimInput { title: a.into(), ..Default::default() };
-        let input_b = SimInput { title: b.into(), ..Default::default() };
+        let input_a = SimInput {
+            title: a.into(),
+            ..Default::default()
+        };
+        let input_b = SimInput {
+            title: b.into(),
+            ..Default::default()
+        };
         let score = similarity(&input_a, &input_b, &cfg);
         assert!(
             score < cfg.auto_threshold,
@@ -112,7 +127,10 @@ fn threshold_meets_precision_recall() {
         }
         t += 0.02;
     }
-    println!("BEST f1={:.3} p={:.3} r={:.3} @ t={:.2}", best.0, best.1, best.2, best.3);
+    println!(
+        "BEST f1={:.3} p={:.3} r={:.3} @ t={:.2}",
+        best.0, best.1, best.2, best.3
+    );
 
     let cfg = SimConfig::default();
     let (precision, recall) = metrics(&rows, &cfg);

@@ -64,7 +64,9 @@ pub enum UpdateOutcome {
     Updated(Task),
     NotFound,
     /// The caller's `expected_version` did not match; retry after re-reading.
-    Conflict { current_version: i64 },
+    Conflict {
+        current_version: i64,
+    },
 }
 
 /// Result of an [`Store::start_task`] call.
@@ -146,7 +148,16 @@ impl Store {
         if !self.logging_on() {
             return Ok(());
         }
-        log_activity(conn, project_id, task_id, action, field, old_value, new_value, &now_iso())?;
+        log_activity(
+            conn,
+            project_id,
+            task_id,
+            action,
+            field,
+            old_value,
+            new_value,
+            &now_iso(),
+        )?;
         maybe_thin_activity(conn)?;
         Ok(())
     }
@@ -160,7 +171,16 @@ impl Store {
         new_value: Option<&str>,
     ) -> Result<()> {
         let conn = self.lock();
-        log_activity(&conn, project_id, task_id, action, None, None, new_value, &now_iso())?;
+        log_activity(
+            &conn,
+            project_id,
+            task_id,
+            action,
+            None,
+            None,
+            new_value,
+            &now_iso(),
+        )?;
         maybe_thin_activity(&conn)?;
         Ok(())
     }
@@ -310,7 +330,15 @@ impl Store {
                 params![project_id, task_id, path, line, kind, hash, ts],
             )?;
         }
-        self.log(&tx, project_id, Some(&task_id), "add", None, None, Some(title))?;
+        self.log(
+            &tx,
+            project_id,
+            Some(&task_id),
+            "add",
+            None,
+            None,
+            Some(title),
+        )?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         drop(guard);
@@ -326,9 +354,7 @@ impl Store {
         let conn = self.lock();
         let base = conn
             .query_row(
-                &format!(
-                    "SELECT {COLUMNS} FROM tasks WHERE project_id = ?1 AND id = ?2"
-                ),
+                &format!("SELECT {COLUMNS} FROM tasks WHERE project_id = ?1 AND id = ?2"),
                 params![project_id, task_id],
                 row_to_task,
             )
@@ -485,7 +511,10 @@ impl Store {
             sets.push(format!("status = ?{}", args.len() + 1));
             args.push(Box::new(parsed.as_str().to_string()));
             if parsed.is_done() {
-                sets.push(format!("completed_at = COALESCE(completed_at, ?{})", args.len() + 1));
+                sets.push(format!(
+                    "completed_at = COALESCE(completed_at, ?{})",
+                    args.len() + 1
+                ));
                 args.push(Box::new(ts.clone()));
             } else {
                 sets.push("completed_at = NULL".into());
@@ -551,7 +580,10 @@ impl Store {
         if update.assignee.is_some() {
             changed.push("assignee");
         }
-        if !update.add_tags.is_empty() || !update.remove_tags.is_empty() || update.set_tags.is_some() {
+        if !update.add_tags.is_empty()
+            || !update.remove_tags.is_empty()
+            || update.set_tags.is_some()
+        {
             changed.push("tags");
         }
         if !update.blockers_add.is_empty() || !update.blockers_remove.is_empty() {
@@ -642,7 +674,15 @@ impl Store {
         }
         if let Some(reason) = reason {
             if !reason.trim().is_empty() {
-                self.log(&tx, project_id, Some(task_id), "complete", None, None, Some(reason))?;
+                self.log(
+                    &tx,
+                    project_id,
+                    Some(task_id),
+                    "complete",
+                    None,
+                    None,
+                    Some(reason),
+                )?;
             } else {
                 self.log(&tx, project_id, Some(task_id), "complete", None, None, None)?;
             }
@@ -687,7 +727,15 @@ impl Store {
                 params![status.as_str(), ts, project_id, id],
             )?;
         }
-        self.log(&tx, project_id, Some(task_id), "status", None, None, Some(status.as_str()))?;
+        self.log(
+            &tx,
+            project_id,
+            Some(task_id),
+            "status",
+            None,
+            None,
+            Some(status.as_str()),
+        )?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         Ok(affected)
@@ -751,12 +799,7 @@ impl Store {
     }
 
     /// Permanently remove *task_id* (and optionally its descendants).
-    pub fn purge_task(
-        &self,
-        project_id: i64,
-        task_id: &str,
-        with_subtasks: bool,
-    ) -> Result<usize> {
+    pub fn purge_task(&self, project_id: i64, task_id: &str, with_subtasks: bool) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if with_subtasks {
@@ -1095,7 +1138,11 @@ impl Store {
     }
 
     /// Title and `deleted_at` for one task (read-only).
-    pub fn task_brief(&self, project_id: i64, id: &str) -> Result<Option<(String, Option<String>)>> {
+    pub fn task_brief(
+        &self,
+        project_id: i64,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
         let conn = self.lock();
         Ok(conn
             .query_row(
@@ -1209,7 +1256,11 @@ impl Store {
     /// Rows among `ids` that can be restored (soft-deleted or archived). Used
     /// to predict exactly how many rows a `restore` will affect.
     pub fn count_restorable(&self, project_id: i64, ids: &[String]) -> Result<usize> {
-        self.count_matching(project_id, ids, "(deleted_at IS NOT NULL OR status = 'archived')")
+        self.count_matching(
+            project_id,
+            ids,
+            "(deleted_at IS NOT NULL OR status = 'archived')",
+        )
     }
 
     fn count_matching(&self, project_id: i64, ids: &[String], guard: &str) -> Result<usize> {
@@ -1383,10 +1434,13 @@ impl Store {
         let in_scope = |file: &str| in_scope(file, paths);
         let rows: Vec<(String, String, Option<String>)> = {
             let conn = self.lock();
-            let mut stmt = conn
-                .prepare("SELECT file, hash, missing_since FROM task_sources WHERE project_id = ?1")?;
+            let mut stmt = conn.prepare(
+                "SELECT file, hash, missing_since FROM task_sources WHERE project_id = ?1",
+            )?;
             let rows = stmt
-                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![project_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
@@ -1445,7 +1499,9 @@ impl Store {
                 "SELECT file, hash, missing_since FROM task_sources WHERE project_id = ?1",
             )?;
             let rows = stmt
-                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![project_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
@@ -1559,9 +1615,8 @@ impl Store {
 
     pub fn view_list(&self, project_id: i64) -> Result<Vec<(String, String)>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT name, query FROM saved_views WHERE project_id = ?1 ORDER BY name",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT name, query FROM saved_views WHERE project_id = ?1 ORDER BY name")?;
         let rows = stmt
             .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1639,7 +1694,8 @@ impl Store {
 
     /// Insert a task with an explicit id (used by `import_markdown`).
     #[allow(clippy::too_many_arguments)]
-    pub fn import_task(        &self,
+    pub fn import_task(
+        &self,
         project_id: i64,
         id: &str,
         title: &str,
@@ -1691,7 +1747,10 @@ impl Store {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if replace {
-            tx.execute("DELETE FROM tasks WHERE project_id = ?1", params![project_id])?;
+            tx.execute(
+                "DELETE FROM tasks WHERE project_id = ?1",
+                params![project_id],
+            )?;
         }
         let ts = now_iso();
         for task in tasks {
@@ -1791,14 +1850,7 @@ impl Store {
                     .collect::<rusqlite::Result<HashSet<_>>>()?;
                 rows
             };
-            out.push((
-                id,
-                SimInput {
-                    title,
-                    files,
-                    tags,
-                },
-            ));
+            out.push((id, SimInput { title, files, tags }));
         }
         Ok(out)
     }
@@ -1875,8 +1927,9 @@ impl Store {
         }
 
         let keep_title = row_title(&conn, project_id, keep_id)?;
-        let keep_tags: HashSet<String> =
-            fetch_tags(&conn, project_id, keep_id)?.into_iter().collect();
+        let keep_tags: HashSet<String> = fetch_tags(&conn, project_id, keep_id)?
+            .into_iter()
+            .collect();
 
         let mut sources = Vec::new();
         let mut notes_count = 0usize;
@@ -2064,7 +2117,15 @@ impl Store {
                 "INSERT OR IGNORE INTO task_sources
                      (project_id, task_id, file, line, kind, hash, last_seen)
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![project_id, materials.keep_id, file, line, kind, hash, materials.now],
+                params![
+                    project_id,
+                    materials.keep_id,
+                    file,
+                    line,
+                    kind,
+                    hash,
+                    materials.now
+                ],
             )?;
         }
         for id in &materials.merge_ids {
@@ -2119,7 +2180,15 @@ impl Store {
                     merged_from_status = ?2, merged_from_parent = ?3, merged_from_sort = ?4,
                     updated_at = ?5, version = version + 1
                   WHERE project_id = ?6 AND id = ?7",
-                params![materials.keep_id, old_status, old_parent, old_sort, materials.now, project_id, id],
+                params![
+                    materials.keep_id,
+                    old_status,
+                    old_parent,
+                    old_sort,
+                    materials.now,
+                    project_id,
+                    id
+                ],
             )?;
         }
 
@@ -2138,14 +2207,24 @@ impl Store {
             tx.execute(
                 "UPDATE tasks SET priority = ?1, version = version + 1, updated_at = ?2
                   WHERE project_id = ?3 AND id = ?4",
-                params![materials.priority_result, materials.now, project_id, materials.keep_id],
+                params![
+                    materials.priority_result,
+                    materials.now,
+                    project_id,
+                    materials.keep_id
+                ],
             )?;
         }
         if materials.due_result != materials.keep_due {
             tx.execute(
                 "UPDATE tasks SET due = ?1, version = version + 1, updated_at = ?2
                   WHERE project_id = ?3 AND id = ?4",
-                params![materials.due_result, materials.now, project_id, materials.keep_id],
+                params![
+                    materials.due_result,
+                    materials.now,
+                    project_id,
+                    materials.keep_id
+                ],
             )?;
         }
 
@@ -2293,7 +2372,12 @@ impl Store {
     }
 
     /// Remove dependency edges.
-    pub fn remove_blockers(&self, project_id: i64, task_id: &str, blockers: &[String]) -> Result<()> {
+    pub fn remove_blockers(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        blockers: &[String],
+    ) -> Result<()> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for blocker in blockers {
@@ -2442,8 +2526,8 @@ fn collect_counts(
 }
 
 fn fetch_tags(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
-    let mut stmt = conn
-        .prepare("SELECT tag FROM tags WHERE project_id = ?1 AND task_id = ?2 ORDER BY tag")?;
+    let mut stmt =
+        conn.prepare("SELECT tag FROM tags WHERE project_id = ?1 AND task_id = ?2 ORDER BY tag")?;
     let rows = stmt
         .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2616,7 +2700,8 @@ fn touch_project(conn: &Connection, project_id: i64, ts: &str) -> Result<()> {
 
 /// Who performed a write: `TSUMUGI_ACTOR`, else legacy `OPENCODE_TODO_ACTOR`,
 /// else `git config user.name`, else `unknown`. Resolved once per process.
-fn resolve_actor() -> String {    static ACTOR: OnceLock<String> = OnceLock::new();
+fn resolve_actor() -> String {
+    static ACTOR: OnceLock<String> = OnceLock::new();
     ACTOR
         .get_or_init(|| {
             crate::config::env_first(&["TSUMUGI_ACTOR", "OPENCODE_TODO_ACTOR"])
@@ -2847,7 +2932,8 @@ pub type SyncStates = (Vec<(String, String)>, Vec<(String, String)>);
 
 /// A single activity-log entry.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct ActivityRow {    pub at: String,
+pub struct ActivityRow {
+    pub at: String,
     pub actor: String,
     pub action: String,
     pub field: Option<String>,
@@ -2863,7 +2949,8 @@ pub fn comment_hash(file: &str, text: &str) -> String {
 
 /// True when *file* under *root* still contains a comment hashing to *hash*.
 fn file_contains_hash(root: &Path, file: &str, hash: &str, kinds: &[String]) -> bool {
-    let found = crate::comments::scan(&[file.to_string()], kinds, &[], root, 5_000).unwrap_or_default();
+    let found =
+        crate::comments::scan(&[file.to_string()], kinds, &[], root, 5_000).unwrap_or_default();
     found.iter().any(|c| comment_hash(&c.path, &c.text) == hash)
 }
 

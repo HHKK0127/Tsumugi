@@ -97,8 +97,21 @@ fn default_comment_kinds() -> Vec<String> {
 
 fn default_ignore_dirs() -> Vec<String> {
     [
-        ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
-        ".mypy_cache", ".ruff_cache", ".pytest_cache", "target", ".gradle", "vendor",
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        "target",
+        ".gradle",
+        "vendor",
     ]
     .iter()
     .map(|s| s.to_string())

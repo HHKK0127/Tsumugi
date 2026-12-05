@@ -28,7 +28,16 @@ fn fixture(dir: &Path) -> (Store, i64) {
         .unwrap();
     store.add_tag(pid, "1", "a").unwrap();
     store
-        .import_task(pid, "2", "bee", "todo", None, Some("2026-12-10"), None, "high")
+        .import_task(
+            pid,
+            "2",
+            "bee",
+            "todo",
+            None,
+            Some("2026-12-10"),
+            None,
+            "high",
+        )
         .unwrap();
     store.add_tag(pid, "2", "a").unwrap();
     store.add_tag(pid, "2", "b").unwrap();
@@ -47,7 +56,16 @@ fn fixture(dir: &Path) -> (Store, i64) {
         .unwrap();
     store.add_note(pid, "4", "note on gone").unwrap();
     store
-        .import_task(pid, "4.1", "child of gone", "todo", Some("4"), None, None, "medium")
+        .import_task(
+            pid,
+            "4.1",
+            "child of gone",
+            "todo",
+            Some("4"),
+            None,
+            None,
+            "medium",
+        )
         .unwrap();
     store.soft_delete_task(pid, "4", true).unwrap();
     store
@@ -70,7 +88,9 @@ fn build(tool: &str, store: &Store, pid: i64, dir: &Path, dry: bool) -> Plan {
     let config = Config::default();
     match tool {
         "auto_archive" => plan::auto_archive(store, pid, 14, dry).unwrap(),
-        "sync_comments" => plan::sync(store, pid, dir, &config, "HEAD", false, dry, None, true).unwrap(),
+        "sync_comments" => {
+            plan::sync(store, pid, dir, &config, "HEAD", false, dry, None, true).unwrap()
+        }
         "delete_task" => plan::delete(store, pid, &["2".to_string()], true, dry).unwrap(),
         "purge" => plan::purge(store, pid, &["4".to_string()], true, dry).unwrap(),
         "restore_task" => plan::restore(store, pid, &["4".to_string()], true, dry).unwrap(),
@@ -86,10 +106,16 @@ fn build(tool: &str, store: &Store, pid: i64, dir: &Path, dry: bool) -> Plan {
         )
         .unwrap(),
         "import_comments" => plan::import(store, pid, dir, &config, None, false, dry).unwrap(),
-        "merge_tasks" => {
-            plan::merge(store, pid, "1", &["2".to_string()], DuePolicy::Earliest, PriorityPolicy::Max, dry)
-                .unwrap()
-        }
+        "merge_tasks" => plan::merge(
+            store,
+            pid,
+            "1",
+            &["2".to_string()],
+            DuePolicy::Earliest,
+            PriorityPolicy::Max,
+            dry,
+        )
+        .unwrap(),
         other => panic!("unknown tool {other}"),
     }
 }

@@ -21,9 +21,14 @@ const LOCK_TIMEOUT_SECS: u64 = 30;
 pub enum MigrateOutcome {
     UpToDate,
     Migrated,
-    Restored { from: PathBuf, version: u32 },
+    Restored {
+        from: PathBuf,
+        version: u32,
+    },
     /// Migration failed and the snapshot could not be restored.
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------- //
@@ -255,7 +260,10 @@ fn restore_from(db_path: &Path, snapshot: &Path) -> Result<PathBuf> {
             .map_err(|e| anyhow!("failed to move current db aside: {e}"))?;
     }
 
-    let inject_fail = std::env::var("TSUMUGI_INJECT_RESTORE_FAILURE").ok().as_deref() == Some("1");
+    let inject_fail = std::env::var("TSUMUGI_INJECT_RESTORE_FAILURE")
+        .ok()
+        .as_deref()
+        == Some("1");
     let copy_result: std::io::Result<()> = if inject_fail {
         Err(std::io::Error::other("injected restore failure"))
     } else {
@@ -348,7 +356,8 @@ pub fn ensure_current(db_path: &Path, no_backup: bool) -> Result<MigrateOutcome>
         eprintln!("warn: no snapshot");
         None
     } else {
-        let snap = backup_dir(db_path).join(format!("v{}-{}.db", migrations::SCHEMA_VERSION, unix_now()));
+        let snap =
+            backup_dir(db_path).join(format!("v{}-{}.db", migrations::SCHEMA_VERSION, unix_now()));
         vacuum_into(&conn, &snap).map_err(|_| anyhow!("snapshot failed; db untouched"))?;
         verify_snapshot(&snap, current)?;
         Some(snap)
@@ -402,13 +411,21 @@ pub struct BackupInfo {
 
 pub fn list_backups(db_path: &Path) -> Result<Vec<BackupInfo>> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for dir in [backup_dir(db_path), db_path.parent().unwrap_or(Path::new(".")).to_path_buf()] {
+    for dir in [
+        backup_dir(db_path),
+        db_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+    ] {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 if name.ends_with(".db")
-                    && (name.starts_with('v') || name.starts_with("manual-") || name.starts_with("pre-restore-"))
+                    && (name.starts_with('v')
+                        || name.starts_with("manual-")
+                        || name.starts_with("pre-restore-"))
                 {
                     paths.push(path);
                 }
@@ -420,7 +437,10 @@ pub fn list_backups(db_path: &Path) -> Result<Vec<BackupInfo>> {
 
     let mut out = Vec::new();
     for path in paths {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let kind = if name.starts_with("manual-") {
             "manual"
         } else if name.starts_with("pre-restore-") {
@@ -433,7 +453,12 @@ pub fn list_backups(db_path: &Path) -> Result<Vec<BackupInfo>> {
             .and_then(|conn| migrations::user_version(&conn).ok())
             .unwrap_or(0);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        out.push(BackupInfo { path, kind, version, size });
+        out.push(BackupInfo {
+            path,
+            kind,
+            version,
+            size,
+        });
     }
     Ok(out)
 }

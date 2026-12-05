@@ -114,7 +114,11 @@ fn prune_keeps_five_auto_and_keeps_manual_and_pre_restore() {
     std::fs::write(dir.path().join("pre-restore-1.db"), b"p").unwrap();
 
     let out = run(&["migrate"], &db, &[]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let autos = auto_snapshots(&db);
     assert!(autos.len() <= 5, "auto snapshots pruned: {autos:?}");
@@ -145,11 +149,7 @@ fn concurrent_migration_is_refused() {
         );
     }
 
-    let out = run(
-        &["migrate"],
-        &db,
-        &[("TSUMUGI_LOCK_TIMEOUT_SECS", "1")],
-    );
+    let out = run(&["migrate"], &db, &[("TSUMUGI_LOCK_TIMEOUT_SECS", "1")]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("another process is migrating"));
 }
@@ -173,7 +173,11 @@ fn restore_rejects_newer_without_force() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("pass --force"));
 
     let forced = run(&["restore", newer.to_str().unwrap(), "--force"], &db, &[]);
-    assert!(forced.status.success(), "{}", String::from_utf8_lossy(&forced.stderr));
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
     assert_eq!(uv(&db), 999);
 }
 
@@ -204,7 +208,11 @@ fn restore_leaves_no_wal() {
     }
 
     let out = run(&["restore", bak.to_str().unwrap(), "--force"], &db, &[]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         !dir.path().join("t.db-wal").exists(),
         "wal must not survive a restore"
@@ -236,7 +244,12 @@ fn insufficient_space_aborts_before_migration() {
         &db,
         &[("TSUMUGI_MIN_FREE_BYTES", "999999999999999")],
     );
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("insufficient disk space"));
     assert_eq!(uv(&db), 6, "db must be untouched");
     assert_eq!(task_count(&db), 1);
@@ -278,9 +291,16 @@ fn restore_refused_while_server_running() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("server is running"));
 
     let forced = run(&["restore", bak.to_str().unwrap(), "--force"], &db, &[]);
-    assert!(forced.status.success(), "{}", String::from_utf8_lossy(&forced.stderr));
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
     let stderr = String::from_utf8_lossy(&forced.stderr);
-    assert!(stderr.contains("stale") || stderr.contains("restart"), "{stderr}");
+    assert!(
+        stderr.contains("stale") || stderr.contains("restart"),
+        "{stderr}"
+    );
 }
 
 // M1-13: an injected restore failure is reported, keeps pre-restore, and leaves
@@ -299,7 +319,12 @@ fn restore_failure_is_reported_and_db_kept() {
             ("TSUMUGI_INJECT_RESTORE_FAILURE", "1"),
         ],
     );
-    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("pre-restore-"), "{stderr}");
 

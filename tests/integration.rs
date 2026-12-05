@@ -14,7 +14,19 @@ fn store() -> Store {
 
 fn new_task(store: &Store, pid: i64, title: &str) -> tsumugi::store::Task {
     store
-        .add_task(pid, title, None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap()
 }
 
@@ -48,7 +60,19 @@ fn add_and_get_task() {
 fn empty_title_is_rejected() {
     let store = store();
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
-    let result = store.add_task(pid, "   ", None, None, None, None, None, &[], None, None, None);
+    let result = store.add_task(
+        pid,
+        "   ",
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+    );
     assert!(result.is_err());
 }
 
@@ -58,10 +82,34 @@ fn subtask_ids_are_hierarchical() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     let child_a = store
-        .add_task(pid, "A", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "A",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
     let child_b = store
-        .add_task(pid, "B", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "B",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!((child_a.id.as_str(), child_b.id.as_str()), ("1.1", "1.2"));
 }
@@ -72,10 +120,24 @@ fn list_builds_tree_and_hides_done() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     store
-        .add_task(pid, "Child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "Child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
 
-    let tree = store.list_tasks(pid, None, None, false, None, false).unwrap();
+    let tree = store
+        .list_tasks(pid, None, None, false, None, false)
+        .unwrap();
     assert_eq!(tree.len(), 1);
     assert_eq!(tree[0].children.len(), 1);
 
@@ -85,7 +147,10 @@ fn list_builds_tree_and_hides_done() {
         .unwrap()
         .is_empty());
     assert_eq!(
-        store.list_tasks(pid, None, None, true, None, false).unwrap().len(),
+        store
+            .list_tasks(pid, None, None, true, None, false)
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -96,7 +161,19 @@ fn complete_with_subtasks_affects_descendants() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     store
-        .add_task(pid, "Child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "Child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
     let affected = store.complete_task(pid, &parent.id, true, None).unwrap();
     assert_eq!(affected, 2);
@@ -176,7 +253,19 @@ fn soft_delete_then_restore() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     store
-        .add_task(pid, "Child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "Child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
 
     let deleted = store.soft_delete_task(pid, &parent.id, true).unwrap();
@@ -187,15 +276,28 @@ fn soft_delete_then_restore() {
         .unwrap()
         .is_empty());
     // ...but still present, and visible with include_deleted.
-    assert!(store.get_task(pid, &parent.id).unwrap().unwrap().deleted_at.is_some());
+    assert!(store
+        .get_task(pid, &parent.id)
+        .unwrap()
+        .unwrap()
+        .deleted_at
+        .is_some());
     assert_eq!(
-        store.list_tasks(pid, None, None, true, None, true).unwrap().len(),
+        store
+            .list_tasks(pid, None, None, true, None, true)
+            .unwrap()
+            .len(),
         1
     );
 
     let restored = store.restore_task(pid, &parent.id, true).unwrap();
     assert_eq!(restored, 2);
-    assert!(store.get_task(pid, &parent.id).unwrap().unwrap().deleted_at.is_none());
+    assert!(store
+        .get_task(pid, &parent.id)
+        .unwrap()
+        .unwrap()
+        .deleted_at
+        .is_none());
 }
 
 #[test]
@@ -204,7 +306,19 @@ fn purge_removes_permanently_and_counts() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     store
-        .add_task(pid, "Child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "Child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
     let purged = store.purge_task(pid, &parent.id, true).unwrap();
     assert_eq!(purged, 2);
@@ -217,16 +331,32 @@ fn archive_and_unarchive_round_trip() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let parent = new_task(&store, pid, "Parent");
     store
-        .add_task(pid, "Child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "Child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
 
-    let affected = store.set_status(pid, &parent.id, Status::Archived, true).unwrap();
+    let affected = store
+        .set_status(pid, &parent.id, Status::Archived, true)
+        .unwrap();
     assert_eq!(affected, 2);
     let archived = store.get_task(pid, &parent.id).unwrap().unwrap();
     assert_eq!(archived.status, "archived");
     assert!(archived.completed_at.is_some());
 
-    store.set_status(pid, &parent.id, Status::Todo, false).unwrap();
+    store
+        .set_status(pid, &parent.id, Status::Todo, false)
+        .unwrap();
     let restored = store.get_task(pid, &parent.id).unwrap().unwrap();
     assert_eq!(restored.status, "todo");
     assert!(restored.completed_at.is_none());
@@ -238,7 +368,19 @@ fn active_tasks_sorted_by_priority() {
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     for (title, priority) in [("low", "low"), ("urgent", "urgent"), ("medium", "medium")] {
         store
-            .add_task(pid, title, None, None, Some(priority), None, None, &[], None, None, None)
+            .add_task(
+                pid,
+                title,
+                None,
+                None,
+                Some(priority),
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
             .unwrap();
     }
     let active = store.get_active_tasks(pid).unwrap();
@@ -333,7 +475,9 @@ fn restore_from_archive_clears_reason_and_status() {
     let store = store();
     let pid = store.ensure_project("/tmp/proj", None).unwrap();
     let task = new_task(&store, pid, "Task");
-    store.set_status(pid, &task.id, Status::Archived, false).unwrap();
+    store
+        .set_status(pid, &task.id, Status::Archived, false)
+        .unwrap();
     let restored = store.restore_task(pid, &task.id, false).unwrap();
     assert_eq!(restored, 1);
     let task = store.get_task(pid, &task.id).unwrap().unwrap();
@@ -344,7 +488,12 @@ fn restore_from_archive_clears_reason_and_status() {
 #[test]
 fn v3_schema_objects_exist() {
     let conn = db::connect(Path::new(":memory:")).unwrap();
-    for table in ["task_sources", "task_aliases", "activity_log", "task_blockers"] {
+    for table in [
+        "task_sources",
+        "task_aliases",
+        "activity_log",
+        "task_blockers",
+    ] {
         let found: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?1",
@@ -399,7 +548,10 @@ fn raw_insert_without_id_sort_is_rejected() {
          VALUES(?1, '1', 'x', 't', 't')",
         rusqlite::params![pid],
     );
-    assert!(result.is_err(), "CHECK(id_sort <> '') should reject the insert");
+    assert!(
+        result.is_err(),
+        "CHECK(id_sort <> '') should reject the insert"
+    );
 }
 
 #[test]
@@ -410,7 +562,19 @@ fn merge_moves_children_without_renaming_their_id() {
     new_task(&store, pid, "keep"); // #1
     let mover = new_task(&store, pid, "mover"); // #2
     let child = store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&mover.id), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&mover.id),
+            None,
+            None,
+        )
         .unwrap(); // #2.1
     assert_eq!(child.id, "2.1");
 
@@ -439,13 +603,32 @@ fn unmerge_restores_parent_and_sort() {
     let pid = store.ensure_project("/p", None).unwrap();
     new_task(&store, pid, "parent"); // #1
     let target = store
-        .add_task(pid, "target", None, None, None, None, None, &[], Some("1"), None, None)
+        .add_task(
+            pid,
+            "target",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some("1"),
+            None,
+            None,
+        )
         .unwrap(); // #1.1
     let keep = new_task(&store, pid, "keep"); // #2
     let before = store.get_task(pid, &target.id).unwrap().unwrap();
 
     store
-        .merge_tasks(pid, &keep.id, std::slice::from_ref(&target.id), DuePolicy::Keep, PriorityPolicy::Keep, false)
+        .merge_tasks(
+            pid,
+            &keep.id,
+            std::slice::from_ref(&target.id),
+            DuePolicy::Keep,
+            PriorityPolicy::Keep,
+            false,
+        )
         .unwrap();
     let merged = store.get_task(pid, &target.id).unwrap().unwrap();
     assert_eq!(merged.status, "merged");
@@ -472,7 +655,10 @@ fn blockers_exclude_from_ready_until_done() {
     let ready = store.ready_tasks(pid, 20).unwrap();
     let ids: Vec<_> = ready.iter().map(|t| t.id.as_str()).collect();
     assert!(ids.contains(&blocker.id.as_str()));
-    assert!(!ids.contains(&blocked.id.as_str()), "blocked task must not be ready");
+    assert!(
+        !ids.contains(&blocked.id.as_str()),
+        "blocked task must not be ready"
+    );
     assert_eq!(
         store.unresolved_blockers(pid, &blocked.id).unwrap(),
         vec![blocker.id.clone()]
@@ -484,7 +670,8 @@ fn blockers_exclude_from_ready_until_done() {
 }
 
 #[test]
-fn cycle_detection_rejects_self_and_chain() {    let store = store();
+fn cycle_detection_rejects_self_and_chain() {
+    let store = store();
     let pid = store.ensure_project("/p", None).unwrap();
     let a = new_task(&store, pid, "a"); // 1
     let b = new_task(&store, pid, "b"); // 2
@@ -510,20 +697,59 @@ fn find_duplicates_is_sorted_and_capped() {
     let store = store();
     let pid = store.ensure_project("/p", None).unwrap();
     store
-        .add_task(pid, "the network client needs a retry", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "the network client needs a retry",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     store
-        .add_task(pid, "the network client should retry", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "the network client should retry",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     store
-        .add_task(pid, "unrelated weather report", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "unrelated weather report",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
 
     let cfg = tsumugi::similarity::SimConfig::default();
     let pairs = store.find_duplicates(pid, &cfg, 0.0, 100).unwrap();
     assert!(!pairs.is_empty());
     for window in pairs.windows(2) {
-        assert!(window[0].score >= window[1].score, "must be score-descending");
+        assert!(
+            window[0].score >= window[1].score,
+            "must be score-descending"
+        );
     }
     let capped = store.find_duplicates(pid, &cfg, 0.0, 1).unwrap();
     assert_eq!(capped.len(), 1);
@@ -561,7 +787,19 @@ fn merge_is_idempotent_and_remerge_does_not_duplicate() {
 
     let keep = new_task(&store, pid, "keep A"); // #1
     let b = store
-        .add_task(pid, "B", None, None, None, None, None, &[], None, None, Some(("src/x.rs", 3, "TODO", "x")))
+        .add_task(
+            pid,
+            "B",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            Some(("src/x.rs", 3, "TODO", "x")),
+        )
         .unwrap(); // #2 with one source
 
     let run = |store: &Store| {
@@ -629,7 +867,14 @@ fn merge_rejects_deleted_target() {
     store.soft_delete_task(pid, &b.id, false).unwrap();
 
     let err = store
-        .merge_tasks(pid, &keep.id, std::slice::from_ref(&b.id), DuePolicy::Keep, PriorityPolicy::Keep, false)
+        .merge_tasks(
+            pid,
+            &keep.id,
+            std::slice::from_ref(&b.id),
+            DuePolicy::Keep,
+            PriorityPolicy::Keep,
+            false,
+        )
         .unwrap_err()
         .to_string();
     assert!(err.contains("merged or deleted"), "{err}");
@@ -642,11 +887,30 @@ fn merge_parent_into_child_is_refused_with_guidance() {
     let pid = store.ensure_project("/p", None).unwrap();
     let parent = new_task(&store, pid, "parent"); // 1
     let child = store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap(); // 1.1
 
     let err = store
-        .merge_tasks(pid, &child.id, std::slice::from_ref(&parent.id), DuePolicy::Keep, PriorityPolicy::Keep, false)
+        .merge_tasks(
+            pid,
+            &child.id,
+            std::slice::from_ref(&parent.id),
+            DuePolicy::Keep,
+            PriorityPolicy::Keep,
+            false,
+        )
         .unwrap_err()
         .to_string();
     assert!(err.contains("is a descendant of"), "{err}");
@@ -659,17 +923,52 @@ fn merge_tag_union_is_deduplicated() {
     let store = store();
     let pid = store.ensure_project("/p", None).unwrap();
     let keep = store
-        .add_task(pid, "keep", None, None, None, None, None, &["a".into(), "b".into()], None, None, None)
+        .add_task(
+            pid,
+            "keep",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &["a".into(), "b".into()],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let b = store
-        .add_task(pid, "b", None, None, None, None, None, &["b".into(), "c".into()], None, None, None)
+        .add_task(
+            pid,
+            "b",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &["b".into(), "c".into()],
+            None,
+            None,
+            None,
+        )
         .unwrap();
 
     store
-        .merge_tasks(pid, &keep.id, std::slice::from_ref(&b.id), DuePolicy::Keep, PriorityPolicy::Keep, false)
+        .merge_tasks(
+            pid,
+            &keep.id,
+            std::slice::from_ref(&b.id),
+            DuePolicy::Keep,
+            PriorityPolicy::Keep,
+            false,
+        )
         .unwrap();
     let updated = store.get_task(pid, &keep.id).unwrap().unwrap();
-    assert_eq!(updated.tags, vec!["a", "b", "c"], "union must be deduplicated");
+    assert_eq!(
+        updated.tags,
+        vec!["a", "b", "c"],
+        "union must be deduplicated"
+    );
 }
 
 #[test]
@@ -893,21 +1192,41 @@ fn refresh_clears_missing_since() {
     let store = Store::new(db::connect(&path).unwrap());
     let pid = store.ensure_project("/p", None).unwrap();
     let task = store
-        .add_task(pid, "t", None, None, None, None, None, &[], None, None, Some(("a.rs", 1, "TODO", "a")))
+        .add_task(
+            pid,
+            "t",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            Some(("a.rs", 1, "TODO", "a")),
+        )
         .unwrap();
     let hash = tsumugi::store::comment_hash("a.rs", "a");
 
     store.mark_source_missing(pid, "a.rs", &hash).unwrap();
     let marked: Option<String> = rusqlite::Connection::open(&path)
         .unwrap()
-        .query_row("SELECT missing_since FROM task_sources WHERE project_id = ?1", [pid], |r| r.get(0))
+        .query_row(
+            "SELECT missing_since FROM task_sources WHERE project_id = ?1",
+            [pid],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(marked.is_some());
 
     store.refresh_source(pid, "a.rs", &hash, 1).unwrap();
     let cleared: Option<String> = rusqlite::Connection::open(&path)
         .unwrap()
-        .query_row("SELECT missing_since FROM task_sources WHERE project_id = ?1", [pid], |r| r.get(0))
+        .query_row(
+            "SELECT missing_since FROM task_sources WHERE project_id = ?1",
+            [pid],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(cleared.is_none());
     let _ = task;
@@ -920,7 +1239,19 @@ fn archive_stale_dry_run_does_not_write() {
     let store = Store::new(db::connect(&path).unwrap());
     let pid = store.ensure_project("/p", None).unwrap();
     let task = store
-        .add_task(pid, "old", None, None, None, None, None, &[], None, None, Some(("a.rs", 1, "TODO", "a")))
+        .add_task(
+            pid,
+            "old",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            Some(("a.rs", 1, "TODO", "a")),
+        )
         .unwrap();
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -996,7 +1327,9 @@ fn activity_records_writes_newest_first() {
             None,
         )
         .unwrap();
-    store.complete_task(pid, &task.id, false, Some("done")).unwrap();
+    store
+        .complete_task(pid, &task.id, false, Some("done"))
+        .unwrap();
 
     let rows = store.activity(pid, Some(&task.id), None, 50).unwrap();
     let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
@@ -1024,7 +1357,8 @@ fn suppressed_logging_emits_single_summary_row() {
 }
 
 #[test]
-fn activity_note_value_is_length_capped() {    let (store, _dir, pid) = activity_store();
+fn activity_note_value_is_length_capped() {
+    let (store, _dir, pid) = activity_store();
     let task = new_task(&store, pid, "x");
     let body = "n".repeat(500);
     store.add_note(pid, &task.id, &body).unwrap();
@@ -1033,14 +1367,18 @@ fn activity_note_value_is_length_capped() {    let (store, _dir, pid) = activity
     let note = rows.iter().find(|r| r.action == "note").unwrap();
     let value = note.new_value.as_deref().unwrap();
     assert!(value.starts_with("len=500"));
-    assert!(value.chars().count() <= 200, "values are truncated to 200 chars");
+    assert!(
+        value.chars().count() <= 200,
+        "values are truncated to 200 chars"
+    );
 }
 
 // ---------------------------------------------------------------------- //
 // acceptance: saved views (#30)
 // ---------------------------------------------------------------------- //
 #[test]
-fn saved_views_roundtrip_and_query() {    let (store, _dir, pid) = activity_store();
+fn saved_views_roundtrip_and_query() {
+    let (store, _dir, pid) = activity_store();
     let api = store
         .add_task(
             pid,
@@ -1075,7 +1413,10 @@ fn saved_views_roundtrip_and_query() {    let (store, _dir, pid) = activity_stor
     // free-text match
     let docs = tsumugi::ops::run_view(&store, pid, "docs").unwrap();
     assert!(docs.iter().any(|t| t.title.contains("docs")));
-    assert!(!docs.iter().any(|t| t.id == api.id), "api task should not match 'docs'");
+    assert!(
+        !docs.iter().any(|t| t.id == api.id),
+        "api task should not match 'docs'"
+    );
 
     // status filter
     let todos = tsumugi::ops::run_view(&store, pid, "status:todo").unwrap();
@@ -1096,7 +1437,19 @@ fn scoped_reconcile_leaves_out_of_scope_sources_alone() {
     let store = Store::new(db::connect(&path).unwrap());
     let pid = store.ensure_project("/p", None).unwrap();
     let task = store
-        .add_task(pid, "x", None, None, None, None, None, &[], None, None, Some(("src/a.rs", 1, "TODO", "x")))
+        .add_task(
+            pid,
+            "x",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            Some(("src/a.rs", 1, "TODO", "x")),
+        )
         .unwrap();
     // A second, live source outside the scope.
     rusqlite::Connection::open(&path)
@@ -1129,8 +1482,14 @@ fn scoped_reconcile_leaves_out_of_scope_sources_alone() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(src_missing.is_some(), "in-scope vanished source is marked missing");
-    assert!(other_missing.is_none(), "out-of-scope source must be untouched");
+    assert!(
+        src_missing.is_some(),
+        "in-scope vanished source is marked missing"
+    );
+    assert!(
+        other_missing.is_none(),
+        "out-of-scope source must be untouched"
+    );
 }
 
 #[test]
@@ -1196,7 +1555,7 @@ fn auto_archive_dry_run_leaves_db_untouched() {
 // M6-10: commit reports the real count and never logs an empty run.
 #[test]
 fn auto_archive_commit_reports_actual_and_skips_log_when_empty() {
-    use tsumugi::plan::{commit, auto_archive, CommitOutcome};
+    use tsumugi::plan::{auto_archive, commit, CommitOutcome};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     let store = Store::new(db::connect(&path).unwrap());
@@ -1240,7 +1599,10 @@ fn auto_archive_commit_reports_actual_and_skips_log_when_empty() {
         )
         .unwrap();
     assert_eq!(store.auto_archive_done(pid, 14, false).unwrap(), 1);
-    assert_eq!(store.get_task(pid, &task2.id).unwrap().unwrap().status, "done");
+    assert_eq!(
+        store.get_task(pid, &task2.id).unwrap().unwrap().status,
+        "done"
+    );
     assert_eq!(store.auto_archive_done(pid, 14, true).unwrap(), 1);
     assert_eq!(
         store.get_task(pid, &task2.id).unwrap().unwrap().status,

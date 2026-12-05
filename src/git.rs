@@ -74,12 +74,7 @@ pub fn run_git_diff(root: &Path, from: &str) -> Result<String> {
 /// Additions are attributed to the **new** path (`+++`) and removals to the
 /// **old** path (`---`), so deleting a file still surfaces its removed comments
 /// (where `+++` is `/dev/null`). `/dev/null` marks "no path on this side".
-pub fn parse_unified_diff(
-    diff: &str,
-    pattern: &Regex,
-    kinds: &[String],
-    root: &Path,
-) -> DiffParse {
+pub fn parse_unified_diff(diff: &str, pattern: &Regex, kinds: &[String], root: &Path) -> DiffParse {
     let mut out = DiffParse::default();
     let mut old_file = String::new();
     let mut new_file = String::new();
@@ -108,7 +103,8 @@ pub fn parse_unified_diff(
         if raw.starts_with("R100\t") || raw.starts_with("R0") {
             let parts: Vec<&str> = raw.split('\t').collect();
             if parts.len() >= 3 {
-                out.renames.push((parts[1].to_string(), parts[2].to_string()));
+                out.renames
+                    .push((parts[1].to_string(), parts[2].to_string()));
             }
             continue;
         }
@@ -179,10 +175,7 @@ fn match_line(line: &str, pattern: &Regex, kinds: &[String]) -> Option<(String, 
         return None;
     }
     let caps = pattern.captures(line)?;
-    Some((
-        caps["kind"].to_uppercase(),
-        caps["text"].trim().to_string(),
-    ))
+    Some((caps["kind"].to_uppercase(), caps["text"].trim().to_string()))
 }
 
 /// New-file start line from `@@ -a,b +c,d @@`.
@@ -235,7 +228,10 @@ rename to src/new.rs
         assert_eq!(parsed.added[0].text, "added here");
         assert_eq!(parsed.removed.len(), 1);
         assert_eq!(parsed.removed[0].text, "gone");
-        assert_eq!(parsed.renames, vec![("src/old.rs".to_string(), "src/new.rs".to_string())]);
+        assert_eq!(
+            parsed.renames,
+            vec![("src/old.rs".to_string(), "src/new.rs".to_string())]
+        );
     }
 
     #[test]

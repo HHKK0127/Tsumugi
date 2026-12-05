@@ -43,10 +43,20 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     fn error(code: &'static str, message: impl Into<String>) -> Self {
-        Diagnostic { level: Level::Error, code, message: message.into(), hint: None }
+        Diagnostic {
+            level: Level::Error,
+            code,
+            message: message.into(),
+            hint: None,
+        }
     }
     fn warn(code: &'static str, message: impl Into<String>) -> Self {
-        Diagnostic { level: Level::Warn, code, message: message.into(), hint: None }
+        Diagnostic {
+            level: Level::Warn,
+            code,
+            message: message.into(),
+            hint: None,
+        }
     }
     fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
@@ -88,7 +98,15 @@ pub fn run(
     check_errors(logger, ledger_path, &mut diagnostics);
 
     if fix {
-        let applied = apply_fixes(db_path, project_id, root, config, logger, ledger_path, &diagnostics)?;
+        let applied = apply_fixes(
+            db_path,
+            project_id,
+            root,
+            config,
+            logger,
+            ledger_path,
+            &diagnostics,
+        )?;
         if applied > 0 {
             log_fix(&conn, project_id, applied)?;
         }
@@ -114,7 +132,10 @@ pub fn has_error(diagnostics: &[Diagnostic]) -> bool {
 
 /// `level code message` per line, then `n error, m warn`.
 pub fn render(diagnostics: &[Diagnostic]) -> String {
-    let errors = diagnostics.iter().filter(|d| d.level == Level::Error).count();
+    let errors = diagnostics
+        .iter()
+        .filter(|d| d.level == Level::Error)
+        .count();
     let warns = diagnostics.len() - errors;
     let mut lines: Vec<String> = if diagnostics.is_empty() {
         vec!["ok OK no problems found".to_string()]
@@ -139,7 +160,10 @@ pub fn records(diagnostics: &[Diagnostic]) -> Vec<crate::output::Record> {
                 ("message", serde_json::Value::from(d.message.clone())),
                 (
                     "hint",
-                    d.hint.clone().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+                    d.hint
+                        .clone()
+                        .map(serde_json::Value::from)
+                        .unwrap_or(serde_json::Value::Null),
                 ),
             ])
         })
@@ -162,11 +186,10 @@ fn check_integrity(db_path: &Path, out: &mut Vec<Diagnostic>) {
 }
 
 fn check_foreign_keys(conn: &Connection, out: &mut Vec<Diagnostic>) {
-    let result: rusqlite::Result<i64> = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_foreign_key_check",
-        [],
-        |r| r.get(0),
-    );
+    let result: rusqlite::Result<i64> =
+        conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        });
     match result {
         Ok(0) => {}
         Ok(n) => out.push(
@@ -238,7 +261,8 @@ fn check_blocker_cycle(conn: &Connection, project_id: i64, out: &mut Vec<Diagnos
         let Ok(rows) = stmt.query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?))) else {
             return;
         };
-        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap_or_default()
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap_or_default()
     };
     let mut graph: HashMap<String, Vec<String>> = HashMap::new();
     for (task, blocker) in edges {
@@ -246,8 +270,11 @@ fn check_blocker_cycle(conn: &Connection, project_id: i64, out: &mut Vec<Diagnos
     }
     if let Some(cycle) = find_cycle(&graph) {
         out.push(
-            Diagnostic::error("BLOCKER_CYCLE", format!("blocker cycle: {}", cycle.join(" -> ")))
-                .with_hint("remove one blocker with: update_task blockers_remove"),
+            Diagnostic::error(
+                "BLOCKER_CYCLE",
+                format!("blocker cycle: {}", cycle.join(" -> ")),
+            )
+            .with_hint("remove one blocker with: update_task blockers_remove"),
         );
     }
 }
@@ -310,7 +337,10 @@ fn check_id_sort(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) 
         )
         .unwrap_or(0);
     if n > 0 {
-        out.push(Diagnostic::error("ID_SORT_EMPTY", format!("{n} task(s) with empty id_sort")));
+        out.push(Diagnostic::error(
+            "ID_SORT_EMPTY",
+            format!("{n} task(s) with empty id_sort"),
+        ));
     }
     // A child's `id_sort` must extend its parent's (`<parent>.<...>`).
     let mismatch: i64 = conn
@@ -347,11 +377,13 @@ fn check_sources(
         ) else {
             return;
         };
-        let Ok(rows) = stmt.query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        else {
+        let Ok(rows) = stmt.query_map(params![project_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        }) else {
             return;
         };
-        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap_or_default()
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap_or_default()
     };
     let cutoff = days_before(Utc::now(), config.stale_days as i64);
     let mut case_seen: HashSet<String> = HashSet::new();
@@ -372,14 +404,24 @@ fn check_sources(
             }
             continue;
         }
-        if missing_since.as_deref().map(|m| m < cutoff.as_str()).unwrap_or(false) {
+        if missing_since
+            .as_deref()
+            .map(|m| m < cutoff.as_str())
+            .unwrap_or(false)
+        {
             out.push(Diagnostic::warn(
                 "MISSING_SINCE_OLD",
-                format!("{file} has been missing since {}", missing_since.unwrap_or_default()),
+                format!(
+                    "{file} has been missing since {}",
+                    missing_since.unwrap_or_default()
+                ),
             ));
         }
         if fs::read(&path).is_err() {
-            out.push(Diagnostic::warn("UNREADABLE_FILE", format!("cannot read {file}")));
+            out.push(Diagnostic::warn(
+                "UNREADABLE_FILE",
+                format!("cannot read {file}"),
+            ));
         }
     }
 }
@@ -448,14 +490,20 @@ fn check_errors(logger: &Logger, ledger_path: &Path, out: &mut Vec<Diagnostic>) 
     let recent = match logger.read(Some("24h"), None, usize::MAX) {
         Ok(records) => records,
         Err(_) => {
-            out.push(Diagnostic::warn("ERROR_LOG_UNREADABLE", "cannot read the error log"));
+            out.push(Diagnostic::warn(
+                "ERROR_LOG_UNREADABLE",
+                "cannot read the error log",
+            ));
             Vec::new()
         }
     };
 
     // A panic in the last day is an error.
     if recent.iter().any(|r| r.code == "PANIC") {
-        out.push(Diagnostic::error("PANIC_SEEN", "a panic was recorded in the last 24h"));
+        out.push(Diagnostic::error(
+            "PANIC_SEEN",
+            "a panic was recorded in the last 24h",
+        ));
     }
 
     // Same code three or more times in a day.
@@ -474,7 +522,10 @@ fn check_errors(logger: &Logger, ledger_path: &Path, out: &mut Vec<Diagnostic>) 
 
     let (ledger, broken) = errors::load_ledger(ledger_path);
     if broken {
-        out.push(Diagnostic::warn("SIG_LEDGER_BROKEN", "signature ledger is unreadable"));
+        out.push(Diagnostic::warn(
+            "SIG_LEDGER_BROKEN",
+            "signature ledger is unreadable",
+        ));
     }
     let open = ledger
         .signatures
@@ -654,5 +705,7 @@ fn case_rename(path: &Path) -> Option<String> {
 
 /// The export path's parent, for reuse by callers that need it.
 pub fn export_parent(root: &Path, config: &Config) -> Option<PathBuf> {
-    crate::ops::export_path(root, config).parent().map(Path::to_path_buf)
+    crate::ops::export_path(root, config)
+        .parent()
+        .map(Path::to_path_buf)
 }

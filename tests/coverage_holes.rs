@@ -39,7 +39,19 @@ fn setup() -> (Store, tempfile::TempDir, i64) {
 
 fn add(store: &Store, pid: i64, title: &str) -> String {
     store
-        .add_task(pid, title, None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap()
         .id
 }
@@ -67,14 +79,19 @@ fn sync_moved_comment_updates_only_line() {
     git(root, &["add", "."]);
 
     let config = Config::default();
-    let plan = plan::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
+    let plan = plan::sync(
+        &store, pid, root, &config, "staged", true, false, None, false,
+    )
+    .unwrap();
     plan::commit(&store, &plan).unwrap();
 
     let line: i64 = Connection::open(root.join("t.db"))
         .unwrap()
-        .query_row("SELECT line FROM task_sources WHERE file = 'f.rs'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT line FROM task_sources WHERE file = 'f.rs'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(line, 5, "the source line must follow the comment");
     assert_eq!(store.ready_tasks(pid, 10).unwrap().len(), 1, "no new task");
@@ -104,14 +121,21 @@ fn sync_stale_below_threshold_is_not_archived() {
         .unwrap();
     // Mark it missing *now* (within the window).
     store
-        .mark_source_missing(pid, "gone.rs", &tsumugi::store::comment_hash("gone.rs", "gone"))
+        .mark_source_missing(
+            pid,
+            "gone.rs",
+            &tsumugi::store::comment_hash("gone.rs", "gone"),
+        )
         .unwrap();
 
     let out = store
         .archive_stale(pid, Path::new("/p"), &["TODO".to_string()], 14, true)
         .unwrap();
     assert_eq!(out.archived, 0, "a fresh miss must not be archived");
-    assert_eq!(store.get_task(pid, &task.id).unwrap().unwrap().status, "todo");
+    assert_eq!(
+        store.get_task(pid, &task.id).unwrap().unwrap().status,
+        "todo"
+    );
 }
 
 // import_comments: without `force`, a duplicate is skipped (not created).
@@ -174,13 +198,30 @@ fn delete_cascades_to_descendants() {
     let (store, _d, pid) = setup();
     let parent = add(&store, pid, "parent");
     store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent),
+            None,
+            None,
+        )
         .unwrap();
 
     let plan = plan::delete(&store, pid, std::slice::from_ref(&parent), true, false).unwrap();
     plan::commit(&store, &plan).unwrap();
     assert!(
-        store.get_task(pid, "1.1").unwrap().unwrap().deleted_at.is_some(),
+        store
+            .get_task(pid, "1.1")
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_some(),
         "the child must be soft-deleted too"
     );
 }
@@ -191,7 +232,19 @@ fn purge_removes_descendants() {
     let (store, _d, pid) = setup();
     let parent = add(&store, pid, "parent");
     store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent),
+            None,
+            None,
+        )
         .unwrap();
     store.soft_delete_task(pid, &parent, true).unwrap();
 
@@ -238,7 +291,10 @@ fn update_omits_unchanged_fields() {
     let plan = plan::update(&store, pid, &id, request, true).unwrap();
     match &plan {
         plan::Plan::Update(update) => {
-            assert!(update.request.title.is_none(), "unchanged title must be dropped");
+            assert!(
+                update.request.title.is_none(),
+                "unchanged title must be dropped"
+            );
             assert_eq!(update.request.priority.as_deref(), Some("high"));
             assert_eq!(update.changes.len(), 1);
         }
@@ -254,7 +310,19 @@ fn auto_archive_skips_done_without_completed_at() {
     let store = Store::new(db::connect(&path).unwrap());
     let pid = store.ensure_project("/p", None).unwrap();
     let id = store
-        .add_task(pid, "done no clock", None, Some("done"), None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "done no clock",
+            None,
+            Some("done"),
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap()
         .id;
     // Simulate an imported done task with no completion timestamp.
@@ -276,10 +344,34 @@ fn auto_archive_skips_done_without_completed_at() {
 fn merge_keep_due_preserves_original() {
     let (store, _d, pid) = setup();
     let keep = store
-        .add_task(pid, "keep", None, None, None, Some("2026-06-01"), None, &[], None, None, None)
+        .add_task(
+            pid,
+            "keep",
+            None,
+            None,
+            None,
+            Some("2026-06-01"),
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let other = store
-        .add_task(pid, "other", None, None, None, Some("2020-01-01"), None, &[], None, None, None)
+        .add_task(
+            pid,
+            "other",
+            None,
+            None,
+            None,
+            Some("2020-01-01"),
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
 
     let plan = plan::merge(
@@ -294,7 +386,12 @@ fn merge_keep_due_preserves_original() {
     .unwrap();
     plan::commit(&store, &plan).unwrap();
     assert_eq!(
-        store.get_task(pid, &keep.id).unwrap().unwrap().due.as_deref(),
+        store
+            .get_task(pid, &keep.id)
+            .unwrap()
+            .unwrap()
+            .due
+            .as_deref(),
         Some("2026-06-01"),
         "keep must not adopt the merged due"
     );

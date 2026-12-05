@@ -53,7 +53,11 @@ fn every_code_is_recorded() {
     assert_eq!(records.len(), codes.len());
     for record in &records {
         assert_eq!(record.tool, "merge_tasks");
-        assert!(codes.iter().any(|c| c.as_str() == record.code), "{}", record.code);
+        assert!(
+            codes.iter().any(|c| c.as_str() == record.code),
+            "{}",
+            record.code
+        );
     }
 }
 
@@ -117,7 +121,11 @@ fn long_message_is_truncated() {
     });
     let lines = raw_lines(&logger);
     assert_eq!(lines.len(), 1);
-    assert!(lines[0].len() <= 3500, "record was {} bytes", lines[0].len());
+    assert!(
+        lines[0].len() <= 3500,
+        "record was {} bytes",
+        lines[0].len()
+    );
     let record: errors::ErrorRecord = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(record.message.chars().count(), 501, "500 chars + ellipsis");
     assert!(record.message.ends_with('…'));
@@ -248,7 +256,12 @@ fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json
         "params": {"name": tool, "arguments": args}
     });
     writeln!(stdin, "{init}").unwrap();
-    writeln!(stdin, "{}", serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
     writeln!(stdin, "{call}").unwrap();
     drop(stdin);
     let out = child.wait_with_output().unwrap();
@@ -321,7 +334,13 @@ fn mcp_errors_tool_reads() {
     let project = tempfile::tempdir().unwrap();
     let db = project.path().join("t.db");
     let log = project.path().join("errors.log");
-    call_tool(project.path(), &db, &log, "add_task", serde_json::json!({"title": "x"}));
+    call_tool(
+        project.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "x"}),
+    );
     call_tool(
         project.path(),
         &db,

@@ -43,7 +43,17 @@ fn sync_errors_when_git_diff_fails() {
     let dir = tempfile::tempdir().unwrap(); // not a git repository
     let (store, pid) = store_in(dir.path());
     let config = Config::default();
-    let result = plan::sync(&store, pid, dir.path(), &config, "staged", true, true, None, false);
+    let result = plan::sync(
+        &store,
+        pid,
+        dir.path(),
+        &config,
+        "staged",
+        true,
+        true,
+        None,
+        false,
+    );
     assert!(result.is_err(), "git failure must surface as Err");
 }
 
@@ -62,7 +72,10 @@ fn sync_dry_run_shows_rename_and_breakdown() {
 
     let (store, pid) = store_in(root);
     let config = Config::default();
-    let plan = plan::sync(&store, pid, root, &config, "staged", true, true, None, false).unwrap();
+    let plan = plan::sync(
+        &store, pid, root, &config, "staged", true, true, None, false,
+    )
+    .unwrap();
     let text = plan::render(&plan);
     assert!(text.starts_with("dry-run"), "{text}");
     assert!(text.contains("rename: a.rs -> b.rs"), "{text}");
@@ -83,7 +96,18 @@ fn sync_dry_run_respects_paths() {
     let (store, pid) = store_in(root);
     let config = Config::default();
     let paths = vec!["src/".to_string()];
-    let plan = plan::sync(&store, pid, root, &config, "staged", true, true, Some(&paths), false).unwrap();
+    let plan = plan::sync(
+        &store,
+        pid,
+        root,
+        &config,
+        "staged",
+        true,
+        true,
+        Some(&paths),
+        false,
+    )
+    .unwrap();
     match &plan {
         Plan::Sync(sync) => {
             let new: Vec<&str> = sync
@@ -121,7 +145,10 @@ fn sync_caps_new_but_not_removed() {
     git(root, &["add", "."]);
 
     let config = Config::default();
-    let plan = plan::sync(&store, pid, root, &config, "staged", true, true, None, false).unwrap();
+    let plan = plan::sync(
+        &store, pid, root, &config, "staged", true, true, None, false,
+    )
+    .unwrap();
     match &plan {
         Plan::Sync(sync) => {
             let new = sync
@@ -156,7 +183,10 @@ fn sync_clears_missing_on_revival() {
     git(root, &["add", "."]);
 
     let config = Config::default();
-    let plan = plan::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
+    let plan = plan::sync(
+        &store, pid, root, &config, "staged", true, false, None, false,
+    )
+    .unwrap();
     match &plan {
         Plan::Sync(sync) => assert!(
             sync.cleared.contains(&("f.rs".to_string(), hash.clone())),
@@ -194,13 +224,17 @@ fn truncated_sync_warns_then_full_completes() {
         ..Config::default()
     };
 
-    let applied = tsumugi::ops::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
+    let applied = tsumugi::ops::sync(
+        &store, pid, root, &config, "staged", true, false, None, false,
+    )
+    .unwrap();
     assert!(applied.contains("comments deferred"), "{applied}");
     assert_eq!(store.ready_tasks(pid, 100).unwrap().len(), 5);
 
     // Advance the base and complete with a full scan.
     git(root, &["commit", "-qm", "big"]);
-    let full = tsumugi::ops::sync(&store, pid, root, &config, "HEAD", true, false, None, true).unwrap();
+    let full =
+        tsumugi::ops::sync(&store, pid, root, &config, "HEAD", true, false, None, true).unwrap();
     assert!(!full.contains("<..."), "{full}");
     assert_eq!(
         store.ready_tasks(pid, 100).unwrap().len(),
@@ -218,7 +252,10 @@ fn noop_sync_writes_no_activity() {
     let (store, pid) = store_in(root);
     let config = Config::default();
     // Nothing staged, so the plan is empty.
-    let out = tsumugi::ops::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
+    let out = tsumugi::ops::sync(
+        &store, pid, root, &config, "staged", true, false, None, false,
+    )
+    .unwrap();
     let _ = out;
     let sync_rows = store
         .activity(pid, None, None, 100)
@@ -244,7 +281,10 @@ fn dry_run_listing_is_capped() {
         sync_max_new: 100,
         ..Config::default()
     };
-    let text = tsumugi::ops::sync(&store, pid, root, &config, "staged", true, true, None, false).unwrap();
+    let text = tsumugi::ops::sync(
+        &store, pid, root, &config, "staged", true, true, None, false,
+    )
+    .unwrap();
     assert!(text.contains("... and 10 more"), "{text}");
 }
 
@@ -259,9 +299,22 @@ fn dry_run_and_apply_share_keys() {
 
     let (store, pid) = store_in(root);
     let config = Config::default();
-    let dry = tsumugi::ops::sync(&store, pid, root, &config, "staged", true, true, None, false).unwrap();
-    let applied = tsumugi::ops::sync(&store, pid, root, &config, "staged", true, false, None, false).unwrap();
-    for key in ["added=", "skipped_duplicate=", "skipped_tracked=", "removed=", "stale=", "truncated="] {
+    let dry = tsumugi::ops::sync(
+        &store, pid, root, &config, "staged", true, true, None, false,
+    )
+    .unwrap();
+    let applied = tsumugi::ops::sync(
+        &store, pid, root, &config, "staged", true, false, None, false,
+    )
+    .unwrap();
+    for key in [
+        "added=",
+        "skipped_duplicate=",
+        "skipped_tracked=",
+        "removed=",
+        "stale=",
+        "truncated=",
+    ] {
         assert!(dry.contains(key), "dry-run missing {key}: {dry}");
         assert!(applied.contains(key), "apply missing {key}: {applied}");
     }

@@ -26,13 +26,49 @@ fn all_eight_dry_runs_leave_db_untouched() {
         .ensure_project(dir.path().to_str().unwrap(), None)
         .unwrap();
     let keep = store
-        .add_task(pid, "keep", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "keep",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let bee = store
-        .add_task(pid, "bee", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "bee",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let gone = store
-        .add_task(pid, "gone", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "gone",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     store.soft_delete_task(pid, &gone.id, false).unwrap();
     let config = Config::default();
@@ -40,7 +76,18 @@ fn all_eight_dry_runs_leave_db_untouched() {
     let before = combined(dir.path());
 
     plan::auto_archive(&store, pid, 14, true).unwrap();
-    plan::sync(&store, pid, dir.path(), &config, "HEAD", false, true, None, true).unwrap();
+    plan::sync(
+        &store,
+        pid,
+        dir.path(),
+        &config,
+        "HEAD",
+        false,
+        true,
+        None,
+        true,
+    )
+    .unwrap();
     plan::delete(&store, pid, std::slice::from_ref(&keep.id), true, true).unwrap();
     plan::purge(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
     plan::restore(&store, pid, std::slice::from_ref(&gone.id), true, true).unwrap();
@@ -81,17 +128,65 @@ fn render_count_matches_commit_count() {
         .unwrap();
     // A parent with a child, for delete and purge.
     let parent = store
-        .add_task(pid, "parent", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "parent",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     store
-        .add_task(pid, "child", None, None, None, None, None, &[], Some(&parent.id), None, None)
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&parent.id),
+            None,
+            None,
+        )
         .unwrap();
     // A separate deleted parent with a deleted child, for restore.
     let gone = store
-        .add_task(pid, "gone", None, None, None, None, None, &[], None, None, None)
+        .add_task(
+            pid,
+            "gone",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
         .unwrap();
     store
-        .add_task(pid, "gone-child", None, None, None, None, None, &[], Some(&gone.id), None, None)
+        .add_task(
+            pid,
+            "gone-child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(&gone.id),
+            None,
+            None,
+        )
         .unwrap();
     store.soft_delete_task(pid, &gone.id, true).unwrap();
 
@@ -144,10 +239,16 @@ fn render_count_matches_commit_count() {
 fn plan_module_has_no_writer() {
     let src = include_str!("../src/plan.rs");
     assert!(!src.contains("log_event"), "plan.rs must not log");
-    assert!(!src.contains("Utc::now"), "plan.rs must not read the clock directly");
+    assert!(
+        !src.contains("Utc::now"),
+        "plan.rs must not read the clock directly"
+    );
     // The writer is isolated in apply.rs, which is the only place that logs.
     let apply = include_str!("../src/apply.rs");
-    assert!(apply.contains("log_event"), "apply.rs owns the activity log");
+    assert!(
+        apply.contains("log_event"),
+        "apply.rs owns the activity log"
+    );
     assert!(apply.contains("pub fn commit"), "commit lives in apply.rs");
 }
 
@@ -155,7 +256,10 @@ fn plan_module_has_no_writer() {
 #[test]
 fn dry_run_is_resolved_centrally() {
     let server = include_str!("../src/server.rs");
-    assert!(!server.contains("!apply"), "server must not derive dry-run from apply");
+    assert!(
+        !server.contains("!apply"),
+        "server must not derive dry-run from apply"
+    );
     assert!(server.contains("resolve_dry_run"));
 }
 

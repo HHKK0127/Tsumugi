@@ -7,10 +7,7 @@ fn rec(id: &str, title: &str, due: Option<&str>) -> output::Record {
     output::record(vec![
         ("id", Value::from(id)),
         ("title", Value::from(title)),
-        (
-            "due",
-            due.map(Value::from).unwrap_or(Value::Null),
-        ),
+        ("due", due.map(Value::from).unwrap_or(Value::Null)),
     ])
 }
 
@@ -26,7 +23,12 @@ fn json_is_stable_and_ordered() {
     assert_eq!(value["total"], 2);
     assert_eq!(value["truncated"], false);
     // Key order: id, title, due (declaration order).
-    let keys: Vec<&str> = value["records"][0].as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = value["records"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(keys, vec!["id", "title", "due"]);
 }
 
@@ -37,7 +39,12 @@ fn fields_project_and_validate() {
     let fields = vec!["id".to_string(), "title".to_string()];
     let text = output::render(Mode::Json, &records, 1, false, &fields);
     let value: Value = serde_json::from_str(&text).unwrap();
-    let keys: Vec<&str> = value["records"][0].as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = value["records"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(keys, vec!["id", "title"]);
     let err = output::validate_fields(&["nope".to_string()], &["id", "title"]).unwrap_err();
     assert_eq!(err.0, "UNKNOWN_FIELD");
@@ -62,7 +69,8 @@ fn jsonl_summary_has_total() {
 // M5-5: json errors are a single envelope.
 #[test]
 fn json_error_envelope() {
-    let text = output::render_error(Mode::Json, "BLOCKED", "blocked by #2", Some("use force")).unwrap();
+    let text =
+        output::render_error(Mode::Json, "BLOCKED", "blocked by #2", Some("use force")).unwrap();
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["v"], 1);
     assert_eq!(value["error"]["code"], "BLOCKED");
@@ -74,9 +82,18 @@ fn json_error_envelope() {
 // M5-6: conflicting modes.
 #[test]
 fn mode_conflict() {
-    assert_eq!(output::resolve_mode(true, true, false).unwrap_err(), "OUTPUT_MODE_CONFLICT");
-    assert_eq!(output::resolve_mode(false, false, true).unwrap(), Mode::Porcelain);
-    assert_eq!(output::resolve_mode(false, false, false).unwrap(), Mode::Default);
+    assert_eq!(
+        output::resolve_mode(true, true, false).unwrap_err(),
+        "OUTPUT_MODE_CONFLICT"
+    );
+    assert_eq!(
+        output::resolve_mode(false, false, true).unwrap(),
+        Mode::Porcelain
+    );
+    assert_eq!(
+        output::resolve_mode(false, false, false).unwrap(),
+        Mode::Default
+    );
 }
 
 // M5-7: null is explicit, never omitted.
@@ -140,4 +157,3 @@ fn args_keys_are_sorted() {
     let normalized = tsumugi::errors::normalize_args(&args).unwrap().json;
     assert_eq!(normalized, r#"{"code":"X","limit":5,"title":"t"}"#);
 }
-

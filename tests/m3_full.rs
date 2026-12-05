@@ -37,7 +37,18 @@ fn sync_plan(
     dry: bool,
     paths: Option<&[String]>,
 ) -> Plan {
-    plan::sync(store, pid, root, config, from, from_explicit, dry, paths, true).unwrap()
+    plan::sync(
+        store,
+        pid,
+        root,
+        config,
+        from,
+        from_explicit,
+        dry,
+        paths,
+        true,
+    )
+    .unwrap()
 }
 
 // M3-1: `--full --paths src/` leaves out-of-scope `missing_since` untouched.
@@ -47,14 +58,25 @@ fn full_scoped_paths_do_not_touch_out_of_scope_missing() {
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/a.rs"), "// TODO: a\n").unwrap();
     // Two tracked sources; only `src/a.rs` is inside the scope.
-    store.add_comment_task(pid, "src/a.rs", 1, "TODO", "a").unwrap();
+    store
+        .add_comment_task(pid, "src/a.rs", 1, "TODO", "a")
+        .unwrap();
     store
         .add_comment_task(pid, "other/b.rs", 1, "TODO", "b")
         .unwrap();
 
     let config = Config::default();
     let scope = vec!["src/".to_string()];
-    let plan = sync_plan(&store, pid, dir.path(), &config, "HEAD", false, false, Some(&scope));
+    let plan = sync_plan(
+        &store,
+        pid,
+        dir.path(),
+        &config,
+        "HEAD",
+        false,
+        false,
+        Some(&scope),
+    );
     plan::commit(&store, &plan).unwrap();
 
     let conn = Connection::open(dir.path().join("t.db")).unwrap();
@@ -73,7 +95,10 @@ fn full_scoped_paths_do_not_touch_out_of_scope_missing() {
         )
         .unwrap();
     assert!(other.is_none(), "out-of-scope source must be untouched");
-    assert!(src.is_none(), "in-scope source that was seen is not missing");
+    assert!(
+        src.is_none(),
+        "in-scope source that was seen is not missing"
+    );
 }
 
 // M3-2: the scan completes (seen = 300) while only `new` is capped at 200.
@@ -81,8 +106,11 @@ fn full_scoped_paths_do_not_touch_out_of_scope_missing() {
 fn full_scan_caps_new_only() {
     let (store, dir, pid) = setup();
     for i in 0..300 {
-        std::fs::write(dir.path().join(format!("f{i:03}.rs")), format!("// TODO: item {i}\n"))
-            .unwrap();
+        std::fs::write(
+            dir.path().join(format!("f{i:03}.rs")),
+            format!("// TODO: item {i}\n"),
+        )
+        .unwrap();
     }
     let config = Config {
         sync_max_new: 200,
@@ -112,8 +140,11 @@ fn full_scan_caps_new_only() {
 fn full_scan_order_is_stable() {
     let (store, dir, pid) = setup();
     for i in 0..250 {
-        std::fs::write(dir.path().join(format!("f{i:03}.rs")), format!("// TODO: item {i}\n"))
-            .unwrap();
+        std::fs::write(
+            dir.path().join(format!("f{i:03}.rs")),
+            format!("// TODO: item {i}\n"),
+        )
+        .unwrap();
     }
     let config = Config {
         sync_max_new: 100,
@@ -127,7 +158,11 @@ fn full_scan_order_is_stable() {
             other => panic!("unexpected {other:?}"),
         }
     };
-    assert_eq!(paths(&first), paths(&second), "same tree must truncate the same set");
+    assert_eq!(
+        paths(&first),
+        paths(&second),
+        "same tree must truncate the same set"
+    );
 }
 
 // M3-4: `--full` overrides an explicitly given `from` (any value) and warns.
@@ -160,7 +195,9 @@ fn full_overrides_from_with_warning() {
 fn full_dry_run_writes_nothing() {
     let (store, dir, pid) = setup();
     std::fs::write(dir.path().join("a.rs"), "// TODO: a\n").unwrap();
-    store.add_comment_task(pid, "gone.rs", 1, "TODO", "gone").unwrap();
+    store
+        .add_comment_task(pid, "gone.rs", 1, "TODO", "gone")
+        .unwrap();
     let config = Config::default();
 
     let before = combined(dir.path());
@@ -191,11 +228,15 @@ fn full_scan_skips_ignored_dirs() {
     match &plan {
         Plan::Sync(sync) => {
             assert!(
-                sync.seen.iter().all(|(file, _)| !file.contains("node_modules")),
+                sync.seen
+                    .iter()
+                    .all(|(file, _)| !file.contains("node_modules")),
                 "ignored dirs must not be seen"
             );
             assert!(
-                sync.comments.iter().all(|c| !c.path.contains("node_modules")),
+                sync.comments
+                    .iter()
+                    .all(|c| !c.path.contains("node_modules")),
                 "ignored dirs must not create tasks"
             );
         }
@@ -225,7 +266,10 @@ fn full_scan_excludes_unreadable_files_from_missing() {
     if std::fs::read_to_string(&secret).is_ok() {
         return;
     }
-    assert!(text.contains("removed=0"), "unreadable source must not be missing: {text}");
+    assert!(
+        text.contains("removed=0"),
+        "unreadable source must not be missing: {text}"
+    );
     assert!(text.contains("unreadable file"), "{text}");
 
     // Restore permissions so the temp dir can be cleaned up.

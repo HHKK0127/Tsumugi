@@ -135,9 +135,11 @@ fn parse_query(query: &str) -> ViewQuery {
     let mut parsed = ViewQuery::default();
     for token in query.split_whitespace() {
         if let Some(v) = token.strip_prefix("status:") {
-            parsed
-                .statuses
-                .extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_lowercase()));
+            parsed.statuses.extend(
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_lowercase()),
+            );
         } else if let Some(v) = token.strip_prefix("tag:") {
             parsed.tags.extend(
                 v.split(',')
@@ -224,11 +226,7 @@ fn matches_query(
     for flag in &query.flags {
         match flag.as_str() {
             "overdue" => {
-                let overdue = task
-                    .due
-                    .as_deref()
-                    .map(|d| d < today)
-                    .unwrap_or(false);
+                let overdue = task.due.as_deref().map(|d| d < today).unwrap_or(false);
                 if !overdue {
                     return Ok(false);
                 }

@@ -79,7 +79,11 @@ pub fn validate_fields(fields: &[String], valid: &[&str]) -> Result<(), (String,
 
 /// Apply `--limit` / `--offset`, returning the slice, the full total, and
 /// whether the returned slice is smaller than `total`.
-pub fn paginate(records: Vec<Record>, limit: Option<usize>, offset: Option<usize>) -> (Vec<Record>, usize, bool) {
+pub fn paginate(
+    records: Vec<Record>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> (Vec<Record>, usize, bool) {
     let total = records.len();
     let offset = offset.unwrap_or(0);
     let mut slice: Vec<Record> = records.into_iter().skip(offset).collect();
@@ -113,7 +117,13 @@ pub fn render(
         Mode::Json => {
             let projected: Vec<Record> = records
                 .iter()
-                .map(|r| if fields.is_empty() { r.clone() } else { project(r, fields) })
+                .map(|r| {
+                    if fields.is_empty() {
+                        r.clone()
+                    } else {
+                        project(r, fields)
+                    }
+                })
                 .collect();
             let mut root = Map::new();
             root.insert("v".to_string(), Value::from(VERSION));
@@ -129,7 +139,11 @@ pub fn render(
             let mut lines: Vec<String> = records
                 .iter()
                 .map(|r| {
-                    let projected = if fields.is_empty() { r.clone() } else { project(r, fields) };
+                    let projected = if fields.is_empty() {
+                        r.clone()
+                    } else {
+                        project(r, fields)
+                    };
                     let mut with_v = Map::new();
                     with_v.insert("v".to_string(), Value::from(VERSION));
                     for (k, val) in projected {
@@ -148,7 +162,10 @@ pub fn render(
         }
         Mode::Porcelain => {
             let columns: Vec<String> = if fields.is_empty() {
-                records.first().map(|r| r.keys().cloned().collect()).unwrap_or_default()
+                records
+                    .first()
+                    .map(|r| r.keys().cloned().collect())
+                    .unwrap_or_default()
             } else {
                 fields.to_vec()
             };
