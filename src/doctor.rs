@@ -128,26 +128,22 @@ pub fn render(diagnostics: &[Diagnostic]) -> String {
     lines.join("\n")
 }
 
-/// One JSON object per line (each carries `level` and `code`).
-pub fn render_json(diagnostics: &[Diagnostic]) -> String {
-    let source = if diagnostics.is_empty() {
-        vec![Diagnostic { level: Level::Warn, code: "OK", message: "no problems found".into(), hint: None }]
-    } else {
-        diagnostics.to_vec()
-    };
-    source
+/// The diagnostics as ordered output records (for the M5 json/jsonl modes).
+pub fn records(diagnostics: &[Diagnostic]) -> Vec<crate::output::Record> {
+    diagnostics
         .iter()
         .map(|d| {
-            serde_json::json!({
-                "level": d.level.as_str(),
-                "code": d.code,
-                "message": d.message,
-                "hint": d.hint,
-            })
-            .to_string()
+            crate::output::record(vec![
+                ("level", serde_json::Value::from(d.level.as_str())),
+                ("code", serde_json::Value::from(d.code)),
+                ("message", serde_json::Value::from(d.message.clone())),
+                (
+                    "hint",
+                    d.hint.clone().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+                ),
+            ])
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
 }
 
 // ---------------------------------------------------------------------- //

@@ -467,17 +467,19 @@ fn is_secret_key(key: &str) -> bool {
 }
 
 /// Serialise tool arguments for storage: real values (so the record can be
-/// replayed), secret keys redacted, long strings cut to 80 chars.
+/// replayed), secret keys redacted, long strings cut to 80 chars. Keys are
+/// emitted sorted so a log line is byte-stable regardless of JSON key order.
 pub fn normalize_args(args: &serde_json::Value) -> Option<NormalizedArgs> {
     let serde_json::Value::Object(map) = args else {
         return None;
     };
     let mut truncated = false;
-    let mut out = serde_json::Map::new();
+    let mut out: std::collections::BTreeMap<String, serde_json::Value> =
+        std::collections::BTreeMap::new();
     for (key, value) in map {
         out.insert(key.clone(), normalize_arg_value(key, value, &mut truncated));
     }
-    serde_json::to_string(&serde_json::Value::Object(out))
+    serde_json::to_string(&out)
         .ok()
         .map(|json| NormalizedArgs { json, truncated })
 }
@@ -506,11 +508,12 @@ fn normalize_arg_value(
                 .collect(),
         ),
         serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::new();
+            let mut out: std::collections::BTreeMap<String, serde_json::Value> =
+                std::collections::BTreeMap::new();
             for (k, v) in map {
                 out.insert(k.clone(), normalize_arg_value(k, v, truncated));
             }
-            serde_json::Value::Object(out)
+            serde_json::to_value(out).unwrap_or(serde_json::Value::Null)
         }
         other => other.clone(),
     }

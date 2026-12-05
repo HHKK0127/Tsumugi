@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned so CI and contributors build with the same compiler we test against.
+# MSRV is declared in Cargo.toml (`rust-version`); this pins the *dev* toolchain.
+channel = "1.94.1"
+components = ["rustfmt", "clippy"]

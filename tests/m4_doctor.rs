@@ -250,20 +250,25 @@ fn all_checks_run_and_report_together() {
     assert!(found.contains(&"MERGED_INTO_SELF"), "{found:?}");
 }
 
-// M4-9: --json emits one object per line with level and code.
+// M4-9 / M5-12: --jsonl emits one object per line, then a summary.
 #[test]
-fn json_output_is_line_delimited() {
+fn jsonl_is_line_delimited_with_summary() {
     let f = healthy();
     set_id_sort_empty(&f.db);
-    let text = doctor::render_json(&diagnose(&f, false));
-    let mut seen = false;
-    for line in text.lines() {
+    let diagnostics = diagnose(&f, false);
+    let records = doctor::records(&diagnostics);
+    let total = records.len();
+    let text = tsumugi::output::render(tsumugi::output::Mode::Jsonl, &records, total, false, &[]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() >= 2, "at least one record + summary");
+    for line in &lines[..lines.len() - 1] {
         let value: serde_json::Value = serde_json::from_str(line).unwrap();
         assert!(value.get("level").is_some(), "{line}");
         assert!(value.get("code").is_some(), "{line}");
-        seen = true;
     }
-    assert!(seen);
+    let summary: serde_json::Value = serde_json::from_str(lines[lines.len() - 1]).unwrap();
+    assert_eq!(summary["summary"], true);
+    assert_eq!(summary["total"], total);
 }
 
 // M4-8: doctor runs while the server holds the database.

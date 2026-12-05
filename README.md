@@ -7,6 +7,11 @@ MCP-capable agent (OpenCode, Cursor, Claude Desktop, …) can drive through tool
 Written in **Rust** (`rmcp` + `rusqlite` bundled). The MCP namespace is **`todo`**
 (unchanged), so `tools["todo"].add_task` keeps working.
 
+**Why**: an agent that works across many sessions forgets what it decided. A single
+SQLite ledger — plus a read-only Markdown export — keeps that context durable,
+suppresses duplicate tasks, and enforces dependency order so an agent can ask
+"what is ready?" and trust the answer.
+
 <!-- LANG:JA -->
 ## 概要（日本語）
 
@@ -18,12 +23,39 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 - **楽観ロック**: 各タスクが `version` を持ち、`update_task` の `expected_version` で競合を検出
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`purge=true`/`purge_task` で物理削除、`restore_task` で復元
 - **プロジェクト自動判定**: `--root` > `TSUMUGI_PROJECT` > マーカー探索 > 設定の既定値 > cwd（ホーム分裂を回避）
-- **MCPツール（18個）**: `add_task` / `add_subtask` / `list_tasks` / `get_active_tasks` / `start_task` /
+- **MCPツール（30個）**: `add_task` / `add_subtask` / `list_tasks` / `get_active_tasks` / `start_task` /
   `complete_task` / `archive_task` / `unarchive_task` / `update_task` / `delete_task` / `restore_task` /
-  `purge_task` / `add_note` / `import_comments` / `stats` / `project_info` / `list_projects` / `use_project`
+  `purge_task` / `add_note` / `ready` / `stats` / `find_duplicates` / `merge_tasks` / `sync_comments` /
+  `import_comments` / `activity` / `views` / `export_markdown` / `import_markdown` / `project_info` /
+  `list_projects` / `use_project` / `hook_install` / `auto_archive` / `errors` など（`server.rs` 参照）
 - **ページングと出力形式**: `list_tasks` / `get_active_tasks` / `stats` は `limit`（既定50、0で無制限）と
   `offset`、`format:"json"` に対応
 - **完了理由**: `complete_task` の `reason?`。`config.require_reason=true` で空を拒否
+
+### 安全機構
+
+エージェントに書かせる前提で、壊さない・戻せることを優先しています。
+
+- **dry-run が既定**: 変更系ツールは `dry_run`（または `apply=false`）で「何が起きるか」だけを返す。`apply` を持つツールは `apply` を維持し、`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
+- **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
+- **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`restore_task` で復元、`purge` は明示したときだけ物理削除（`force` なしでは論理削除済みのみ）
+- **マイグレーション前バックアップ**: スキーマ更新前に `VACUUM INTO` で退避。失敗時は自動で復元（`migrate` は終了コード2で停止）
+- **`doctor`**: 読み取り専用の診断（整合性・FK・孤児ソース・ブロッカー循環・古い merged/deleted など）。`--fix` は安全な4項目のみ（`id_sort` 補填・自己マージの NULL 化・署名台帳の再生成・`missing_since` 再計算）。孤立ソース削除・循環解消・FK 修復は**提案のみ**
+- **エラーログ**: DB とは別ファイル（`$XDG_DATA_HOME/tsumugi/errors.log`）に JSONL で記録。`triage` で署名集約、`replay` で再現、`triage resolve --test` で再発防止テストを紐付け
+- **フックの排他**: pre-commit フックは `<db>.hook.lock` を `flock` で取得して直列化（既定10秒、`TSUMUGI_HOOK_LOCK_TIMEOUT` で変更）。取得失敗はコミットを止めない（`exit 0`）
+
+### 非目標
+
+- Web UI / デーモン常駐
+- 図（graph）からの編集
+- プロジェクトを跨ぐ `blocks`、`duplicates` 関係
+- HTML 形式のグラフ
+- Jira / リモート同期
+
+### ドキュメント
+
+- `docs/backlog.md` — 仕様・バックログ（M1〜M11）
+- `docs/schema.md` — スキーマとマイグレーションの記録
 
 ### 旧 `opencode-todo` からの移行
 
@@ -49,7 +81,7 @@ cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
     "servers": {
       "todo": {
         "type": "local",
-        "command": ["/home/hirokikogarumai/.local/bin/tsumugi"],
+        "command": ["/absolute/path/to/tsumugi"],
         "codemode": true
       }
     }
@@ -74,10 +106,12 @@ cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 
 ## 生成物とドキュメント
 
-- タスクの生成物は **`docs/todo.md`**（`config.export_path` で変更可）。**手書きの散文を置かないでください** — 次回 `export` で消えます。
+- タスクの生成物は **`docs/todo.md`**（`config.export_path` で変更可、`.gitignore` 済み）。**手書きの散文を置かないでください** — 次回 `export` で消えます。
 - 手書きのメモは `docs/backlog.md` / `docs/schema.md` に置きます。
-- Windows で `core.autocrlf=true` の場合は `.gitattributes` に `docs/todo.md text eol=lf` を登録してください。
-- 既知の制約: `gid` 上限（12）に達すると ID のゼロ埋めを外し右寄せのみになります（HTML 等幅が崩れうる）。
+- 改行は `.gitattributes`（`* text=auto eol=lf`、`docs/todo.md text eol=lf`）で LF に正規化しています。
+- 既知の制約:
+  - `gid` 上限（12）に達すると ID のゼロ埋めを外し右寄せのみになります（HTML 等幅が崩れうる）。
+  - `docs/todo.md` は生成物です（手編集は次回 `export` で失われます）。
 
 ## 開発
 
@@ -112,10 +146,12 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
   `purge=true` / `purge_task` removes permanently.
 - **Project resolution**: `--root` > `TSUMUGI_PROJECT` > nearest marker dir > configured
   default > cwd (prevents the "home split").
-- **MCP tools (18)**: `add_task`, `add_subtask`, `list_tasks`, `get_active_tasks`,
+- **MCP tools (30)**: `add_task`, `add_subtask`, `list_tasks`, `get_active_tasks`,
   `start_task`, `complete_task`, `archive_task`, `unarchive_task`, `update_task`,
-  `delete_task`, `restore_task`, `purge_task`, `add_note`, `import_comments`,
-  `stats`, `project_info`, `list_projects`, `use_project`.
+  `delete_task`, `restore_task`, `purge_task`, `add_note`, `ready`, `stats`,
+  `find_duplicates`, `merge_tasks`, `sync_comments`, `import_comments`, `activity`,
+  `views`, `export_markdown`, `import_markdown`, `project_info`, `list_projects`,
+  `use_project`, `hook_install`, `auto_archive`, `errors` (see `server.rs`).
 - **Paging & formats**: `limit` / `offset` / `format:"json"` on `list_tasks`,
   `get_active_tasks`, `stats`.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.
@@ -142,21 +178,46 @@ src/
   lib.rs         # crate root
   config.rs      # paths (new + legacy) + JSON config
   legacy.rs      # one-time migration from opencode-todo
+  migrate.rs     # backup / restore / lock around migrations
   db.rs          # SQLite connection + pragmas
-  migrations.rs  # user_version migrations
+  migrations.rs  # user_version migrations (v1..v7)
   models.rs      # enums and data structures
   project.rs     # project-root resolution
   store.rs       # task read/write operations
   plan.rs        # pure dry-run plans (build + render + summary)
   apply.rs       # the single writer: applies a Plan
+  ops.rs         # shared CLI/MCP operations (sync, export, views)
+  doctor.rs      # read-only diagnostics + safe --fix
+  errors.rs      # persistent error log, signatures, triage
+  output.rs      # output contract (json / jsonl / porcelain, fields)
   comments.rs    # TODO/FIXME scanner
   hash.rs        # dependency-free SHA-1
   formatting.rs  # Markdown rendering
+  export.rs      # Markdown export (format 2)
+  similarity.rs  # duplicate detection
+  hooks.rs       # pre-commit hook (flock-serialized)
   server.rs      # MCP tools + handler
 tests/
   integration.rs # store + migrations + scanner tests
+  plan_*.rs      # per-tool Plan/dry-run suites
+  m2_hooks.rs    # hook flock
+  m3_full.rs     # sync --full
+  m4_doctor.rs   # doctor
+  m5_output.rs   # output contract
+  m10_errors.rs  # error log
+  m11_triage.rs  # triage / replay
+  golden.rs      # golden fixtures
 ```
 
 ## License
 
-MIT
+Dual-licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this work, as defined in the Apache-2.0 license, shall be
+dual-licensed as above, without any additional terms or conditions.

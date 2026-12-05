@@ -3,3 +3,5 @@
 *.db-wal
 *.db-shm
 __pycache__/
+# The Markdown export is a generated artifact (see README).
+/docs/todo.md

@@ -77,18 +77,16 @@ pub fn validate_fields(fields: &[String], valid: &[&str]) -> Result<(), (String,
     Ok(())
 }
 
-/// Apply `--limit` / `--offset`, returning the slice and the total/truncated.
+/// Apply `--limit` / `--offset`, returning the slice, the full total, and
+/// whether the returned slice is smaller than `total`.
 pub fn paginate(records: Vec<Record>, limit: Option<usize>, offset: Option<usize>) -> (Vec<Record>, usize, bool) {
     let total = records.len();
     let offset = offset.unwrap_or(0);
     let mut slice: Vec<Record> = records.into_iter().skip(offset).collect();
-    let mut truncated = offset > 0;
     if let Some(limit) = limit {
-        if slice.len() > limit {
-            slice.truncate(limit);
-            truncated = true;
-        }
+        slice.truncate(limit);
     }
+    let truncated = slice.len() < total;
     (slice, total, truncated)
 }
 
@@ -154,7 +152,12 @@ pub fn render(
             } else {
                 fields.to_vec()
             };
-            let escape = |s: &str| s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+            let escape = |s: &str| {
+                s.replace('\\', "\\\\")
+                    .replace('\t', "\\t")
+                    .replace('\r', "\\r")
+                    .replace('\n', "\\n")
+            };
             records
                 .iter()
                 .map(|r| {

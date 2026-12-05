@@ -98,20 +98,46 @@ fn porcelain_columns_and_escaping() {
     assert_eq!(text, "1\ta\\tb");
 }
 
-// M5-9: limit / offset drive total and truncated.
+// M5-14: carriage returns are escaped in porcelain.
 #[test]
-fn paginate_reports_total_and_truncated() {
-    let records = vec![rec("1", "a", None), rec("2", "b", None), rec("3", "c", None)];
-    let (slice, total, truncated) = output::paginate(records.clone(), Some(2), None);
-    assert_eq!(total, 3);
-    assert_eq!(slice.len(), 2);
-    assert!(truncated);
-    let (slice, total, truncated) = output::paginate(records.clone(), None, Some(1));
-    assert_eq!(total, 3);
-    assert_eq!(slice.len(), 2);
-    assert!(truncated);
-    let (slice, total, truncated) = output::paginate(records, Some(10), None);
-    assert_eq!(total, 3);
-    assert_eq!(slice.len(), 3);
-    assert!(!truncated);
+fn porcelain_escapes_carriage_return() {
+    let records = vec![output::record(vec![
+        ("id", Value::from("1")),
+        ("title", Value::from("a\rb")),
+    ])];
+    let text = output::render(Mode::Porcelain, &records, 1, false, &[]);
+    assert_eq!(text, "1\ta\\rb");
 }
+
+// M5-15: offset + limit still report the full total.
+#[test]
+fn offset_and_limit_report_full_total() {
+    let records: Vec<output::Record> = (0..20).map(|i| rec(&i.to_string(), "x", None)).collect();
+    let (slice, total, truncated) = output::paginate(records, Some(5), Some(10));
+    assert_eq!(total, 20);
+    assert_eq!(slice.len(), 5);
+    assert!(truncated);
+    let text = output::render(Mode::Json, &slice, total, truncated, &[]);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["total"], 20);
+    assert_eq!(value["truncated"], true);
+}
+
+// M5-16: the jsonl summary always carries `summary:true`.
+#[test]
+fn summary_line_is_flagged() {
+    let records = vec![rec("1", "a", None)];
+    let text = output::render(Mode::Jsonl, &records, 1, false, &[]);
+    let last = text.lines().last().unwrap();
+    let value: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(value["summary"], true);
+}
+
+// M5-13: stored args keys are sorted (byte-stable across preserve_order).
+#[test]
+fn args_keys_are_sorted() {
+    let args = serde_json::json!({"title": "t", "limit": 5, "code": "X"});
+    let normalized = tsumugi::errors::normalize_args(&args).unwrap().json;
+    assert_eq!(normalized, r#"{"code":"X","limit":5,"title":"t"}"#);
+}
+

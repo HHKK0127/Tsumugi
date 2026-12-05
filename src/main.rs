@@ -137,9 +137,24 @@ enum Command {
         /// Apply the safe repairs (id_sort, self-merge, ledger, missing_since).
         #[arg(long)]
         fix: bool,
-        /// Print one JSON object per diagnostic.
+        /// Single JSON object.
         #[arg(long)]
         json: bool,
+        /// One JSON object per line, ending with a summary.
+        #[arg(long)]
+        jsonl: bool,
+        /// Tab-separated fixed columns.
+        #[arg(long)]
+        porcelain: bool,
+        /// Select/order columns (comma separated).
+        #[arg(long, value_delimiter = ',')]
+        fields: Vec<String>,
+        /// Maximum number of diagnostics.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Skip this many diagnostics.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
 }
 
@@ -154,12 +169,24 @@ struct TriageArgs {
     /// Only this tool.
     #[arg(long)]
     tool: Option<String>,
-    /// Print JSON.
+    /// Single JSON object.
     #[arg(long)]
     json: bool,
+    /// One JSON object per line, ending with a summary.
+    #[arg(long)]
+    jsonl: bool,
+    /// Tab-separated fixed columns.
+    #[arg(long)]
+    porcelain: bool,
+    /// Select/order columns (comma separated).
+    #[arg(long, value_delimiter = ',')]
+    fields: Vec<String>,
     /// Maximum number of signatures.
     #[arg(long, default_value_t = 30)]
     limit: usize,
+    /// Skip this many signatures.
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
     #[command(subcommand)]
     action: Option<TriageAction>,
 }
@@ -409,7 +436,15 @@ fn run_command(
         }
         Command::Triage(args) => run_triage(args, db_path)?,
         Command::Replay { sig, apply } => run_replay(&sig, apply, db_path)?,
-        Command::Doctor { fix, json } => run_doctor(fix, json, root_override, db_path)?,
+        Command::Doctor {
+            fix,
+            json,
+            jsonl,
+            porcelain,
+            fields,
+            limit,
+            offset,
+        } => run_doctor(fix, json, jsonl, porcelain, fields, limit, offset, root_override, db_path)?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
     Ok(())
@@ -422,22 +457,39 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
     let ledger_path = errors::signatures_path();
     match args.action {
         None => {
+            use tsumugi::output::{self, Mode};
+            // Fetch everything, then page here so `total` is the real count.
             let options = errors::TriageOptions {
                 since: args.since,
                 code: args.code,
                 tool: args.tool,
-                limit: args.limit,
+                limit: 0,
             };
             let (list, recovered) = errors::triage(&logger, &ledger_path, &options)?;
             if recovered {
                 eprintln!("warn: signature ledger was unreadable; regenerated");
             }
-            if args.json {
-                for entry in &list {
-                    println!("{}", serde_json::to_string(entry)?);
-                }
+            let mode = match output::resolve_mode(args.json, args.jsonl, args.porcelain) {
+                Ok(mode) => mode,
+                Err(code) => emit_output_error(args.json || args.jsonl, &code, "choose one output mode", None),
+            };
+            let valid = ["sig", "count", "last_seen", "code", "tool", "message"];
+            if let Err((code, hint)) = output::validate_fields(&args.fields, &valid) {
+                emit_output_error(mode.is_json_like(), &code, "unknown field", Some(&hint));
+            }
+            if mode == Mode::Default {
+                let limited: Vec<_> = list
+                    .iter()
+                    .skip(args.offset)
+                    .take(args.limit)
+                    .cloned()
+                    .collect();
+                println!("{}", errors::render_triage(&limited));
             } else {
-                println!("{}", errors::render_triage(&list));
+                let records: Vec<output::Record> = list.iter().map(signature_record).collect();
+                let (slice, total, truncated) =
+                    output::paginate(records, Some(args.limit), Some(args.offset));
+                println!("{}", output::render(mode, &slice, total, truncated, &args.fields));
             }
         }
         Some(TriageAction::Show { sig, json }) => {
@@ -524,6 +576,19 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
     Ok(())
 }
 
+/// A signature as an ordered output record.
+fn signature_record(entry: &tsumugi::errors::Signature) -> tsumugi::output::Record {
+    use serde_json::Value;
+    tsumugi::output::record(vec![
+        ("sig", Value::from(entry.sig.clone())),
+        ("count", Value::from(entry.count)),
+        ("last_seen", Value::from(entry.last_seen.clone())),
+        ("code", Value::from(entry.code.clone())),
+        ("tool", Value::from(entry.tool.clone())),
+        ("message", Value::from(entry.message.clone())),
+    ])
+}
+
 /// Print a structured or plain output-contract error, then exit 1.
 fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&str>) -> ! {
     if json_like {
@@ -547,13 +612,20 @@ fn doctor_text(db: &Path, root: &Path, config: &Config) -> String {    let logge
     }
 }
 
-/// `doctor [--fix] [--json]`.
+/// `doctor [--fix] [--json|--jsonl|--porcelain] [--fields] [--limit] [--offset]`.
+#[allow(clippy::too_many_arguments)]
 fn run_doctor(
     fix: bool,
     json: bool,
+    jsonl: bool,
+    porcelain: bool,
+    fields: Vec<String>,
+    limit: Option<usize>,
+    offset: usize,
     root_override: Option<&str>,
     db_path: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    use tsumugi::output::{self, Mode};
     let db = db_path.unwrap_or_else(config::db_path);
     let config = Config::load();
     let cwd = std::env::current_dir()?;
@@ -562,10 +634,21 @@ fn run_doctor(
     let logger = tsumugi::errors::Logger::from_env();
     let ledger = tsumugi::errors::signatures_path();
     let diagnostics = tsumugi::doctor::run(&db, &root, &config, &logger, &ledger, fix)?;
-    if json {
-        println!("{}", tsumugi::doctor::render_json(&diagnostics));
-    } else {
+
+    let mode = match output::resolve_mode(json, jsonl, porcelain) {
+        Ok(mode) => mode,
+        Err(code) => emit_output_error(json || jsonl, &code, "choose one output mode", None),
+    };
+    let valid = ["level", "code", "message", "hint"];
+    if let Err((code, hint)) = output::validate_fields(&fields, &valid) {
+        emit_output_error(mode.is_json_like(), &code, "unknown field", Some(&hint));
+    }
+    if mode == Mode::Default {
         println!("{}", tsumugi::doctor::render(&diagnostics));
+    } else {
+        let records = tsumugi::doctor::records(&diagnostics);
+        let (slice, total, truncated) = output::paginate(records, limit, Some(offset));
+        println!("{}", output::render(mode, &slice, total, truncated, &fields));
     }
     if tsumugi::doctor::has_error(&diagnostics) {
         std::process::exit(1);
