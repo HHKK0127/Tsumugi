@@ -1609,12 +1609,15 @@ impl TodoServer {
 #[tool_handler(
     name = "opencode-todo",
     version = "0.1.0",
-    instructions = "Persistent, project-scoped TODO tracking backed by SQLite. \
-        Use add_task/list_tasks/get_active_tasks/complete_task to manage work, \
-        archive_task/unarchive_task to file tasks away, and \
-        delete_task/restore_task/purge_task for soft delete and recovery. \
-        update_task accepts expected_version for optimistic locking. \
-        Tasks live under the current project; call project_info to see which one."
+    instructions = "Persistent, project-scoped TODO tracking backed by SQLite.\n\
+        - ids are opaque: read them from a list_tasks/get_active_tasks result, never guess.\n\
+        - Mutations: dry-run first, read the diff, then apply. A `dry_run` that\n\
+          conflicts with `apply` is rejected.\n\
+        - Blocked work: the error names the blocker(s); pass force=true only when intended.\n\
+        - Pick work with `ready`, then start_task. complete_task may require a reason.\n\
+        - update_task takes expected_version for optimistic locking.\n\
+        - Tasks live under the current project; call project_info to see which one.\n\
+        - Full tool/CLI details: run `tsumugi --help`."
 )]
 impl ServerHandler for TodoServer {
     /// Wrap the generated dispatch so every failure is persisted exactly once

@@ -1,5 +1,51 @@
 # Agent notes — tsumugi
 
+Developer-facing rules for agents working **in** this repository. Consumer
+agents that drive the MCP server get their guidance from the `instructions`
+field in `src/server.rs`, not from this file. Keep this file to prohibitions and
+pointers; do not transcribe the spec (it will rot).
+
+## Build & verify
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test
+cargo run -- doctor --deep      # read-only invariant checks (slower)
+```
+
+Do not push until CI is green. The only exception is a CI-repair commit on its
+own.
+
+## Before you touch
+
+- `src/plan.rs` computes what would happen and writes nothing; it must not log
+  or touch the filesystem. A timestamp that the result depends on is captured
+  **once** and carried as data (`auto_archive` does this), never read twice.
+- A recompute closure is resolved in `plan` and carried on the `Plan` as
+  material. **`apply` must not re-derive the closure.** See `src/closure.rs`.
+- Schema changes ship `user_version` bump + the 12-step ALTER together. Never
+  edit an already-released migration in place.
+- The depth limit is the constant `closure::RECOMPUTE_MAX_DEPTH`. No literal.
+- Adding an MCP tool needs approval. `sandbox` and `recompute` are CLI-only and
+  must stay out of the tool list.
+
+## Acceptance numbering
+
+Acceptance items are numbered `B4-16-1` (part-item). **Never reuse a number**;
+retire a superseded item by marking it replaced, not by overwriting it.
+
+## Invariants
+
+`src/invariants.rs` is the single source of truth; `doctor --deep` and
+`sandbox` both call `run_all`. Every check names what it detects **and** the
+command that reproduces the broken state.
+
+## Spec
+
+`SPEC v10` is authoritative. When code and spec disagree, report the
+discrepancy before changing code.
+
 ## Error log (M10)
 
 Failures are persisted to `$XDG_DATA_HOME/tsumugi/errors.log` (JSONL, append-only);
@@ -33,4 +79,3 @@ tsumugi triage export <sig>          # self-contained Markdown report
 
 > 失敗が3回続いたら `triage` を引く。`replay <sig>` で再現し、直したら
 > `triage resolve <sig> --test <追加したテスト>` を打つ。
-

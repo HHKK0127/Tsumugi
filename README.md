@@ -209,6 +209,11 @@ tests/
   golden.rs      # golden fixtures
 ```
 
+## For agents
+
+Working **inside** this repository? Read [AGENTS.md](AGENTS.md) first — build
+gates, the plan/apply split, the closure rule, and invariant policy.
+
 ## License
 
 Dual-licensed under either of
