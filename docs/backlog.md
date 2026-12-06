@@ -89,7 +89,7 @@ MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.na
 - **B1（マイグレーション8）**: `tasks` 再構築は `sqlite_master` の前後 diff（`'superseded'` 追加のみ）・インデックス/トリガ再作成・行数一致・`foreign_key_check` 空・`integrity_check` ok・`backup/v8-*.db` 生成で検証する。
 - **スキーマ変更の版**: v8 は未リリースのため中身を差し替えた（`task_relations` 4列化など）。v9 で `blocked_manual` を追加済み。**次にスキーマを変えるときは v10 に切ること** — 既存の版を書き換えると、その版の環境が取り残される。
 - **`restore --dry-run` が無い（穴）**: DB レベルの `restore <FILE>` は `--force` のみで、破壊操作なのに「何件戻るか（live/archived/deleted の内訳）」を事前に確認できない。`--dry-run` を足す。※ `restore_task` 側の `count_live`/`count_restorable`（`plan.rs`）はタスク単位の復元で、DB 全体の `restore` とは別物。
-- **A11（古い完了タスクの圧縮）— 優先度を上げる**: ai-todo 移行で done/archived が 176 件増え、実DBが 831KB → 約1MB に膨らんだ（長文ノートが効いている）。古い done/archived の本文/ノートを圧縮（切り詰め、または別テーブルへ退避）して DB の肥大を抑える。
+- **A11（古い完了タスクの圧縮）— 最優先級へ格上げ（2026-12-07）**: ai-todo 移行で done/archived が 176 件増え、実DBが 831KB → 約1MB に膨らんだ（長文ノートが効いている）。`export --notes first`（フック採用）でも 190KB 残るのは、**移行タスクが本文を丸ごと先頭ノートに入れているため**で、`first` は本文を削らない。`export` の縮小は応急であり、**根本は DB 側の圧縮**（古い done/archived の本文/ノートを切り詰め、または別テーブルへ退避）——ここを先にやる価値が上がった。
 - **`import_markdown` が CLI に無い（穴）**: MCP ツールのみで、CLI から「`export` → 手編集 → `import_markdown`」の MD ワークフローが使えない。CLI にも `import_markdown`（`--replace`/`--allow-lossy` 付き）を出す。
 - **`duplicates` が定型文で誤検知する**: `load_sim_inputs` がタイトルのみを見ているため、「残点束」「次束」のような共通テンプレートで高い類似度になる（実例: `#99<->#100` 0.83）。定型文の除去か本文比較を検討する。当面は結果を目安として扱い、`docs/todo.md` の vNNN 束が同じかを目視で確認する。
 - **ai-todo importer は `parent_id` を張らない（意図的）**: `scripts/import-ai-todo.py` は `add_task` のみで親子を張らない（元データに階層がほぼ無いため。Oblivion の 223 件でドット付きIDは `#99.1` の1件だけ）。ドット付きIDが現れたら手当てする。実例として `#99.1` は手作業で親（`#99`）を設定した。
