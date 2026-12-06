@@ -273,11 +273,30 @@ fn deleted_blocker_resolves_dependent() {
     store
         .add_blockers(pid, &d, std::slice::from_ref(&b))
         .unwrap();
-    assert_eq!(status(&store, pid, &d), "blocked");
+
+    // Before: d is blocked and its effective blocker set is non-empty.
+    assert_eq!(status(&store, pid, &d), "blocked", "d starts blocked");
+    assert_eq!(
+        store.unresolved_blockers_detailed(pid, &d).unwrap().len(),
+        1,
+        "d has an effective blocker before the delete"
+    );
 
     store.soft_delete_task(pid, &b, false).unwrap();
-    assert_eq!(status(&store, pid, &d), "todo", "deleted blocker resolves");
 
+    // After: the effective blocker set is empty and d is free.
+    assert!(
+        store
+            .unresolved_blockers_detailed(pid, &d)
+            .unwrap()
+            .is_empty(),
+        "deleted blocker is excluded from the effective set"
+    );
+    assert_eq!(
+        status(&store, pid, &d),
+        "todo",
+        "deleted blocker resolves d"
+    );
     let ready: Vec<String> = store
         .ready_tasks(pid, 100)
         .unwrap()

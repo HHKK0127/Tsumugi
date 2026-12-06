@@ -4,6 +4,12 @@
 //! by `doctor --deep` and `sandbox`, so a violation surfaces the same way in
 //! both. Checks are intentionally low-noise: they only flag states the code
 //! cannot legitimately produce.
+//!
+//! Note on `tasks.position`: it is a manual ordering *hint*, not a unique key.
+//! `merge_apply` re-parents children without renumbering, so two siblings can
+//! legitimately share a position; `list_tasks` breaks the tie with `id_sort`.
+//! There is deliberately no `POSITION_DUPLICATE` check — it would be a
+//! false-positive machine.
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -167,15 +173,6 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
         "delete or rename one of the colliding views",
     )?;
     check_saved_views_runnable(conn, &mut out)?;
-    collect(
-        conn,
-        &mut out,
-        "POSITION_DUPLICATE",
-        "SELECT project_id, MIN(id) FROM tasks
-          WHERE deleted_at IS NULL
-          GROUP BY project_id, COALESCE(parent_id, ''), position HAVING COUNT(*) > 1",
-        "run `tsumugi doctor --fix` (recomputes positions)",
-    )?;
     collect(
         conn,
         &mut out,

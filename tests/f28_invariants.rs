@@ -153,19 +153,6 @@ fn each_invariant_is_detected() {
         rusqlite::params![pid],
     )
     .unwrap();
-    // POSITION_DUPLICATE: two tasks sharing the same parent scope.
-    conn.execute(
-        "INSERT INTO tasks(project_id, id, id_sort, parent_id, title, status, priority,
-                           position, created_at, updated_at, version)
-         VALUES(?1,'4','000004',NULL,'d','todo','medium',0,'t','t',1)",
-        rusqlite::params![pid],
-    )
-    .unwrap();
-    conn.execute(
-        "UPDATE tasks SET position = 0 WHERE project_id = ?1 AND id = '3'",
-        rusqlite::params![pid],
-    )
-    .unwrap();
     // SAVED_VIEW_UNRUNNABLE + SAVED_VIEW_DUPLICATE_NAME
     conn.execute(
         "INSERT INTO saved_views(project_id, name, query, created_at)
@@ -197,7 +184,6 @@ fn each_invariant_is_detected() {
         "ARCHIVED_REASON_WITHOUT_ARCHIVE",
         "ID_SORT_DUPLICATE",
         "MERGED_WITHOUT_TARGET",
-        "POSITION_DUPLICATE",
         "SAVED_VIEW_UNRUNNABLE",
         "SAVED_VIEW_DUPLICATE_NAME",
     ] {

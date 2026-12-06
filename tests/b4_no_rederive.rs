@@ -1,8 +1,10 @@
 //! B4-18-2: `commit` must apply the plan's closure and never re-derive it.
 //!
-//! This lives in its own test binary on purpose: `closure::call_count` is a
-//! process-global counter, and a single test per process keeps it free of
-//! noise from tests running in parallel.
+//! **This file must contain exactly one `#[test]`.** It relies on a
+//! process-global counter (`closure::call_count`) being undisturbed, so a
+//! second test in this binary could interleave a `plan::update` between
+//! `reset_counter()` and the reads and make it flaky. If you need another
+//! closure-counter test, put it in its own test binary.
 
 use std::path::PathBuf;
 
@@ -65,6 +67,11 @@ fn commit_does_not_re_derive_closure() {
 
     // Building the plan resolves the closure at least once.
     closure::reset_counter();
+    assert_eq!(
+        closure::call_count(),
+        0,
+        "the counter is polluted: this binary must hold a single test"
+    );
     let real = plan::update(
         &store,
         pid,
