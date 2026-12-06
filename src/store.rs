@@ -2882,21 +2882,24 @@ impl Store {
             project_id,
             limit,
             include_deferred,
+            false,
             &crate::models::now_iso(),
         )
     }
 
-    /// Like [`Store::ready_rows`], but with an explicit `now` so callers (and
-    /// tests) control the defer boundary. The query layer never reads the clock.
+    /// Like [`Store::ready_rows`], but with an explicit `now` and `sort_by_id`
+    /// so callers (and tests) control the defer boundary and the order. The
+    /// query layer never reads the clock.
     pub fn ready_rows_at(
         &self,
         project_id: i64,
         limit: usize,
         include_deferred: bool,
+        sort_by_id: bool,
         now: &str,
     ) -> Result<Vec<ReadyRow>> {
         let conn = self.lock();
-        let sql = ready_sql(include_deferred);
+        let sql = ready_sql(include_deferred, sort_by_id);
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt
             .query_map(params![project_id, now, limit as i64], row_to_ready)?
@@ -2912,7 +2915,7 @@ impl Store {
     /// per-row correlated subquery and that the defer index is used).
     pub fn ready_query_plan(&self, project_id: i64) -> Result<Vec<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", ready_sql(false)))?;
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", ready_sql(false, false)))?;
         let rows = stmt
             .query_map(params![project_id, "9999", 50i64], |r| {
                 r.get::<_, String>(3)
@@ -2926,22 +2929,34 @@ impl Store {
     /// context rows.
     pub fn ancestor_ids(&self, project_id: i64, task_id: &str) -> Result<Vec<String>> {
         let conn = self.lock();
-        let depth = crate::closure::RECOMPUTE_MAX_DEPTH;
-        let sql = format!(
-            "WITH RECURSIVE up(id, parent_id, depth) AS (
-                 SELECT id, parent_id, 0 FROM tasks WHERE project_id = ?1 AND id = ?2
-                 UNION
-                 SELECT t.id, t.parent_id, up.depth + 1
-                   FROM up JOIN tasks t ON t.project_id = ?1 AND t.id = up.parent_id
-                  WHERE up.depth < {depth} AND up.parent_id IS NOT NULL
-             )
-             SELECT id FROM up WHERE depth > 0 ORDER BY depth, id"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        ancestor_ids_conn(&conn, project_id, task_id)
+    }
+
+    /// The four-tier sort key of a task (B6-1):
+    /// `(rank, defer_is_null, effective_defer, priority_rank, id_sort)`.
+    pub fn tier_key(&self, project_id: i64, id: &str, now: &str) -> Result<TierKey> {
+        let conn = self.lock();
+        tier_key(&conn, project_id, id, now)
+    }
+
+    /// The reasons a task is not ready, ordered by the B6-1 sort key of the
+    /// referenced task (upstream first). Empty means the task is ready.
+    pub fn why_for(&self, project_id: i64, task_id: &str, now: &str) -> Result<Vec<WhyReason>> {
+        let conn = self.lock();
+        why_for(&conn, project_id, task_id, now)
+    }
+
+    /// Tasks that would become ready if *task_id* were completed.
+    pub fn unblocks(&self, project_id: i64, task_id: &str, now: &str) -> Result<(Vec<Task>, bool)> {
+        let conn = self.lock();
+        unblocks(&conn, project_id, task_id, now)
+    }
+
+    /// The effective defer of a task: the MAX of its own and its ancestors'
+    /// `defer_until` (B6-3). Derived, never written back.
+    pub fn effective_defer(&self, project_id: i64, task_id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        effective_defer(&conn, project_id, task_id)
     }
 
     /// Every effective blocker edge: `(task_id, blocker_id, inherited)` where
@@ -3035,6 +3050,63 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
 pub struct ReadyRow {
     pub task: Task,
     pub deferred: bool,
+}
+
+/// One reason a task is not ready (`ready --why`, `get_task.why`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WhyReason {
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+impl WhyReason {
+    fn new(code: &'static str, task_id: Option<String>) -> Self {
+        Self { code, task_id }
+    }
+}
+
+/// The B6-1 four-tier ordering key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TierKey {
+    pub rank: i64,
+    pub defer_is_null: bool,
+    pub defer: String,
+    pub priority: i64,
+    pub id_sort: String,
+}
+
+impl Ord for TierKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then(self.defer_is_null.cmp(&other.defer_is_null))
+            .then(self.defer.cmp(&other.defer))
+            .then(self.priority.cmp(&other.priority))
+            .then(self.id_sort.cmp(&other.id_sort))
+    }
+}
+
+impl PartialOrd for TierKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Numeric priority rank (matches the ready ORDER BY).
+fn tier_priority_rank(priority: &str) -> i64 {
+    match priority {
+        "urgent" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        _ => 9,
+    }
+}
+
+/// True when a `defer_until` value is strictly in the future of `now`.
+fn is_future(defer: Option<&str>, now: &str) -> bool {
+    defer.map(|d| d > now).unwrap_or(false)
 }
 
 fn row_to_ready(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReadyRow> {
@@ -4156,15 +4228,12 @@ const EFFECTIVE_CTE: &str = "WITH RECURSIVE
             AND bt.status NOT IN ('done','archived','merged')
      )";
 
-/// The `ready` query: a task is ready when no *effective* blocker is open and
-/// it is not deferred (`defer_until` in the future). `defer_until` is **not**
-/// inherited from a parent: only the task's own column is consulted.
-///
-/// The defer condition is split into two branches (`IS NULL` and `<= :now`) so
-/// SQLite can use the partial `idx_tasks_defer` for the second one; the
-/// `include_deferred` variant drops the filter and reports each row's state.
-fn ready_sql(include_deferred: bool) -> String {
-    let cte = format!(
+/// The `ready` CTE list: effective blockers (`open_blocker`), effective manual
+/// blocks (`manual_block`), the explicit-order rank (`dep_rank`, the longest
+/// `blocks` chain ending at a task), the effective defer (`eff`, the MAX of the
+/// task's own and its ancestors' `defer_until`) and the ancestor-deferred set.
+fn ready_cte() -> String {
+    format!(
         "{EFFECTIVE_CTE},
      manual_block AS (
          SELECT t.id AS tid
@@ -4175,20 +4244,75 @@ fn ready_sql(include_deferred: bool) -> String {
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
           WHERE t.blocked_manual = 1
+     ),
+     dep_rank AS (
+         SELECT task_id, MAX(depth) AS depth FROM own_blocker GROUP BY task_id
+     ),
+     eff_defer(task_id, defer_until) AS (
+         SELECT id, defer_until FROM tasks WHERE project_id = ?1
+         UNION
+         SELECT a.task_id, t.defer_until
+           FROM anc a
+           JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
+     ),
+     eff AS (
+         SELECT task_id, MAX(defer_until) AS eff_defer FROM eff_defer GROUP BY task_id
+     ),
+     ancestor_deferred AS (
+         SELECT a.task_id AS tid
+           FROM anc a
+           JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
+          WHERE t.defer_until IS NOT NULL AND t.defer_until > ?2
      )"
-    );
-    let base = "project_id = ?1 AND status = 'todo' AND deleted_at IS NULL
-            AND id NOT IN (SELECT tid FROM open_blocker)
-            AND id NOT IN (SELECT tid FROM manual_block)";
-    let order = "ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
-                                WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
-                   COALESCE(due, '9999'), id_sort";
+    )
+}
+
+/// The `ready` query.
+///
+/// A task is ready when it is `todo`, live, has no open *effective* blocker, no
+/// effective manual block (own or inherited), and no effective defer (`defer`
+/// is inherited: the MAX of the task's own and its ancestors' `defer_until`).
+///
+/// The default order is the B6-1 four-tier key:
+/// 1. explicit order — the longest `blocks` chain ending at the task (upstream
+///    first),
+/// 2. effective `defer_until` (nearest first, NULL last),
+/// 3. `priority`,
+/// 4. `id_sort` (the tie-break, so the order is always deterministic).
+///
+/// `sort_by_id` restores the pure `id_sort` order (used to detect regressions).
+///
+/// The defer filter is split into `IS NULL` and `<= :now` branches over the
+/// task's **own** column so SQLite can use the partial `idx_tasks_defer`;
+/// ancestor deferral is a separate `NOT IN`. The two branches share one
+/// exclusion fragment, so a blocked task cannot leak from either.
+fn ready_sql(include_deferred: bool, sort_by_id: bool) -> String {
+    let cte = ready_cte();
+    let exclusions = "tasks.project_id = ?1 AND tasks.status = 'todo' AND tasks.deleted_at IS NULL
+            AND tasks.id NOT IN (SELECT tid FROM open_blocker)
+            AND tasks.id NOT IN (SELECT tid FROM manual_block)";
+    let from = "FROM tasks
+                 LEFT JOIN dep_rank r ON r.task_id = tasks.id
+                 LEFT JOIN eff e ON e.task_id = tasks.id";
+    let order = if sort_by_id {
+        "ORDER BY id_sort".to_string()
+    } else {
+        "ORDER BY rank, (sort_defer IS NULL), sort_defer,
+                   CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                                 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
+                   id_sort"
+            .to_string()
+    };
     if include_deferred {
         format!(
             "{cte}
              SELECT {COLUMNS},
-                    (defer_until IS NOT NULL AND defer_until > ?2) AS deferred
-               FROM tasks WHERE {base}
+                    ((e.eff_defer IS NOT NULL AND e.eff_defer > ?2)
+                     OR tasks.id IN (SELECT tid FROM ancestor_deferred)) AS deferred,
+                    COALESCE(r.depth, -1) AS rank,
+                    e.eff_defer AS sort_defer
+               {from}
+              WHERE {exclusions}
               {order}
               LIMIT ?3"
         )
@@ -4198,11 +4322,19 @@ fn ready_sql(include_deferred: bool) -> String {
         format!(
             "{cte}
              SELECT * FROM (
-                 SELECT {COLUMNS}, 0 AS deferred FROM tasks
-                  WHERE {base} AND defer_until IS NULL
+                 SELECT {COLUMNS}, 0 AS deferred, COALESCE(r.depth, -1) AS rank,
+                        e.eff_defer AS sort_defer
+                   {from}
+                  WHERE {exclusions}
+                    AND tasks.id NOT IN (SELECT tid FROM ancestor_deferred)
+                    AND tasks.defer_until IS NULL
                  UNION ALL
-                 SELECT {COLUMNS}, 0 AS deferred FROM tasks
-                  WHERE {base} AND defer_until <= ?2
+                 SELECT {COLUMNS}, 0 AS deferred, COALESCE(r.depth, -1) AS rank,
+                        e.eff_defer AS sort_defer
+                   {from}
+                  WHERE {exclusions}
+                    AND tasks.id NOT IN (SELECT tid FROM ancestor_deferred)
+                    AND tasks.defer_until <= ?2
              )
               {order}
               LIMIT ?3"
@@ -4496,4 +4628,212 @@ fn format_cycle(path: &[String]) -> String {
         .map(|id| format!("#{id}"))
         .collect::<Vec<_>>()
         .join(" -> ")
+}
+
+// ---------------------------------------------------------------------- //
+// B6: ordering, why, unblocks (connection-based so invariants can share them)
+// ---------------------------------------------------------------------- //
+
+/// The ancestor chain of *task_id* (nearest first, excluding itself).
+fn ancestor_ids_conn(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {
+    let depth = crate::closure::RECOMPUTE_MAX_DEPTH;
+    let sql = format!(
+        "WITH RECURSIVE up(id, parent_id, depth) AS (
+             SELECT id, parent_id, 0 FROM tasks WHERE project_id = ?1 AND id = ?2
+             UNION
+             SELECT t.id, t.parent_id, up.depth + 1
+               FROM up JOIN tasks t ON t.project_id = ?1 AND t.id = up.parent_id
+              WHERE up.depth < {depth} AND up.parent_id IS NOT NULL
+         )
+         SELECT id FROM up WHERE depth > 0 ORDER BY depth, id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![project_id, task_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The effective defer of a task (own ∪ ancestors, MAX). B6-3.
+fn effective_defer(conn: &Connection, project_id: i64, task_id: &str) -> Result<Option<String>> {
+    let depth = crate::closure::RECOMPUTE_MAX_DEPTH;
+    let sql = format!(
+        "WITH RECURSIVE up(id, parent_id, depth) AS (
+             SELECT id, parent_id, 0 FROM tasks WHERE project_id = ?1 AND id = ?2
+             UNION
+             SELECT t.id, t.parent_id, up.depth + 1
+               FROM up JOIN tasks t ON t.project_id = ?1 AND t.id = up.parent_id
+              WHERE up.depth < {depth} AND up.parent_id IS NOT NULL
+         )
+         SELECT MAX(d.defer_until)
+           FROM (SELECT ?2 AS id UNION SELECT id FROM up) u
+           JOIN tasks d ON d.project_id = ?1 AND d.id = u.id"
+    );
+    conn.query_row(&sql, params![project_id, task_id], |r| r.get(0))
+        .map_err(Into::into)
+}
+
+/// A single task, or `None`.
+fn task_opt(conn: &Connection, project_id: i64, id: &str) -> Result<Option<Task>> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM tasks WHERE project_id = ?1 AND id = ?2"),
+        params![project_id, id],
+        task_from_row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// The B6-1 four-tier sort key of *id*.
+pub(crate) fn tier_key(
+    conn: &Connection,
+    project_id: i64,
+    id: &str,
+    _now: &str,
+) -> Result<TierKey> {
+    let rank: i64 = conn.query_row(
+        "WITH RECURSIVE own(blocker_id, depth) AS (
+             SELECT blocker_id, 0 FROM task_blockers WHERE project_id = ?1 AND task_id = ?2
+             UNION
+             SELECT b.blocker_id, own.depth + 1
+               FROM own JOIN task_blockers b
+                 ON b.project_id = ?1 AND b.task_id = own.blocker_id
+              WHERE own.depth < 16
+         )
+         SELECT COALESCE(MAX(depth), -1) FROM own",
+        params![project_id, id],
+        |r| r.get(0),
+    )?;
+    let eff = effective_defer(conn, project_id, id)?;
+    let (priority, id_sort): (String, String) = conn.query_row(
+        "SELECT priority, id_sort FROM tasks WHERE project_id = ?1 AND id = ?2",
+        params![project_id, id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(TierKey {
+        rank,
+        defer_is_null: eff.is_none(),
+        defer: eff.unwrap_or_default(),
+        priority: tier_priority_rank(&priority),
+        id_sort,
+    })
+}
+
+/// The reasons a task is not ready (B6-2), ordered by the tier key of the
+/// referenced task.
+pub(crate) fn why_for(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    now: &str,
+) -> Result<Vec<WhyReason>> {
+    let Some(task) = task_opt(conn, project_id, task_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut reasons: Vec<(TierKey, WhyReason)> = Vec::new();
+    match task.status.as_str() {
+        "done" => reasons.push((
+            tier_key(conn, project_id, task_id, now)?,
+            WhyReason::new("STATUS_DONE", None),
+        )),
+        "archived" => reasons.push((
+            tier_key(conn, project_id, task_id, now)?,
+            WhyReason::new("STATUS_ARCHIVED", None),
+        )),
+        "merged" => reasons.push((
+            tier_key(conn, project_id, task_id, now)?,
+            WhyReason::new("STATUS_MERGED", None),
+        )),
+        _ => {
+            let manual: i64 = conn.query_row(
+                "SELECT blocked_manual FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )?;
+            if manual != 0 {
+                reasons.push((
+                    tier_key(conn, project_id, task_id, now)?,
+                    WhyReason::new("MANUAL_BLOCK", None),
+                ));
+            }
+            if is_future(task.defer_until.as_deref(), now) {
+                reasons.push((
+                    tier_key(conn, project_id, task_id, now)?,
+                    WhyReason::new("DEFERRED", None),
+                ));
+            }
+            for ancestor in ancestor_ids_conn(conn, project_id, task_id)? {
+                let future: Option<String> = conn.query_row(
+                    "SELECT defer_until FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, ancestor],
+                    |r| r.get(0),
+                )?;
+                if is_future(future.as_deref(), now) {
+                    reasons.push((
+                        tier_key(conn, project_id, &ancestor, now)?,
+                        WhyReason::new("DEFERRED_BY_ANCESTOR", Some(ancestor.clone())),
+                    ));
+                }
+            }
+            for (blocker, _inherited) in unresolved_blockers_conn(conn, project_id, task_id)? {
+                reasons.push((
+                    tier_key(conn, project_id, &blocker, now)?,
+                    WhyReason::new("BLOCKED_BY", Some(blocker.clone())),
+                ));
+            }
+        }
+    }
+    reasons.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.code.cmp(b.1.code)));
+    Ok(reasons.into_iter().map(|(_, r)| r).collect())
+}
+
+/// Tasks that would become ready if *task_id* were completed (B6-4).
+pub(crate) fn unblocks(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    now: &str,
+) -> Result<(Vec<Task>, bool)> {
+    let closure = crate::closure::reverse_closure(conn, project_id, &[task_id.to_string()])?;
+    let mut out: Vec<(TierKey, Task)> = Vec::new();
+    for id in &closure.ids {
+        if id == task_id {
+            continue;
+        }
+        let Some(task) = task_opt(conn, project_id, id)? else {
+            continue;
+        };
+        if !matches!(task.status.as_str(), "todo" | "blocked") {
+            continue;
+        }
+        let open = unresolved_blockers_conn(conn, project_id, id)?;
+        if open.is_empty() || !open.iter().all(|(b, _)| b == task_id) {
+            continue;
+        }
+        if effective_manual_block(conn, project_id, id)?
+            || is_future(effective_defer(conn, project_id, id)?.as_deref(), now)
+        {
+            continue;
+        }
+        out.push((tier_key(conn, project_id, id, now)?, task));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((out.into_iter().map(|(_, t)| t).collect(), closure.truncated))
+}
+
+/// The ids the ready query returns, for the ordering invariant.
+pub(crate) fn ready_ids_at(
+    conn: &Connection,
+    project_id: i64,
+    now: &str,
+    sort_by_id: bool,
+) -> Result<Vec<String>> {
+    let sql = ready_sql(false, sort_by_id);
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![project_id, now, i64::MAX], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }

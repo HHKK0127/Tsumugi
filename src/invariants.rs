@@ -222,8 +222,99 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     check_supersede_cycles(conn, &mut out)?;
     check_blocked_drift(conn, &mut out)?;
     check_ready_no_blocked(conn, &mut out)?;
+    check_why_order(conn, &mut out)?;
+    check_unblocks_dangling(conn, &mut out)?;
 
     Ok(out)
+}
+
+/// Every live (not deleted) task id in the project.
+fn live_task_ids(conn: &Connection, project_id: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id FROM tasks WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id_sort",
+    ) {
+        if let Ok(rows) = stmt.query_map([project_id], |r| r.get::<_, String>(0)) {
+            out = rows.flatten().collect();
+        }
+    }
+    out
+}
+
+fn project_ids(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM projects")?;
+    let rows = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// `WHY_ORDER_INCONSISTENT`: the `ready` list must be non-decreasing under the
+/// B6-1 four-tier key, and each task's `why` must be ordered the same way.
+fn check_why_order(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let now = crate::models::now_iso();
+    for pid in project_ids(conn)? {
+        let ids = crate::store::ready_ids_at(conn, pid, &now, false)?;
+        let mut previous: Option<crate::store::TierKey> = None;
+        for id in &ids {
+            let key = crate::store::tier_key(conn, pid, id, &now)?;
+            if let Some(prev) = &previous {
+                if key < *prev {
+                    out.push(Violation::new(
+                        "WHY_ORDER_INCONSISTENT",
+                        pid,
+                        format!("#{id} is out of ready order"),
+                        "check the ready ORDER BY (B6-1)",
+                    ));
+                    break;
+                }
+            }
+            previous = Some(key);
+        }
+        for id in live_task_ids(conn, pid) {
+            let reasons = crate::store::why_for(conn, pid, &id, &now)?;
+            let keys = reasons
+                .iter()
+                .filter_map(|r| r.task_id.as_deref())
+                .map(|t| crate::store::tier_key(conn, pid, t, &now))
+                .collect::<Result<Vec<_>>>()?;
+            if keys.windows(2).any(|w| w[1] < w[0]) {
+                out.push(Violation::new(
+                    "WHY_ORDER_INCONSISTENT",
+                    pid,
+                    format!("#{id} why reasons are out of order"),
+                    "check why_for ordering (B6-2)",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `UNBLOCKS_DANGLING`: `unblocks` must only return ids that exist.
+fn check_unblocks_dangling(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let now = crate::models::now_iso();
+    for pid in project_ids(conn)? {
+        for id in live_task_ids(conn, pid) {
+            let (tasks, _) = crate::store::unblocks(conn, pid, &id, &now)?;
+            for task in tasks {
+                let exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    rusqlite::params![pid, task.id],
+                    |r| r.get(0),
+                )?;
+                if exists == 0 {
+                    out.push(Violation::new(
+                        "UNBLOCKS_DANGLING",
+                        pid,
+                        format!("unblocks(#{id}) returned missing #{}", task.id),
+                        "check the reverse closure in unblocks",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_schema_version(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {

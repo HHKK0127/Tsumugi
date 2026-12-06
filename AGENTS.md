@@ -47,8 +47,8 @@ retire a superseded item by marking it replaced, not by overwriting it.
 
 ## Pending swaps
 
-- When B6 lands `claim`/`why`, update the MCP `instructions` in `src/server.rs`:
-  `start_task` -> `claim`, and point blocked reasons at `why`.
+- When a `claim` tool lands (B?), update the MCP `instructions` in
+  `src/server.rs`: `start_task` -> `claim`.
 - When a saved-view query language lands, replace the structural
   `SAVED_VIEW_UNRUNNABLE` check in `src/invariants.rs` with a real parse/run
   (same violation code).

@@ -111,7 +111,7 @@ fn defer_at_exact_now_is_ready() {
 
     let at = |now: &str| {
         store
-            .ready_rows_at(pid, 100, false, now)
+            .ready_rows_at(pid, 100, false, false, now)
             .unwrap()
             .into_iter()
             .any(|r| r.task.id == a)
@@ -316,9 +316,10 @@ fn defer_invariants() {
         .any(|v| v.severity == invariants::Severity::Error && v.check == "DEFER_ON_DELETED"));
 }
 
-// B5-7: a parent's defer is NOT inherited by its children.
+// B6-3 (was B5-7): the effective defer is inherited from ancestors, so a
+// deferred parent also defers its child.
 #[test]
-fn defer_is_not_inherited() {
+fn defer_is_inherited() {
     let (store, _db, _dir) = setup();
     let pid = store.ensure_project("/p", None).unwrap();
     let p = add(&store, pid, "p");
@@ -327,7 +328,7 @@ fn defer_is_not_inherited() {
 
     let ready = ready_ids(&store, pid);
     assert!(!ready.contains(&p), "parent is deferred");
-    assert!(ready.contains(&c), "child is NOT deferred (no inheritance)");
+    assert!(!ready.contains(&c), "child inherits the ancestor defer");
 }
 
 // B5-6: soft delete clears `defer_until`, so DEFER_ON_DELETED stays quiet.

@@ -95,6 +95,9 @@ struct ListTasksArgs {
     /// Output format: "markdown" (default) or "json".
     #[serde(default)]
     format: Option<String>,
+    /// Add `ready` and `why` (reasons a task is not ready) to each JSON record.
+    #[serde(default)]
+    why: bool,
     /// Override the auto-detected project root.
     #[serde(default)]
     project: Option<String>,
@@ -215,6 +218,23 @@ struct ReadyArgs {
     /// (`context_only: true`); context is not counted as ready and not limited.
     #[serde(default)]
     include_parents: bool,
+    /// Add `ready` and `why` (the reasons a task is not ready) to each row.
+    #[serde(default)]
+    why: bool,
+    /// `id` restores the pure `id_sort` order (default: the B6-1 four-tier key).
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UnblocksArgs {
+    /// The task whose completion is being considered.
+    task_id: String,
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -652,7 +672,12 @@ impl TodoServer {
             let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
             if args.json {
                 let mut records = Vec::new();
-                flatten_records(&shown, &mut records);
+                if args.why {
+                    let now = crate::models::now_iso();
+                    flatten_records_why(&self.store, project_id, &shown, &now, &mut records);
+                } else {
+                    flatten_records(&shown, &mut records);
+                }
                 return text_result(crate::output::render(
                     crate::output::Mode::Json,
                     &records,
@@ -694,7 +719,12 @@ impl TodoServer {
         let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
         if args.json {
             let mut records = Vec::new();
-            flatten_records(&shown, &mut records);
+            if args.why {
+                let now = crate::models::now_iso();
+                flatten_records_why(&self.store, project_id, &shown, &now, &mut records);
+            } else {
+                flatten_records(&shown, &mut records);
+            }
             return text_result(crate::output::render(
                 crate::output::Mode::Json,
                 &records,
@@ -1424,11 +1454,19 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(20);
+        let sort_by_id = args.sort.as_deref() == Some("id");
+        let now = crate::models::now_iso();
         // Fetch everything so `total` is the real ready count; `limit` then
         // applies to the ready body only (never to context).
         let all = self
             .store
-            .ready_rows(project_id, usize::MAX, args.include_deferred)
+            .ready_rows_at(
+                project_id,
+                usize::MAX,
+                args.include_deferred,
+                sort_by_id,
+                &now,
+            )
             .map_err(internal)?;
         let ready_count = all.len();
         let truncated = ready_count > limit;
@@ -1465,15 +1503,37 @@ impl TodoServer {
         if args.json {
             let mut records: Vec<crate::output::Record> = Vec::new();
             for task in &context {
-                records.push(ready_record(task, true, args.include_deferred, false));
+                let mut record = ready_record(task, true, args.include_deferred, false);
+                if args.why {
+                    record.insert("ready".to_string(), serde_json::Value::Bool(false));
+                    record.insert(
+                        "why".to_string(),
+                        serde_json::Value::Array(why_values(
+                            &self.store,
+                            project_id,
+                            &task.id,
+                            &now,
+                        )),
+                    );
+                }
+                records.push(record);
             }
             for row in &body {
-                records.push(ready_record(
-                    &row.task,
-                    false,
-                    args.include_deferred,
-                    row.deferred,
-                ));
+                let mut record =
+                    ready_record(&row.task, false, args.include_deferred, row.deferred);
+                if args.why {
+                    record.insert("ready".to_string(), serde_json::Value::Bool(true));
+                    record.insert(
+                        "why".to_string(),
+                        serde_json::Value::Array(why_values(
+                            &self.store,
+                            project_id,
+                            &row.task.id,
+                            &now,
+                        )),
+                    );
+                }
+                records.push(record);
             }
             let mut root_obj = serde_json::Map::new();
             root_obj.insert(
@@ -1510,6 +1570,54 @@ impl TodoServer {
         let tasks: Vec<crate::models::Task> = body.into_iter().map(|row| row.task).collect();
         out.push_str(&formatting::render_tree(&tasks, None));
         text_result(out)
+    }
+
+    #[tool(description = "Tasks that would become ready if this task were completed.")]
+    async fn unblocks(
+        &self,
+        Parameters(args): Parameters<UnblocksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        let now = crate::models::now_iso();
+        let (tasks, truncated) = self
+            .store
+            .unblocks(project_id, &id, &now)
+            .map_err(internal)?;
+        if args.json {
+            let records: Vec<crate::output::Record> = tasks.iter().map(task_record).collect();
+            let mut root_obj = serde_json::Map::new();
+            root_obj.insert(
+                "v".to_string(),
+                serde_json::Value::from(crate::output::VERSION),
+            );
+            root_obj.insert("total".to_string(), serde_json::Value::from(tasks.len()));
+            root_obj.insert("truncated".to_string(), serde_json::Value::Bool(truncated));
+            root_obj.insert(
+                "records".to_string(),
+                serde_json::Value::Array(
+                    records.into_iter().map(serde_json::Value::Object).collect(),
+                ),
+            );
+            return text_result(serde_json::Value::Object(root_obj).to_string());
+        }
+        if tasks.is_empty() {
+            return text_result(format!("Completing #{id} would unblock nothing."));
+        }
+        let list = tasks
+            .iter()
+            .map(|t| format!("- `#{}` {}", t.id, t.title))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let note = if truncated {
+            "\n\nwarn: recompute truncated at 16"
+        } else {
+            ""
+        };
+        text_result(format!(
+            "Completing #{id} would unblock {} task(s):\n\n{list}{note}",
+            tasks.len()
+        ))
     }
 
     #[tool(description = "Show task counts by status, priority and tag.")]
@@ -1837,6 +1945,28 @@ fn ready_record(
     record
 }
 
+/// The `why` reasons of a task as `{code, task_id?}` JSON objects (B6-2).
+fn why_values(
+    store: &crate::store::Store,
+    project_id: i64,
+    id: &str,
+    now: &str,
+) -> Vec<serde_json::Value> {
+    store
+        .why_for(project_id, id, now)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|reason| {
+            let mut map = serde_json::Map::new();
+            map.insert("code".to_string(), serde_json::Value::from(reason.code));
+            if let Some(task_id) = reason.task_id {
+                map.insert("task_id".to_string(), serde_json::Value::from(task_id));
+            }
+            serde_json::Value::Object(map)
+        })
+        .collect()
+}
+
 /// A `stats` row: one `(dimension, key, count)`.
 fn stats_record(dimension: &str, key: &str, count: i64) -> crate::output::Record {
     use serde_json::Value;
@@ -1852,6 +1982,27 @@ fn flatten_records(tasks: &[crate::models::Task], out: &mut Vec<crate::output::R
     for task in tasks {
         out.push(task_record(task));
         flatten_records(&task.children, out);
+    }
+}
+
+/// Like [`flatten_records`], but each record gains `ready` and `why`.
+fn flatten_records_why(
+    store: &crate::store::Store,
+    project_id: i64,
+    tasks: &[crate::models::Task],
+    now: &str,
+    out: &mut Vec<crate::output::Record>,
+) {
+    for task in tasks {
+        let reasons = why_values(store, project_id, &task.id, now);
+        let mut record = task_record(task);
+        record.insert(
+            "ready".to_string(),
+            serde_json::Value::Bool(task.status == "todo" && reasons.is_empty()),
+        );
+        record.insert("why".to_string(), serde_json::Value::Array(reasons));
+        out.push(record);
+        flatten_records_why(store, project_id, &task.children, now, out);
     }
 }
 

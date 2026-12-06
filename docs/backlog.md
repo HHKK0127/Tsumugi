@@ -4,7 +4,7 @@
 
 ## 現況
 
-Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B5（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。次は B6。
+Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B6（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。次は B7。
 
 - M1（移行前バックアップ）✅ / M6（dry-run 統一・8ツール）✅
 - M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅
@@ -16,6 +16,8 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B5（B4-16〜18 �
 - F27（サンドボックス）✅ — `sandbox run` / `sandbox replay`（`--features dev`、MCPツール非公開）。SQLite backup API で複製し、隔離した専用パスで実サーバーを固定シナリオ表に沿って駆動。各ミューテーション後に `integrity_check` / `foreign_key_check` / `run_all`。失敗時はディレクトリ保持＋`failure.json`、`sandbox replay` で再現。CI は別ジョブ（PR=short、夜間=all）。
 - B5（`defer_until` / 実効手動ブロック / `include_parents`）✅ — v10 で `idx_tasks_defer` を部分索引 `WHERE defer_until IS NOT NULL AND deleted_at IS NULL` に張り替え（`DROP INDEX` してから `CREATE`。`ready` の `defer_until <= :now` 分岐がこの索引を使う）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ`（年≤9999、`INVALID_TIMESTAMP`）、**親子継承しない**。`update_task` は三状態（省略=無変更／`null`=クリア／値=設定）。`ready` は実効手動ブロック（自分∪祖先）も除外し、`include_deferred`（各行 `deferred`）と `include_parents`（祖先行は `context_only`、`ready_count`=`total` と `context_count` を別々に）に対応。`run_all` に `DEFER_FORMAT`（error）と `DEFER_ON_DELETED`（warn）。論理削除は `defer_until` を NULL にする（警告は旧データ用）。
 - **v10 移行ノート**: `defer_until` は v8 で列だけ存在し v10 まで `ready` が見ていなかった。v10 適用後、実DBに未来の `defer_until` が残っているとそのタスクは `ready` から消える。**2026-12-06 時点の実DB（`~/.local/share/tsumugi/todo.db`）は該当0件**（`defer_until` 非NULLも0件）。
+- B6（順序規則・`unblocks`・`why`・defer継承）✅ — `ready` の `ORDER BY` を4段（①blocks上流rank ②実効defer昇順・NULL最後 ③priority ④id_sort）に固定。`sort:"id"` で純 `id_sort` 順に戻せる。`why` は `ready --why` と `list_tasks --why` の各行に `{code, task_id?}` 配列で出し、順序は4段キーと一致。語彙は `STATUS_DONE/ARCHIVED/MERGED`・`BLOCKED_BY`・`MANUAL_BLOCK`・`DEFERRED`・`DEFERRED_BY_ANCESTOR`。実効deferは自タスク∪祖先の **MAX**（列は書き換えない）。`unblocks`（新規ツール、31本目）は逆閉包を再利用。`run_all` に `WHY_ORDER_INCONSISTENT`・`UNBLOCKS_DANGLING`。
+  - **仕様差（実装は実コードに合わせた）**: 指示の `get_task.why` は該当ツールが無いため `list_tasks --why` に載せた。語彙の `PARENT_NOT_DONE`（親の status は ready を左右しない）と `CROSS_PROJECT_DEP`（`blocks` は同一プロジェクト限定）は到達条件が無いため**未定義**（未使用コードを作らない）。`--sort id` は MCP 引数 `sort:"id"`。
 
 ## TODO（未対応・意図的）
 
