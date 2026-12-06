@@ -84,7 +84,7 @@ enum Command {
         /// Only compare live (non-archived) tasks.
         #[arg(long)]
         live_only: bool,
-        /// Maximum pairs to print (default 50).
+        /// Maximum pairs to print (default: all).
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -442,20 +442,28 @@ fn run_command(
         Command::Duplicates { live_only, limit } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let cfg = tsumugi::similarity::SimConfig::default();
-            let pairs = store.find_duplicates(
+            // Compute every pair so the reported total is exact; `--limit` only
+            // trims what is printed.
+            let all = store.find_duplicates(
                 project_id,
                 &cfg,
                 cfg.suggest_threshold,
-                limit.unwrap_or(50),
+                usize::MAX,
                 !live_only,
             )?;
-            if pairs.is_empty() {
+            let total = all.len();
+            if total == 0 {
                 println!("No duplicate candidates.");
             } else {
-                for p in &pairs {
+                let shown = limit.map_or(total, |n| n.min(total));
+                for p in &all[..shown] {
                     println!("{:.2}  #{} <-> #{}", p.score, p.a, p.b);
                 }
-                println!("{} pairs", pairs.len());
+                if shown < total {
+                    println!("{shown} pairs (limited from {total})");
+                } else {
+                    println!("{total} pairs (all)");
+                }
             }
         }
         Command::Migrate => {

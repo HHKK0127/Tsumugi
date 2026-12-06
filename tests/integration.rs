@@ -791,8 +791,12 @@ fn find_duplicates_includes_archived_unless_live_only() {
         )
         .unwrap();
     // Archive both: only the archived-inclusion path can see this pair.
-    store.set_status(pid, &a.id, Status::Archived, false).unwrap();
-    store.set_status(pid, &b.id, Status::Archived, false).unwrap();
+    store
+        .set_status(pid, &a.id, Status::Archived, false)
+        .unwrap();
+    store
+        .set_status(pid, &b.id, Status::Archived, false)
+        .unwrap();
 
     let cfg = tsumugi::similarity::SimConfig::default();
     let with_archived = store.find_duplicates(pid, &cfg, 0.0, 100, true).unwrap();

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - Unreleased
+
+- `duplicates` (CLI): the default `--limit` is now unlimited (it only trims the
+  printed rows); the output ends with the exact total, `N pairs (all)` or
+  `N pairs (limited from M)`. The threshold comparison is pinned as inclusive
+  (`>=`) by `tests/duplicates.rs`.
+
 ## [0.2.1] - 2026-12-06
 
 - Every Rust source carries an `SPDX-License-Identifier` header; CI runs
