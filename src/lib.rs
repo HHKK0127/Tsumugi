@@ -1,4 +1,4 @@
-//! `opencode-todo` — a SQLite-backed TODO tracker exposed as an MCP server.
+//! `tsumugi` — a SQLite-backed TODO tracker exposed as an MCP server.
 //!
 //! The crate is organised in small layers:
 //!

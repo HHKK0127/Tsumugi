@@ -1798,8 +1798,7 @@ impl TodoServer {
 }
 
 #[tool_handler(
-    name = "opencode-todo",
-    version = "0.1.0",
+    name = "tsumugi",
     instructions = "Persistent, project-scoped TODO tracking backed by SQLite.\n\
         - ids are opaque: read them from a list_tasks/get_active_tasks result, never guess.\n\
         - Mutations: dry-run first, read the diff, then apply. A `dry_run` that\n\
