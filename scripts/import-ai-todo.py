@@ -24,6 +24,7 @@ import argparse
 import csv
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -191,6 +192,27 @@ class Mcp:
 
 
 ID_RE = re.compile(r"# #([0-9.]+) ")
+MARKER_RE = re.compile(r"ai-todo:#([0-9.]+)")
+
+
+def existing_markers(db):
+    """Return the set of ai-todo ids already imported (read from the notes)."""
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        return set()
+    try:
+        rows = conn.execute("SELECT body FROM notes WHERE body LIKE 'ai-todo:#%'").fetchall()
+    except sqlite3.OperationalError:
+        return set()
+    finally:
+        conn.close()
+    found = set()
+    for (body,) in rows:
+        m = MARKER_RE.search(body or "")
+        if m:
+            found.add(m.group(1))
+    return found
 
 
 def main():
@@ -224,9 +246,15 @@ def main():
 
     mcp = Mcp(args.bin, args.db, args.root)
     mcp.initialize()
+    seen = existing_markers(args.db)
     rows = []
     errors = 0
+    skipped = 0
     for t in tasks:
+        if t["id"] in seen:
+            print(f"  #{t['id']} already imported; skipping", file=sys.stderr)
+            skipped += 1
+            continue
         tags = [tag for tag in t["tags"] if not tag.isdigit()]
         first_note = f"ai-todo:#{t['id']}"
         if t["title_rest"]:
@@ -261,7 +289,7 @@ def main():
             w.writeheader()
             w.writerows(rows)
         print(f"map -> {args.map}")
-    print(f"imported {len(rows)} / {len(tasks)} (errors={errors})")
+    print(f"imported {len(rows)} / {len(tasks)} (skipped={skipped}, errors={errors})")
 
 
 if __name__ == "__main__":
