@@ -121,11 +121,47 @@ fn every_listed_id_round_trips_through_the_display() {
 
     for task in tasks {
         let id = task["id"].as_str().unwrap();
+        let display = task["display_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("list row has no display_id: {task}"));
+        assert!(
+            display.starts_with('#'),
+            "display_id must start with #: {display}"
+        );
         let (canonical, code) = run(&root, &db, &["show", id]);
         assert_eq!(code, 0, "show {id} failed");
+        // The server's display form must round-trip.
+        let (by_display, code) = run(&root, &db, &["show", display]);
+        assert_eq!(code, 0, "show {display} (display_id) must succeed");
+        assert_eq!(
+            by_display, canonical,
+            "display_id {display} must match show {id}"
+        );
+        // A fully padded (3-digit per segment) spelling must also round-trip.
         let (padded, code) = run(&root, &db, &["show", &format!("#{}", pad3(id))]);
         assert_eq!(code, 0, "show #{} must succeed", pad3(id));
         assert_eq!(padded, canonical, "padded #{id} must match show {id}");
+    }
+
+    // `--format plain` uses the same display form as the JSON `display_id`.
+    let (plain, code) = run(&root, &db, &["list", "--all", "--format", "plain"]);
+    assert_eq!(code, 0, "list --format plain failed");
+    let plain_ids: Vec<&str> = plain
+        .lines()
+        .filter_map(|l| l.split('\t').next())
+        .filter(|c| c.starts_with('#'))
+        .collect();
+    let json_ids: Vec<&str> = tasks
+        .iter()
+        .map(|t| t["display_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        plain_ids.len(),
+        json_ids.len(),
+        "plain/json id count differs"
+    );
+    for (p, j) in plain_ids.iter().zip(json_ids.iter()) {
+        assert_eq!(p, j, "plain and json display forms must agree");
     }
 
     // The export prints its own padded spelling; read it back and show each.

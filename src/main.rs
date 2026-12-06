@@ -626,7 +626,12 @@ fn run_command(
             if format == "plain" {
                 for r in &rows {
                     let title = truncate(&r.title).replace(['\t', '\n', '\r'], " ");
-                    println!("#{}\t{}\t{}", r.id, r.status, title);
+                    println!(
+                        "{}\t{}\t{}",
+                        tsumugi::id::display_id(&r.id),
+                        r.status,
+                        title
+                    );
                 }
                 return Ok(());
             }
@@ -636,6 +641,7 @@ fn run_command(
                 .map(|r| {
                     let mut obj = serde_json::json!({
                         "id": r.id,
+                        "display_id": tsumugi::id::display_id(&r.id),
                         "title": truncate(&r.title),
                         "status": r.status,
                         "priority": r.priority,

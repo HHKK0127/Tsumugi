@@ -34,6 +34,19 @@ pub fn clean(value: &str) -> String {
         .join(".")
 }
 
+/// The **display** spelling of a task id.
+///
+/// `#` plus the id left-padded with zeros to at least three characters
+/// (`18` -> `#018`). A dotted id is already at least three characters, so it is
+/// returned unchanged (`1.2` -> `#1.2`). This is the single source of the
+/// display form: `list` (JSON `display_id` and `--format plain`) and the
+/// sidebar all use it, so the padding cannot drift between them. The `id`
+/// field stays bare — that is the input form [`clean`] accepts.
+pub fn display_id(id: &str) -> String {
+    let width = id.chars().count().max(3);
+    format!("#{id:0>width$}")
+}
+
 /// Strip the leading zeros of one dotted segment (`001` -> `1`, `000` -> `0`).
 fn normalize_segment(segment: &str) -> String {
     if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
@@ -59,6 +72,20 @@ mod tests {
         assert_eq!(clean("#87"), "87");
         assert_eq!(clean("87"), "87");
         assert_eq!(clean("  t#87  "), "87");
+    }
+
+    #[test]
+    fn display_id_pads_to_three() {
+        assert_eq!(super::display_id("18"), "#018");
+        assert_eq!(super::display_id("1"), "#001");
+        assert_eq!(super::display_id("1234"), "#1234");
+        // A dotted id is already >= 3 chars, so it is unchanged.
+        assert_eq!(super::display_id("1.2"), "#1.2");
+        assert_eq!(super::display_id("12.3"), "#12.3");
+        // The display form round-trips through `clean`.
+        for id in ["18", "1", "1234", "1.2", "12.3"] {
+            assert_eq!(clean(&super::display_id(id)), id, "round-trip {id}");
+        }
     }
 
     #[test]
