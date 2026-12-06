@@ -55,8 +55,8 @@ retire a superseded item by marking it replaced, not by overwriting it.
 
 ## Namespace
 
-The MCP namespace is `tsumugi`. The old key `todo` is announced once in
-0.2.0 and then retired (no compatibility alias).
+The MCP namespace is `tsumugi`. The old `todo` key was retired with the v0.2.0
+release (no compatibility alias); client configs keep only `tsumugi`.
 
 ## Invariants
 

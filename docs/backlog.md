@@ -6,7 +6,7 @@
 
 Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
-- **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。**`v0.2.0` タグ／GitHub Release の時点で、`~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除する**（両方生かすと毎セッションでツール62本が文脈に載る）。crates.io への publish は行わない（`Cargo.toml` に `publish = false`、配布は git のタグ固定）。
+- **0.2.0 リリース済み（2026-12-06）**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。`v0.2.0` タグ（`4062c97`）と GitHub Release（https://github.com/HHKK0127/Tsumugi/releases/tag/v0.2.0）を作成済み。**クライアント設定 `~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除した**（`tsumugi` のみ。両方生かすと毎セッションでツール62本が文脈に載る）。crates.io への publish は行わない（`Cargo.toml` に `publish = false`、配布は git のタグ固定）。
 
 ### リリース手順（0.2.0 以降）
 
