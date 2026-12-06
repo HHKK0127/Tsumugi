@@ -11,11 +11,21 @@ pointers; do not transcribe the spec (it will rot).
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test
-cargo run -- doctor --deep      # read-only invariant checks (slower)
+cargo run -- doctor --deep              # read-only invariant checks (slower)
+cargo run --features dev -- sandbox run  # isolated scenarios + invariants
 ```
 
 Do not push until CI is green. The only exception is a CI-repair commit on its
 own.
+
+### Sandbox (feature `dev`)
+
+`sandbox run` copies the database with the SQLite backup API into a throwaway
+directory and drives the real MCP server through the fixed scenario table,
+checking `integrity_check`, `foreign_key_check` and the F28 invariants after
+every mutation. It is CLI-only, never an MCP tool, and never mixed into
+`cargo test` (it has its own CI job). A failure keeps the directory and writes
+`failure.json`; `sandbox replay <dir>` re-runs the recorded scenario.
 
 ## Before you touch
 

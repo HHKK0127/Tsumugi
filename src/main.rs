@@ -166,6 +166,47 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Developer sandbox: run the fixed scenarios against an isolated copy.
+    #[cfg(feature = "dev")]
+    #[command(name = "sandbox")]
+    Sandbox(SandboxArgs),
+}
+
+/// `sandbox` arguments (feature `dev`).
+#[cfg(feature = "dev")]
+#[derive(Debug, Args)]
+struct SandboxArgs {
+    #[command(subcommand)]
+    action: SandboxAction,
+}
+
+#[cfg(feature = "dev")]
+#[derive(Debug, Subcommand)]
+enum SandboxAction {
+    /// Run scenarios in a fresh sandbox.
+    Run {
+        /// Use this database as the source (default: the configured one, else empty).
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// `short` (default), `all`, or a single scenario name.
+        #[arg(long, default_value = "short")]
+        scenarios: String,
+        /// Keep the sandbox directory even on success.
+        #[arg(long)]
+        keep: bool,
+        /// Run under this directory instead of a fresh temp one.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Wall-clock budget in seconds.
+        #[arg(long, default_value_t = 120)]
+        timeout_secs: u64,
+    },
+    /// Re-run the scenario recorded in a kept sandbox directory.
+    Replay {
+        dir: PathBuf,
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -229,6 +270,15 @@ enum TriageAction {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+
+    // The sandbox manages its own isolated database and must not touch the real
+    // one: skip legacy migration, the write lock, and `migrate` entirely.
+    #[cfg(feature = "dev")]
+    if matches!(&cli.command, Some(Command::Sandbox(_))) {
+        if let Some(Command::Sandbox(args)) = cli.command {
+            return run_sandbox(args);
+        }
+    }
 
     let explicit_db =
         cli.db.is_some() || config::env_first(&["TSUMUGI_DB", "OPENCODE_TODO_DB"]).is_some();
@@ -488,9 +538,51 @@ fn run_command(
             db_path,
         )?,
         Command::Recompute { all } => run_recompute(all, root_override, db_path)?,
+        #[cfg(feature = "dev")]
+        Command::Sandbox(args) => run_sandbox(args)?,
         Command::Serve => unreachable!("serve is handled in main"),
     }
     Ok(())
+}
+
+/// `sandbox run|replay` (feature `dev`). Never touches the real database.
+#[cfg(feature = "dev")]
+fn run_sandbox(args: SandboxArgs) -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tsumugi::sandbox;
+
+    let outcome = match args.action {
+        SandboxAction::Run {
+            from,
+            scenarios,
+            keep,
+            dir,
+            timeout_secs,
+        } => {
+            let root = dir.unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("tsumugi-sandbox-{}", tsumugi::ulid::new_ulid()))
+            });
+            let filter = if scenarios == "all" {
+                None
+            } else {
+                Some(scenarios.as_str())
+            };
+            sandbox::run(
+                &root,
+                from.as_deref(),
+                filter,
+                keep,
+                Duration::from_secs(timeout_secs),
+            )?
+        }
+        SandboxAction::Replay { dir, from } => sandbox::replay(&dir, from.as_deref())?,
+    };
+
+    match &outcome {
+        sandbox::RunOutcome::Ok { ran } => println!("sandbox: {ran} scenario(s) ok"),
+        _ => eprintln!("sandbox: failed (exit {})", outcome.exit_code()),
+    }
+    std::process::exit(outcome.exit_code());
 }
 
 /// `recompute --all`: recompute every live task's blocked/todo state.

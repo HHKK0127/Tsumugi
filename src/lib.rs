@@ -32,6 +32,8 @@ pub mod ops;
 pub mod output;
 pub mod plan;
 pub mod project;
+#[cfg(feature = "dev")]
+pub mod sandbox;
 pub mod server;
 pub mod similarity;
 pub mod store;

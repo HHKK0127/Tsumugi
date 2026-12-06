@@ -1634,9 +1634,40 @@ impl ServerHandler for TodoServer {
             .as_ref()
             .map(|m| serde_json::Value::Object(m.clone()));
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let result = self.tool_router.call(tcc).await;
+        let mut result = self.tool_router.call(tcc).await;
+        self.append_warnings(&mut result);
         self.log_tool_error(&tool, args.as_ref(), &result);
         result
+    }
+}
+
+impl TodoServer {
+    /// Append any warnings a mutation raised (e.g. a truncated recompute) to a
+    /// successful result, so the client is never left with a silent truncation.
+    fn append_warnings(&self, result: &mut Result<rmcp::model::CallToolResponse, McpError>) {
+        let warnings = self.store.take_warnings();
+        if warnings.is_empty() {
+            return;
+        }
+        let Ok(rmcp::model::CallToolResponse::Complete(res)) = result else {
+            return;
+        };
+        if res.is_error == Some(true) {
+            return;
+        }
+        let suffix: String = warnings
+            .iter()
+            .map(|w| format!("\n{w}"))
+            .collect::<String>();
+        if let Some(ContentBlock::Text(text)) = res
+            .content
+            .iter_mut()
+            .find(|b| matches!(b, ContentBlock::Text(_)))
+        {
+            text.text.push_str(&suffix);
+        } else {
+            res.content.push(ContentBlock::text(suffix));
+        }
     }
 }
 

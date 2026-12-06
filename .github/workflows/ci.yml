@@ -38,6 +38,27 @@ jobs:
       - name: Publish dry-run
         run: cargo publish --locked --dry-run
 
+  # F27: the developer sandbox, kept out of the main test job so its runtime
+  # stays predictable. Short scenario set on every PR.
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (dev)
+        run: cargo clippy --locked --all-targets --features dev -- -D warnings
+      - name: Sandbox tests
+        run: cargo test --locked --features dev --test sandbox
+      - name: Sandbox scenarios (short)
+        run: cargo run --locked --features dev -- sandbox run --scenarios short
+
   # Verify the declared MSRV (Cargo.toml `rust-version`) actually builds.
   msrv:
     runs-on: ubuntu-latest

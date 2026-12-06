@@ -1,0 +1,39 @@
+name: Nightly
+
+on:
+  schedule:
+    # 03:17 UTC daily.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The full sandbox scenario set (including the deep-chain case), with the
+  # sandbox directory uploaded as an artifact when a run fails.
+  sandbox-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Sandbox scenarios (all)
+        run: cargo run --locked --features dev -- sandbox run --scenarios all --dir sandbox-artifacts
+      - name: Upload sandbox artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-artifacts
+          path: sandbox-artifacts
+          if-no-files-found: ignore
