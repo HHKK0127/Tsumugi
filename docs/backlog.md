@@ -18,6 +18,26 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B6（B4-16〜18 �
 - **v10 移行ノート**: `defer_until` は v8 で列だけ存在し v10 まで `ready` が見ていなかった。v10 適用後、実DBに未来の `defer_until` が残っているとそのタスクは `ready` から消える。**2026-12-06 時点の実DB（`~/.local/share/tsumugi/todo.db`）は該当0件**（`defer_until` 非NULLも0件）。
 - B6（順序規則・`unblocks`・`why`・defer継承）✅ — `ready` の `ORDER BY` を4段（①blocks上流rank ②実効defer昇順・NULL最後 ③priority ④id_sort）に固定。`sort:"id"` で純 `id_sort` 順に戻せる。`why` は `ready --why` と `list_tasks --why` の各行に `{code, task_id?}` 配列で出し、順序は4段キーと一致。語彙は `STATUS_DONE/ARCHIVED/MERGED`・`BLOCKED_BY`・`MANUAL_BLOCK`・`DEFERRED`・`DEFERRED_BY_ANCESTOR`。実効deferは自タスク∪祖先の **MAX**（列は書き換えない）。`unblocks`（新規ツール、31本目）は逆閉包を再利用。`run_all` に `WHY_ORDER_INCONSISTENT`・`UNBLOCKS_DANGLING`。
   - **仕様差（実装は実コードに合わせた）**: 指示の `get_task.why` は該当ツールが無いため `list_tasks --why` に載せた。語彙の `PARENT_NOT_DONE`（親の status は ready を左右しない）と `CROSS_PROJECT_DEP`（`blocks` は同一プロジェクト限定）は到達条件が無いため**未定義**（未使用コードを作らない）。`--sort id` は MCP 引数 `sort:"id"`。
+- B7（force ポイント・エラーコード）✅ — v11 で `forced_at` / `forced_reason` / `forced_why` を追加（`forced_active` は導出、列に持たない）。`start_task(force=false)` は ready でないと `NOT_READY`（`structuredContent.error.details.why` に `why` 配列を構造化で同梱）。`force=true` は `reason` 必須（空は `FORCE_REASON_REQUIRED`）、`done/archived/merged` へは `FORCE_ON_DONE`/`FORCE_ON_ARCHIVED`。二重 force は上書き＋再スナップショット。`why` の先頭に `FORCED{reason}`（`forced_active` の間だけ）。`ready --include-forced` は `in_progress` かつ `forced_active` を `forced:true` 付きで返す。終端遷移で `forced_at`/`forced_why` をクリア（`forced_reason` は履歴として残す）。`run_all` に `FORCED_WITHOUT_REASON`（error）・`FORCED_ON_TERMINAL`（error）・`FORCED_STALE`（warn）。
+
+### エラーコード一覧（M10 の `ErrorCode`）
+
+| code | 意味 |
+|---|---|
+| `BLOCKED` | 実効ブロッカーで塞がれている |
+| `WIP_LIMIT` | 同時進行の上限 |
+| `VERSION_CONFLICT` | `expected_version` 不一致 |
+| `NOT_FOUND` | 対象が無い |
+| `VALIDATION` | 引数が不正 |
+| `DUPLICATE` | 重複 |
+| `INVALID_TIMESTAMP` | `defer_until` が厳密な UTC でない |
+| `NOT_READY` | ready でないタスクの起動（`details.why` 同梱） |
+| `FORCE_REASON_REQUIRED` | `force=true` で `reason` が空 |
+| `ALREADY_IN_PROGRESS` | すでに `in_progress` |
+| `FORCE_ON_DONE` | `done` への force |
+| `FORCE_ON_ARCHIVED` | `archived`/`merged` への force |
+| `SQL` / `IO` / `PANIC` / `INTERNAL` | 内部 |
+
 
 ## TODO（未対応・意図的）
 

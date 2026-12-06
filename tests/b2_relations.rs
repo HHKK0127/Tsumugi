@@ -158,7 +158,9 @@ fn supersede_in_progress_warns() {
     let store = store();
     let pid = store.ensure_project("/p", None).unwrap();
     let target = add(&store, pid, "target");
-    store.start_task(pid, &target, true).unwrap();
+    store
+        .start_task(pid, &target, true, Some("test force"))
+        .unwrap();
     let replacement = add(&store, pid, "replacement");
 
     let request = UpdateRequest {

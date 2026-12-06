@@ -402,9 +402,9 @@ fn parent_context_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let c = add_child(&store, pid, "c", &g);
     add_child(&store, pid, "leaf", &c);
     let x = add(&store, pid, "x");
-    store.start_task(pid, &g, false).unwrap();
-    store.start_task(pid, &c, false).unwrap();
-    store.start_task(pid, &x, false).unwrap();
+    store.start_task(pid, &g, false, None).unwrap();
+    store.start_task(pid, &c, false, None).unwrap();
+    store.start_task(pid, &x, false, None).unwrap();
     let log = dir.path().join("errors.log");
     drop(store);
     (dir, db_path, log)

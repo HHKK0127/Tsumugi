@@ -123,6 +123,9 @@ fn rebuild_preserves_schema_and_rows() {
         let ok = item.starts_with("superseded_by")
             || item.starts_with("defer_until")
             || item.starts_with("blocked_manual")
+            || item.starts_with("forced_at")
+            || item.starts_with("forced_reason")
+            || item.starts_with("forced_why")
             || item.starts_with("CHECK");
         assert!(ok, "unexpected addition: {item}");
     }

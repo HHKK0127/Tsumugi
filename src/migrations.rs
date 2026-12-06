@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
 
 /// The schema version this build expects after migration.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// v1 — the initial schema. Every statement is `IF NOT EXISTS`, so this is
 /// idempotent on databases created before `user_version` was tracked.
@@ -183,6 +183,14 @@ CREATE INDEX IF NOT EXISTS idx_tasks_defer ON tasks(project_id, defer_until)
     WHERE defer_until IS NOT NULL AND deleted_at IS NULL;
 "#;
 
+/// v11 — record a `force` start: when, why, and the reasons it overrode.
+/// `forced_active` is derived, never stored.
+const V11: &str = r#"
+ALTER TABLE tasks ADD COLUMN forced_at TEXT;
+ALTER TABLE tasks ADD COLUMN forced_reason TEXT;
+ALTER TABLE tasks ADD COLUMN forced_why TEXT;
+"#;
+
 /// A single migration step.
 pub enum Migration {
     /// One or more `;`-separated statements, run in a transaction.
@@ -203,6 +211,7 @@ pub const MIGRATIONS: &[(u32, Migration)] = &[
     (8, Migration::Rebuild(migrate_v8)),
     (9, Migration::Sql(V9)),
     (10, Migration::Sql(V10)),
+    (11, Migration::Sql(V11)),
 ];
 
 /// Zero-pad every `.`-separated segment of *id* to six digits.

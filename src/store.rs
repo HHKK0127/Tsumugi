@@ -83,8 +83,18 @@ pub enum UpdateOutcome {
 pub enum StartOutcome {
     Started(Task),
     NotFound,
-    /// The task has open blockers; start is refused unless forced.
-    Blocked(Vec<String>),
+    /// The task is already in progress.
+    AlreadyInProgress,
+    /// The task is not ready; `why` lists the reasons (B7-1).
+    NotReady {
+        why: Vec<WhyReason>,
+    },
+    /// A force start needs a non-empty reason.
+    ForceReasonRequired,
+    /// Force was requested on a terminal task (`done` / `archived` / `merged`).
+    ForceOnTerminal {
+        status: String,
+    },
 }
 
 /// Aggregated counts returned by [`Store::stats`].
@@ -798,36 +808,65 @@ impl Store {
     ///
     /// The blocker check and the status update run in the same `IMMEDIATE`
     /// transaction so a concurrent completion cannot slip between them.
-    pub fn start_task(&self, project_id: i64, task_id: &str, force: bool) -> Result<StartOutcome> {
+    pub fn start_task(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        force: bool,
+        reason: Option<&str>,
+    ) -> Result<StartOutcome> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists: Option<i64> = tx
+        let status: Option<String> = tx
             .query_row(
-                "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
+                "SELECT status FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, task_id],
                 |r| r.get(0),
             )
             .optional()?;
-        if exists.is_none() {
+        let Some(status) = status else {
             return Ok(StartOutcome::NotFound);
-        }
-        if !force {
-            let blockers: Vec<String> = unresolved_blockers_conn(&tx, project_id, task_id)?
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect();
-            // A manual block (own or inherited) is a guard too, even with no
-            // blocker edges; the caller renders the reason from `blocked_message`.
-            if !blockers.is_empty() || effective_manual_block(&tx, project_id, task_id)? {
-                return Ok(StartOutcome::Blocked(blockers));
-            }
-        }
+        };
         let ts = now_iso();
-        tx.execute(
-            "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2, version = version + 1
-              WHERE project_id = ?3 AND id = ?4",
-            params![Status::InProgress.as_str(), ts, project_id, task_id],
-        )?;
+        if force {
+            let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) else {
+                return Ok(StartOutcome::ForceReasonRequired);
+            };
+            if matches!(status.as_str(), "done" | "archived" | "merged") {
+                return Ok(StartOutcome::ForceOnTerminal { status });
+            }
+            // Snapshot the reasons being overridden, then force. A second force
+            // is allowed: it overwrites the reason and re-snapshots.
+            let why = why_reasons(&tx, project_id, task_id, &ts)?;
+            let why_json = serde_json::to_string(&why)?;
+            tx.execute(
+                "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
+                    version = version + 1, forced_at = ?2, forced_reason = ?3, forced_why = ?4
+                  WHERE project_id = ?5 AND id = ?6",
+                params![
+                    Status::InProgress.as_str(),
+                    ts,
+                    reason,
+                    why_json,
+                    project_id,
+                    task_id
+                ],
+            )?;
+        } else {
+            if status == Status::InProgress.as_str() {
+                return Ok(StartOutcome::AlreadyInProgress);
+            }
+            let why = why_reasons(&tx, project_id, task_id, &ts)?;
+            if !why.is_empty() {
+                return Ok(StartOutcome::NotReady { why });
+            }
+            tx.execute(
+                "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
+                    version = version + 1
+                  WHERE project_id = ?3 AND id = ?4",
+                params![Status::InProgress.as_str(), ts, project_id, task_id],
+            )?;
+        }
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         drop(guard);
@@ -835,6 +874,45 @@ impl Store {
             self.get_task(project_id, task_id)?
                 .ok_or_else(|| anyhow!("task vanished after start"))?,
         ))
+    }
+
+    /// The recorded force info of a task, if it was ever force-started.
+    pub fn forced_info(&self, project_id: i64, task_id: &str) -> Result<Option<ForcedInfo>> {
+        let conn = self.lock();
+        forced_info_conn(&conn, project_id, task_id)
+    }
+
+    /// Whether a task's force is still active (derived, B7-2-4).
+    pub fn forced_active(&self, project_id: i64, task_id: &str, now: &str) -> Result<bool> {
+        let conn = self.lock();
+        forced_active_conn(&conn, project_id, task_id, now)
+    }
+
+    /// In-progress tasks whose force is still active, ordered by the ready
+    /// sort key. Used by `ready --include-forced` (B7-3-3).
+    pub fn forced_in_progress(&self, project_id: i64, now: &str) -> Result<Vec<Task>> {
+        let conn = self.lock();
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks
+                  WHERE project_id = ?1 AND status = 'in_progress' AND forced_at IS NOT NULL
+                  ORDER BY id_sort",
+            )?;
+            let rows = stmt
+                .query_map(params![project_id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut out: Vec<(TierKey, Task)> = Vec::new();
+        for id in ids {
+            if forced_active_conn(&conn, project_id, &id, now)? {
+                if let Some(task) = task_opt(&conn, project_id, &id)? {
+                    out.push((tier_key(&conn, project_id, &id, now)?, task));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out.into_iter().map(|(_, t)| t).collect())
     }
 
     /// Complete *task_id*; return the number of tasks affected.
@@ -858,7 +936,8 @@ impl Store {
         for id in &ids {
             affected += tx.execute(
                 "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2,
-                                  version = version + 1
+                                  version = version + 1,
+                                  forced_at = NULL, forced_why = NULL
                   WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
                 params![Status::Done.as_str(), ts, project_id, id],
             )?;
@@ -926,7 +1005,9 @@ impl Store {
                         completed_at = CASE
                             WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
                             ELSE NULL
-                        END
+                        END,
+                        forced_at = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_at END,
+                        forced_why = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_why END
                   WHERE project_id = ?3 AND id = ?4",
                 params![status.as_str(), ts, project_id, id],
             )?;
@@ -2472,6 +2553,7 @@ impl Store {
             tx.execute(
                 "UPDATE tasks SET status = 'merged', merged_into = ?1,
                     merged_from_status = ?2, merged_from_parent = ?3, merged_from_sort = ?4,
+                    forced_at = NULL, forced_why = NULL,
                     updated_at = ?5, version = version + 1
                   WHERE project_id = ?6 AND id = ?7",
                 params![
@@ -3058,11 +3140,18 @@ pub struct WhyReason {
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// Set only for `FORCED`: the reason the start was forced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl WhyReason {
     fn new(code: &'static str, task_id: Option<String>) -> Self {
-        Self { code, task_id }
+        Self {
+            code,
+            task_id,
+            reason: None,
+        }
     }
 }
 
@@ -4545,6 +4634,7 @@ fn supersede_task(
     };
     conn.execute(
         "UPDATE tasks SET status = 'archived', archived_reason = 'superseded', superseded_by = ?1,
+            forced_at = NULL, forced_why = NULL,
             updated_at = ?2, version = version + 1
           WHERE project_id = ?3 AND id = ?4",
         params![task_id, now_iso(), project_id, target],
@@ -4720,8 +4810,8 @@ pub(crate) fn tier_key(
 }
 
 /// The reasons a task is not ready (B6-2), ordered by the tier key of the
-/// referenced task.
-pub(crate) fn why_for(
+/// referenced task. Does **not** include the `FORCED` marker (see [`why_for`]).
+pub(crate) fn why_reasons(
     conn: &Connection,
     project_id: i64,
     task_id: &str,
@@ -4737,12 +4827,7 @@ pub(crate) fn why_for(
         "archived" => reasons.push((self_key, WhyReason::new("STATUS_ARCHIVED", None))),
         "merged" => reasons.push((self_key, WhyReason::new("STATUS_MERGED", None))),
         _ => {
-            let manual: i64 = conn.query_row(
-                "SELECT blocked_manual FROM tasks WHERE project_id = ?1 AND id = ?2",
-                params![project_id, task_id],
-                |r| r.get(0),
-            )?;
-            if manual != 0 {
+            if effective_manual_block(conn, project_id, task_id)? {
                 reasons.push((self_key.clone(), WhyReason::new("MANUAL_BLOCK", None)));
             }
             if is_future(task.defer_until.as_deref(), now) {
@@ -4776,6 +4861,113 @@ pub(crate) fn why_for(
     }
     reasons.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.code.cmp(b.1.code)));
     Ok(reasons.into_iter().map(|(_, r)| r).collect())
+}
+
+/// A `forced_why` entry as stored (JSON), for parsing.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct StoredReason {
+    code: String,
+    #[serde(default)]
+    task_id: Option<String>,
+}
+
+/// The recorded force info of a task.
+pub struct ForcedInfo {
+    pub at: String,
+    pub reason: String,
+    pub why: Vec<(String, Option<String>)>,
+}
+
+fn forced_info_conn(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+) -> Result<Option<ForcedInfo>> {
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT forced_at, forced_reason, forced_why FROM tasks
+              WHERE project_id = ?1 AND id = ?2",
+            params![project_id, task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((Some(at), Some(reason), why_json)) = row else {
+        return Ok(None);
+    };
+    let stored: Vec<StoredReason> = why_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    Ok(Some(ForcedInfo {
+        at,
+        reason,
+        why: stored.into_iter().map(|r| (r.code, r.task_id)).collect(),
+    }))
+}
+
+/// `forced_active` is derived: an `in_progress` task whose recorded force
+/// reasons are not all resolved yet (B7-2-4). Never written to a column.
+fn forced_active_conn(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    now: &str,
+) -> Result<bool> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() != Some("in_progress") {
+        return Ok(false);
+    }
+    let Some(info) = forced_info_conn(conn, project_id, task_id)? else {
+        return Ok(false);
+    };
+    if info.why.is_empty() {
+        return Ok(false);
+    }
+    let current = why_reasons(conn, project_id, task_id, now)?;
+    Ok(info
+        .why
+        .iter()
+        .any(|(code, task)| current.iter().any(|c| c.code == code && c.task_id == *task)))
+}
+
+/// Whether a task's force is still active (connection-based; B7-2-4).
+pub(crate) fn forced_active(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    now: &str,
+) -> Result<bool> {
+    forced_active_conn(conn, project_id, task_id, now)
+}
+
+/// The reasons a task is not ready, with the `FORCED` marker prepended while
+/// the force is still active (B7-3).
+pub(crate) fn why_for(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    now: &str,
+) -> Result<Vec<WhyReason>> {
+    let mut reasons = why_reasons(conn, project_id, task_id, now)?;
+    if forced_active_conn(conn, project_id, task_id, now)? {
+        if let Some(info) = forced_info_conn(conn, project_id, task_id)? {
+            reasons.insert(
+                0,
+                WhyReason {
+                    code: "FORCED",
+                    task_id: None,
+                    reason: Some(info.reason),
+                },
+            );
+        }
+    }
+    Ok(reasons)
 }
 
 /// Tasks that would become ready if *task_id* were completed (B6-4).

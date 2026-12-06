@@ -180,7 +180,7 @@ fn in_progress_is_untouched() {
     let pid = store.ensure_project("/p", None).unwrap();
     let a = add(&store, pid, "a");
     let b = add(&store, pid, "b");
-    store.start_task(pid, &a, false).unwrap();
+    store.start_task(pid, &a, false, None).unwrap();
     assert_eq!(status(&store, pid, &a), "in_progress");
 
     store
@@ -458,13 +458,17 @@ fn manual_block_propagates_to_descendants() {
     assert!(err.contains("blocked (inherited manual)"), "{err}");
 
     // Starting a descendant is refused without force, even with no own blocker.
-    match store.start_task(pid, &g, false).unwrap() {
-        StartOutcome::Blocked(_) => {}
-        other => panic!("expected Blocked, got {other:?}"),
+    match store.start_task(pid, &g, false, None).unwrap() {
+        StartOutcome::NotReady { why } => assert!(
+            why.iter()
+                .any(|r| r.code == "BLOCKED_BY" || r.code == "MANUAL_BLOCK"),
+            "{why:?}"
+        ),
+        other => panic!("expected NotReady, got {other:?}"),
     }
     assert_eq!(status(&store, pid, &g), "blocked");
     assert!(matches!(
-        store.start_task(pid, &g, true).unwrap(),
+        store.start_task(pid, &g, true, Some("test force")).unwrap(),
         StartOutcome::Started(_)
     ));
 }

@@ -582,7 +582,7 @@ pub fn scenarios() -> Vec<Scenario> {
                 ),
                 Step::read("ready", json!({})),
                 // Starting a blocked task is refused.
-                Step::tool("start_task", json!({ "task_id": "2" })).expect_error("BLOCKED"),
+                Step::tool("start_task", json!({ "task_id": "2" })).expect_error("NOT_READY"),
                 Step::tool("complete_task", json!({ "task_ids": ["1"] })),
                 Step::read("ready", json!({})),
             ],
@@ -717,6 +717,30 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::read("unblocks", json!({ "task_id": "1", "json": true })),
                 Step::read("ready", json!({ "json": true, "why": true })),
                 Step::tool("complete_task", json!({ "task_ids": ["1"] })),
+                Step::read("ready", json!({ "json": true, "why": true })),
+            ],
+        ),
+        Scenario::new(
+            "b7_force",
+            true,
+            vec![
+                add("blocker"),
+                add("target"),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "2", "blockers_add": ["1"] }),
+                ),
+                // Not ready without force.
+                Step::tool("start_task", json!({ "task_id": "2" })).expect_error("NOT_READY"),
+                // Force needs a reason.
+                Step::tool("start_task", json!({ "task_id": "2", "force": true }))
+                    .expect_error("FORCE_REASON_REQUIRED"),
+                // Force with a reason succeeds.
+                Step::tool(
+                    "start_task",
+                    json!({ "task_id": "2", "force": true, "reason": "ship" }),
+                ),
+                Step::read("ready", json!({ "json": true, "include_forced": true })),
                 Step::read("ready", json!({ "json": true, "why": true })),
             ],
         ),

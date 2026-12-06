@@ -224,6 +224,7 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     check_ready_no_blocked(conn, &mut out)?;
     check_why_order(conn, &mut out)?;
     check_unblocks_dangling(conn, &mut out)?;
+    check_forced(conn, &mut out)?;
 
     Ok(out)
 }
@@ -602,4 +603,50 @@ fn query_unrunnable(query: &str) -> Option<&'static str> {
         return Some("unbalanced brackets");
     }
     None
+}
+
+/// B7-4: forced-start bookkeeping.
+fn check_forced(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    collect(
+        conn,
+        out,
+        "FORCED_WITHOUT_REASON",
+        "SELECT project_id, id FROM tasks
+          WHERE forced_at IS NOT NULL
+            AND (forced_reason IS NULL OR trim(forced_reason) = '')",
+        "re-force with a reason, or clear forced_at",
+    )?;
+    collect(
+        conn,
+        out,
+        "FORCED_ON_TERMINAL",
+        "SELECT project_id, id FROM tasks
+          WHERE forced_at IS NOT NULL AND status IN ('done','archived','merged')",
+        "clear forced_at on the terminal task",
+    )?;
+    let now = crate::models::now_iso();
+    for pid in project_ids(conn)? {
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks
+                  WHERE project_id = ?1 AND status = 'in_progress' AND forced_at IS NOT NULL
+                  ORDER BY id_sort",
+            )?;
+            let rows = stmt
+                .query_map([pid], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for id in ids {
+            if !crate::store::forced_active(conn, pid, &id, &now)? {
+                out.push(Violation::warn(
+                    "FORCED_STALE",
+                    pid,
+                    format!("#{id}: forced_at is set but the force is no longer active"),
+                    "the reasons were resolved; complete the task or clear forced_at",
+                ));
+            }
+        }
+    }
+    Ok(())
 }

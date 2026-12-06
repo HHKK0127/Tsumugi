@@ -196,9 +196,12 @@ struct PurgeArgs {
 struct StartTaskArgs {
     /// Task id (e.g. "12" or "12.3").
     task_id: String,
-    /// Start even if the task has unresolved blockers.
+    /// Start even if the task is not ready; requires a non-empty `reason`.
     #[serde(default)]
     force: bool,
+    /// Why the start is forced (required when `force=true`).
+    #[serde(default)]
+    reason: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -224,6 +227,10 @@ struct ReadyArgs {
     /// `id` restores the pure `id_sort` order (default: the B6-1 four-tier key).
     #[serde(default)]
     sort: Option<String>,
+    /// Also return in-progress tasks whose force is still active, marked
+    /// `forced: true`. Off by default.
+    #[serde(default)]
+    include_forced: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -810,25 +817,45 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
-        match self.store.start_task(project_id, &id, args.force) {
+        match self
+            .store
+            .start_task(project_id, &id, args.force, args.reason.as_deref())
+        {
             Ok(StartOutcome::Started(task)) => text_result(format!(
                 "Started task #{id}.\n\n{}",
                 formatting::render_task_detail(&task)
             )),
             Ok(StartOutcome::NotFound) => error_result(format!("Error: task {id:?} not found")),
-            Ok(StartOutcome::Blocked(blockers)) => {
-                let message = crate::plan::blocked_message(&self.store, project_id, &id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        let list = blockers
-                            .iter()
-                            .map(|b| format!("#{b}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        format!("blocked by {list} (use force=true to override)")
-                    });
-                error_result(message)
+            Ok(StartOutcome::AlreadyInProgress) => error_result_details(
+                "ALREADY_IN_PROGRESS",
+                &format!("#{id} is already in progress"),
+                None,
+                json!({ "task_id": id }),
+            ),
+            Ok(StartOutcome::NotReady { why }) => error_result_details(
+                "NOT_READY",
+                &format!("#{id} is not ready to start"),
+                Some("inspect details.why, or pass force=true with a reason"),
+                json!({ "task_id": id, "why": why }),
+            ),
+            Ok(StartOutcome::ForceReasonRequired) => error_result_details(
+                "FORCE_REASON_REQUIRED",
+                &format!("force=true on #{id} requires a non-empty reason"),
+                Some("pass reason=\"...\""),
+                json!({ "task_id": id }),
+            ),
+            Ok(StartOutcome::ForceOnTerminal { status }) => {
+                let code = if status == "done" {
+                    "FORCE_ON_DONE"
+                } else {
+                    "FORCE_ON_ARCHIVED"
+                };
+                error_result_details(
+                    code,
+                    &format!("cannot force #{id}: its status is {status}"),
+                    None,
+                    json!({ "task_id": id, "status": status }),
+                )
             }
             Err(err) => error_result(format!("Error: {err}")),
         }
@@ -1472,6 +1499,16 @@ impl TodoServer {
         let truncated = ready_count > limit;
         let body: Vec<crate::store::ReadyRow> = all.into_iter().take(limit).collect();
 
+        // `--include-forced`: in-progress tasks whose force is still active.
+        let forced: Vec<crate::models::Task> = if args.include_forced {
+            self.store
+                .forced_in_progress(project_id, &now)
+                .map_err(internal)?
+        } else {
+            Vec::new()
+        };
+        let forced_count = forced.len();
+
         // `--include-parents`: the ancestor chain of the returned body, deduped
         // and sorted by id_sort. Ancestors are emitted even if blocked.
         let mut context: Vec<crate::models::Task> = Vec::new();
@@ -1502,6 +1539,11 @@ impl TodoServer {
 
         if args.json {
             let mut records: Vec<crate::output::Record> = Vec::new();
+            for task in &forced {
+                let mut record = task_record(task);
+                record.insert("forced".to_string(), serde_json::Value::Bool(true));
+                records.push(record);
+            }
             for task in &context {
                 let mut record = ready_record(task, true, args.include_deferred, false);
                 if args.why {
@@ -1548,6 +1590,12 @@ impl TodoServer {
                     serde_json::Value::from(context_count),
                 );
             }
+            if args.include_forced {
+                root_obj.insert(
+                    "forced_count".to_string(),
+                    serde_json::Value::from(forced_count),
+                );
+            }
             root_obj.insert(
                 "records".to_string(),
                 serde_json::Value::Array(
@@ -1557,10 +1605,13 @@ impl TodoServer {
             return text_result(serde_json::Value::Object(root_obj).to_string());
         }
 
-        if body.is_empty() && context.is_empty() {
+        if body.is_empty() && context.is_empty() && forced.is_empty() {
             return text_result(format!("Nothing ready in `{root}`."));
         }
         let mut out = format!("## Ready in `{root}`\n\n");
+        for task in &forced {
+            out.push_str(&format!("- forced: `#{}` {}\n", task.id, task.title));
+        }
         for task in &context {
             out.push_str(&format!("- context: `#{}` {}\n", task.id, task.title));
         }
@@ -1883,6 +1934,39 @@ fn text_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
 
 fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// An error result that also carries the M5 structured envelope (with
+/// `details`) in `structuredContent`, so an agent can act without a second
+/// call (B7-1).
+fn error_result_details(
+    code: &str,
+    message: &str,
+    hint: Option<&str>,
+    details: serde_json::Value,
+) -> Result<CallToolResult, McpError> {
+    let text = match hint {
+        Some(hint) => format!("error: {code}: {message} ({hint})"),
+        None => format!("error: {code}: {message}"),
+    };
+    let mut error = serde_json::Map::new();
+    error.insert("code".to_string(), serde_json::Value::from(code));
+    error.insert("message".to_string(), serde_json::Value::from(message));
+    error.insert(
+        "hint".to_string(),
+        hint.map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    error.insert("details".to_string(), details);
+    let mut root = serde_json::Map::new();
+    root.insert(
+        "v".to_string(),
+        serde_json::Value::from(crate::output::VERSION),
+    );
+    root.insert("error".to_string(), serde_json::Value::Object(error));
+    let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
+    result.structured_content = Some(serde_json::Value::Object(root));
+    Ok(result)
 }
 
 /// A task as an ordered M5 output record (used by the `json` modes).

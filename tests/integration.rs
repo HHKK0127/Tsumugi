@@ -1004,18 +1004,30 @@ fn start_task_refuses_when_blocked() {
         .add_blockers(pid, &blocked.id, std::slice::from_ref(&blocker.id))
         .unwrap();
 
-    match store.start_task(pid, &blocked.id, false).unwrap() {
-        StartOutcome::Blocked(list) => assert_eq!(list, vec![blocker.id.clone()]),
-        other => panic!("expected Blocked, got {other:?}"),
+    match store.start_task(pid, &blocked.id, false, None).unwrap() {
+        StartOutcome::NotReady { why } => assert!(why.iter().any(|r| {
+            r.code == "BLOCKED_BY" && r.task_id.as_deref() == Some(blocker.id.as_str())
+        })),
+        other => panic!("expected NotReady, got {other:?}"),
     }
     assert!(matches!(
-        store.start_task(pid, &blocked.id, true).unwrap(),
+        store
+            .start_task(pid, &blocked.id, true, Some("test force"))
+            .unwrap(),
         StartOutcome::Started(_)
+    ));
+    // Already started, so a second start is refused.
+    assert!(matches!(
+        store.start_task(pid, &blocked.id, false, None).unwrap(),
+        StartOutcome::AlreadyInProgress
     ));
 
     store.complete_task(pid, &blocker.id, false, None).unwrap();
+    store
+        .set_status(pid, &blocked.id, tsumugi::models::Status::Todo, false)
+        .unwrap();
     assert!(matches!(
-        store.start_task(pid, &blocked.id, false).unwrap(),
+        store.start_task(pid, &blocked.id, false, None).unwrap(),
         StartOutcome::Started(_)
     ));
 }

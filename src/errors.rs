@@ -44,6 +44,11 @@ pub enum ErrorCode {
     Validation,
     Duplicate,
     InvalidTimestamp,
+    NotReady,
+    ForceReasonRequired,
+    AlreadyInProgress,
+    ForceOnDone,
+    ForceOnArchived,
     Sql,
     Io,
     Panic,
@@ -60,6 +65,11 @@ impl ErrorCode {
             ErrorCode::Validation => "VALIDATION",
             ErrorCode::Duplicate => "DUPLICATE",
             ErrorCode::InvalidTimestamp => "INVALID_TIMESTAMP",
+            ErrorCode::NotReady => "NOT_READY",
+            ErrorCode::ForceReasonRequired => "FORCE_REASON_REQUIRED",
+            ErrorCode::AlreadyInProgress => "ALREADY_IN_PROGRESS",
+            ErrorCode::ForceOnDone => "FORCE_ON_DONE",
+            ErrorCode::ForceOnArchived => "FORCE_ON_ARCHIVED",
             ErrorCode::Sql => "SQL",
             ErrorCode::Io => "IO",
             ErrorCode::Panic => "PANIC",
@@ -77,6 +87,11 @@ impl ErrorCode {
             "VALIDATION" => ErrorCode::Validation,
             "DUPLICATE" => ErrorCode::Duplicate,
             "INVALID_TIMESTAMP" => ErrorCode::InvalidTimestamp,
+            "NOT_READY" => ErrorCode::NotReady,
+            "FORCE_REASON_REQUIRED" => ErrorCode::ForceReasonRequired,
+            "ALREADY_IN_PROGRESS" => ErrorCode::AlreadyInProgress,
+            "FORCE_ON_DONE" => ErrorCode::ForceOnDone,
+            "FORCE_ON_ARCHIVED" => ErrorCode::ForceOnArchived,
             "SQL" => ErrorCode::Sql,
             "IO" => ErrorCode::Io,
             "PANIC" => ErrorCode::Panic,
@@ -98,8 +113,28 @@ impl ErrorCode {
             ErrorCode::NotFound
         } else if m.contains("already exists") || m.contains("duplicate") {
             ErrorCode::Duplicate
+        } else if m.contains("not_ready") {
+            ErrorCode::NotReady
+        } else if m.contains("force_reason_required") {
+            ErrorCode::ForceReasonRequired
+        } else if m.contains("already_in_progress") {
+            ErrorCode::AlreadyInProgress
+        } else if m.contains("force_on_done") {
+            ErrorCode::ForceOnDone
+        } else if m.contains("force_on_archived") {
+            ErrorCode::ForceOnArchived
         } else if m.contains("invalid timestamp") {
             ErrorCode::InvalidTimestamp
+        } else if m.contains("force reason required") || m.contains("reason is required") {
+            ErrorCode::ForceReasonRequired
+        } else if m.contains("already in progress") {
+            ErrorCode::AlreadyInProgress
+        } else if m.contains("force on done") || m.contains("cannot force a done") {
+            ErrorCode::ForceOnDone
+        } else if m.contains("force on archived") || m.contains("cannot force an archived") {
+            ErrorCode::ForceOnArchived
+        } else if m.contains("not ready") {
+            ErrorCode::NotReady
         } else if m.contains("unknown status")
             || m.contains("unknown priority")
             || m.contains("invalid")
