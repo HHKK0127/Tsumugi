@@ -89,6 +89,12 @@ cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 }
 ```
 
+## 他のクライアント
+
+OpenCode 以外（Warp など）でも、stdio の MCP サーバーとして登録すれば使える。
+Warp の設定例（WSL 内／Windows 側の両形態）は
+[docs/clients/warp.md](docs/clients/warp.md) を参照。
+
 ## 設定ファイル
 
 `~/.config/tsumugi/config.json`:
