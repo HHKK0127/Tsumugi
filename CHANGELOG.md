@@ -6,8 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.0] - 2026-12-06
 
-The first public release on crates.io. Everything below is new relative to the
-unpublished `0.1.x` line, so the **Breaking** section matters most.
+The first public release (tagged `v0.2.0`). Everything below is new relative to
+the unpublished `0.1.x` line, so the **Breaking** section matters most.
 
 ### Breaking
 

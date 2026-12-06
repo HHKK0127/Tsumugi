@@ -6,7 +6,18 @@
 
 Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
-- **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。**`0.2.0` を crates.io に publish した時点で、`~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除する**（両方生かすと毎セッションでツール62本が文脈に載る）。
+- **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。**`v0.2.0` タグ／GitHub Release の時点で、`~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除する**（両方生かすと毎セッションでツール62本が文脈に載る）。crates.io への publish は行わない（`Cargo.toml` に `publish = false`、配布は git のタグ固定）。
+
+### リリース手順（0.2.0 以降）
+
+crates.io には publish しない（`publish = false`）。配布は git のタグ固定で行う。
+
+1. 変更をコミットし、CI（`test` / `msrv` / `sandbox`）を緑にする。
+2. **そのコミットに** `vX.Y.Z` タグを打って push する（後続コミットに打たない。タグが指すツリーが配布物になる）。
+3. 空ディレクトリで `cargo install --git https://github.com/HHKK0127/Tsumugi --tag vX.Y.Z --locked` が成功することを確認する（**GitHub Release の前**。ここを省くと Release で案内するコマンドが動かない可能性を残す）。
+4. GitHub Release を作成する。本文は `CHANGELOG.md` の該当節をそのまま使い、Breaking を先頭にする。
+5. **`README.md` のインストール手順の `--tag` を新バージョンへ更新する**（忘れると README が古い版を入れ続ける）。
+6. 破壊的な名前空間変更を伴う版のみ、クライアント設定（`~/.config/opencode/opencode.jsonc`）の旧キーを削除する。
 
 - M1（移行前バックアップ）✅ / M6（dry-run 統一・8ツール）✅
 - M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅

@@ -3,6 +3,8 @@ name = "tsumugi"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
+# Not published to crates.io; installed from the git repository (see README).
+publish = false
 description = "Tsumugi — a SQLite-backed TODO tracker exposed as a Model Context Protocol (MCP) server"
 license = "MIT OR Apache-2.0"
 authors = ["hiroki.kogarumai"]
@@ -14,6 +16,8 @@ categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
 
 [package.metadata.docs.rs]
+# Inert while `publish = false`; it only takes effect if the crate is published
+# to crates.io again.
 # The `dev` feature pulls in the sandbox tooling; docs.rs must not build it.
 no-default-features = true
 
