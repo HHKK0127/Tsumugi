@@ -1,0 +1,125 @@
+# tsumugi sidebar for OpenCode
+
+An **external** OpenCode TUI plugin that shows `tsumugi list` in the
+`sidebar.content` slot and lets you start / complete a task by clicking its row.
+It is not part of tsumugi: it is a separate plugin you copy into your OpenCode
+config, so tsumugi itself stays a plain MCP server plus CLI.
+
+The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
+`complete_task`); it never calls the MCP tools.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `tui.tsx` | The plugin. This is the working copy (hot-reloaded to `ok` in a live OpenCode). |
+| `tui.json` | Example `~/.config/opencode/tui.json` registration. |
+| `cli.json` | Example `~/.config/opencode/cli.json` registration. |
+
+## Install
+
+1. Copy the plugin into your OpenCode config:
+
+   ```bash
+   mkdir -p ~/.config/opencode/plugins/tsumugi-sidebar
+   cp tui.tsx ~/.config/opencode/plugins/tsumugi-sidebar/tui.tsx
+   ```
+
+2. Edit the two absolute constants at the top of `tui.tsx`:
+
+   ```ts
+   const BIN = "/absolute/path/to/tsumugi"   // the CLI binary
+   const ROOT = "/absolute/path/to/project"  // the project whose tasks you show
+   ```
+
+   `TSUMUGI_DB` is derived from `XDG_DATA_HOME` (default
+   `~/.local/share/tsumugi/todo.db`); set `TSUMUGI_DB` in the environment if your
+   database lives elsewhere.
+
+3. Register the plugin (see the two example files):
+
+   ```jsonc
+   // tui.json
+   { "plugin": ["./plugins/tsumugi-sidebar"] }
+   ```
+
+   ```jsonc
+   // cli.json
+   { "plugins": [{ "package": "./plugins/tsumugi-sidebar", "options": { "pollMs": 5000 } }] }
+   ```
+
+## Behaviour
+
+- Polls `list --format json --with-source-ref --max-title 60` every 5s (15s after
+  an error). The `--etag` round-trip makes an unchanged poll a no-op.
+- The row label is the server's `display_id` (`#018`); the plugin does not pad
+  ids itself.
+- Click a `□` row: reads `show`, then `start_task --expected-version`.
+- Click a `■` row: reads `show`, then `complete_task --expected-version`.
+- `VERSION_CONFLICT` (another session wrote first): shows `更新が競合しました`
+  and refetches immediately. `NOT_READY`: shows the first `why` code (e.g.
+  `BLOCKED_BY`) and never forces. A running row is dimmed and a double click is
+  ignored.
+- Failures are surfaced, never swallowed. Runtime transitions are appended to
+  `$TMPDIR/opencode/plugin_tsumugi_sidebar.log`.
+
+---
+
+# tsumugi サイドバー（OpenCode 用）
+
+`tsumugi list` を `sidebar.content` に表示し、行クリックでタスクを開始／完了する
+**外部** TUI プラグインです。tsumugi 本体の機能ではなく、OpenCode の設定へ自分で
+コピーして使う別プラグインです（tsumugi は MCP サーバー＋CLI のまま）。
+
+データ源は CLI のみ（`list` / `show` / `start_task` / `complete_task`）。MCP は叩きません。
+
+## ファイル
+
+| ファイル | 用途 |
+| --- | --- |
+| `tui.tsx` | プラグイン本体。実機でホットリロード `ok` まで確認済みの実物。 |
+| `tui.json` | `~/.config/opencode/tui.json` への登録例。 |
+| `cli.json` | `~/.config/opencode/cli.json` への登録例。 |
+
+## 導入
+
+1. プラグインを配置する:
+
+   ```bash
+   mkdir -p ~/.config/opencode/plugins/tsumugi-sidebar
+   cp tui.tsx ~/.config/opencode/plugins/tsumugi-sidebar/tui.tsx
+   ```
+
+2. `tui.tsx` 先頭の2つの絶対パス定数を自分の環境に合わせる:
+
+   ```ts
+   const BIN = "/absolute/path/to/tsumugi"   // CLI バイナリ
+   const ROOT = "/absolute/path/to/project"  // 表示するプロジェクト
+   ```
+
+   `TSUMUGI_DB` は `XDG_DATA_HOME`（既定 `~/.local/share/tsumugi/todo.db`）から導出。
+   別の場所なら環境変数 `TSUMUGI_DB` を設定する。
+
+3. 登録する（同梱の2ファイルを参照）:
+
+   ```jsonc
+   // tui.json
+   { "plugin": ["./plugins/tsumugi-sidebar"] }
+   ```
+
+   ```jsonc
+   // cli.json
+   { "plugins": [{ "package": "./plugins/tsumugi-sidebar", "options": { "pollMs": 5000 } }] }
+   ```
+
+## 挙動
+
+- `list --format json --with-source-ref --max-title 60` を5秒ごとに取得（エラー後は15秒）。
+  `--etag` の往復で、変化のないポーリングは再描画しません。
+- 行ラベルはサーバーの `display_id`（`#018`）。プラグイン側ではゼロ埋めしません。
+- `□` 行クリック: `show` で version を読み、`start_task --expected-version`。
+- `■` 行クリック: `show` で version を読み、`complete_task --expected-version`。
+- `VERSION_CONFLICT`（他セッションが先に書いた）: `更新が競合しました` を表示し即再取得。
+  `NOT_READY`: `why` の先頭コード（例 `BLOCKED_BY`）を表示し、**force はしない**。
+  実行中の行は淡色、二度押しは無視。
+- 失敗は握りつぶしません。実行時の遷移は `$TMPDIR/opencode/plugin_tsumugi_sidebar.log` に残ります。

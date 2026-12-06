@@ -1,0 +1,520 @@
+/** @jsxImportSource @opentui/solid */
+import { createSignal, For, Show, type Accessor } from "solid-js"
+import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+
+// tsumugi-sidebar — tsumugi の `list` を TUI サイドバー（sidebar.content）に表示する。
+//
+// データ源は CLI のみ（MCP は叩かない）:
+//   tsumugi --root <ROOT> list --format json --with-source-ref --max-title 60
+// 2回目以降は前回の etag を `--etag` で渡し、{"unchanged":true} なら再描画しない。
+//
+// クリックで状態遷移（書き戻し）:
+//   □ / ▪ クリック → show で version を読み、start_task --expected-version
+//   ■ クリック     → show で version を読み、complete_task --expected-version
+//   VERSION_CONFLICT → 3秒表示 + etag 破棄して即再取得
+//   NOT_READY        → details.why の先頭コードを3秒表示（force はしない）
+//   実行中の行は淡色、同一行の 400ms 以内の再クリックは無視。
+//
+// V2 TUI プラグイン規約（plugin-sidebar と同一）:
+//   export default { id, setup(context) }  +  context.ui.slot({ append, render })
+// ROOT / BIN は絶対パス定数。PATH には依存しない。
+
+const BIN = "/home/hirokikogarumai/.local/bin/tsumugi"
+const ROOT = "/mnt/c/Users/hiroki.kogarumai/Oblivion_Android"
+const DB = path.join(
+  process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim()
+    ? process.env.XDG_DATA_HOME
+    : path.join(os.homedir(), ".local", "share"),
+  "tsumugi",
+  "todo.db",
+)
+const OK_POLL_MS = 5_000
+const ERROR_POLL_MS = 15_000
+const MAX_TITLE = 60
+const TIMEOUT_MS = 10_000
+const NOTICE_MS = 3_000
+const DOUBLE_CLICK_MS = 400
+
+type Row = {
+  id: string
+  // The server's display form (`#018`). `id` is the bare input form.
+  display_id?: string | null
+  title: string
+  status: string
+  blocked: boolean
+  version: number
+  source_ref?: string | null
+}
+
+type Doc = {
+  tasks: Row[]
+  error?: string
+}
+
+type Notice = {
+  text: string
+  variant: "info" | "success" | "warning" | "error"
+}
+
+type Options = {
+  pollMs?: number
+}
+
+type FetchResult =
+  | { kind: "unchanged" }
+  | { kind: "ok"; tasks: Row[]; etag?: string }
+  | { kind: "error"; message: string }
+
+type Shown = { version: number; status: string }
+
+type CliResult = {
+  status: number
+  stdout: string
+  stderr: string
+  error?: string
+}
+
+type ActionResult =
+  | { kind: "ok"; version: number; status: string }
+  | { kind: "refused"; code: string; message: string; why?: string }
+  | { kind: "error"; message: string }
+
+function mark(message: string) {
+  try {
+    const target = path.join(os.tmpdir(), "opencode", "plugin_tsumugi_sidebar.log")
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.appendFileSync(target, new Date().toISOString() + " " + message + "\n")
+  } catch {
+    // マーカー失敗でプラグインを壊さない
+  }
+}
+
+function shortError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.replace(/\s+/g, " ").trim().slice(0, 90)
+}
+
+function spawnCli(args: string[]): CliResult {
+  let result: ReturnType<typeof spawnSync>
+  try {
+    result = spawnSync(BIN, args, {
+      encoding: "utf8",
+      timeout: TIMEOUT_MS,
+      env: { ...process.env, TSUMUGI_DB: DB },
+      maxBuffer: 8 * 1024 * 1024,
+    })
+  } catch (error) {
+    return { status: -1, stdout: "", stderr: "", error: shortError(error) }
+  }
+  const stdout = (result.stdout ?? "").toString()
+  const stderr = (result.stderr ?? "").toString()
+  if (result.error) {
+    const code = (result.error as any).code
+    const message =
+      code === "ENOENT" ? `tsumugi が見つかりません: ${BIN}` : shortError(result.error)
+    return { status: -1, stdout, stderr, error: message }
+  }
+  return { status: result.status ?? -1, stdout, stderr }
+}
+
+function asRow(raw: any): Row | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  if (typeof raw.id !== "string" || typeof raw.title !== "string") return undefined
+  return {
+    id: raw.id,
+    display_id: typeof raw.display_id === "string" ? raw.display_id : null,
+    title: raw.title,
+    status: typeof raw.status === "string" ? raw.status : "todo",
+    blocked: raw.blocked === true,
+    version: typeof raw.version === "number" ? raw.version : 0,
+    source_ref: typeof raw.source_ref === "string" ? raw.source_ref : null,
+  }
+}
+
+function fetchList(etag?: string): FetchResult {
+  const args = [
+    "--root",
+    ROOT,
+    "list",
+    "--format",
+    "json",
+    "--with-source-ref",
+    "--max-title",
+    String(MAX_TITLE),
+  ]
+  if (etag) args.push("--etag", etag)
+
+  const result = spawnCli(args)
+  if (result.error) return { kind: "error", message: result.error }
+  if (result.status !== 0) {
+    const stderr = result.stderr.trim().split("\n").filter(Boolean).pop()
+    const stdout = result.stdout.trim().split("\n").filter(Boolean).pop()
+    return {
+      kind: "error",
+      message: shortError(stderr || stdout || `終了コード ${result.status}`),
+    }
+  }
+
+  const text = result.stdout.trim()
+  if (!text) return { kind: "error", message: "tsumugi list が空を返しました" }
+
+  let parsed: any
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { kind: "error", message: "JSON を解析できません: " + shortError(error) }
+  }
+
+  if (parsed && parsed.unchanged === true) return { kind: "unchanged" }
+  if (!parsed || !Array.isArray(parsed.tasks)) {
+    return { kind: "error", message: "list の JSON に tasks がありません" }
+  }
+
+  const tasks: Row[] = []
+  for (const item of parsed.tasks) {
+    const row = asRow(item)
+    if (row) tasks.push(row)
+  }
+  return {
+    kind: "ok",
+    tasks,
+    etag: typeof parsed.etag === "string" ? parsed.etag : undefined,
+  }
+}
+
+/** The freshest version just before a write (the optimistic-lock pre-step). */
+function fetchShow(id: string): { kind: "ok"; shown: Shown } | { kind: "error"; message: string } {
+  const result = spawnCli(["--root", ROOT, "show", id])
+  if (result.error) return { kind: "error", message: result.error }
+  if (result.status !== 0) {
+    const line = result.stderr.trim().split("\n").filter(Boolean).pop()
+    return { kind: "error", message: shortError(line || `終了コード ${result.status}`) }
+  }
+  let parsed: any
+  try {
+    parsed = JSON.parse(result.stdout.trim())
+  } catch (error) {
+    return { kind: "error", message: "show の JSON を解析できません: " + shortError(error) }
+  }
+  if (typeof parsed.version !== "number" || typeof parsed.status !== "string") {
+    return { kind: "error", message: "show の JSON に version/status がありません" }
+  }
+  return { kind: "ok", shown: { version: parsed.version, status: parsed.status } }
+}
+
+function runAction(
+  verb: "start_task" | "complete_task",
+  id: string,
+  version: number,
+): ActionResult {
+  const result = spawnCli([
+    "--root",
+    ROOT,
+    verb,
+    id,
+    "--expected-version",
+    String(version),
+    "--json",
+  ])
+  if (result.error) return { kind: "error", message: result.error }
+
+  let parsed: any
+  try {
+    parsed = JSON.parse(result.stdout.trim() || "{}")
+  } catch (error) {
+    return { kind: "error", message: `${verb} の JSON を解析できません: ` + shortError(error) }
+  }
+
+  if (result.status === 0) {
+    return {
+      kind: "ok",
+      version: typeof parsed.version === "number" ? parsed.version : version + 1,
+      status: typeof parsed.status === "string" ? parsed.status : "",
+    }
+  }
+
+  const failure = parsed?.error
+  if (failure && typeof failure.code === "string") {
+    const why = Array.isArray(failure.details?.why) ? failure.details.why[0]?.code : undefined
+    return {
+      kind: "refused",
+      code: failure.code,
+      message:
+        typeof failure.message === "string" ? failure.message : `${verb} が拒否されました`,
+      why: typeof why === "string" ? why : undefined,
+    }
+  }
+  const line =
+    result.stderr.trim().split("\n").filter(Boolean).pop() ||
+    result.stdout.trim().split("\n").filter(Boolean).pop()
+  return { kind: "error", message: shortError(line || `終了コード ${result.status}`) }
+}
+
+// The server owns the display form; the sidebar only draws it. The fallback
+// keeps an older server (no `display_id`) readable without re-padding here.
+function label(row: Row): string {
+  return row.display_id ?? `#${row.id}`
+}
+
+function marker(row: Row): string {
+  if (row.status === "in_progress") return "■"
+  if (row.blocked) return "▪"
+  return "□"
+}
+
+function View(props: {
+  theme: any
+  doc: Accessor<Doc>
+  busyId: Accessor<string | undefined>
+  notice: Accessor<Notice | undefined>
+  onActivate: (row: Row) => void
+}) {
+  const text = () => props.theme?.text ?? {}
+  const feedback = () => props.theme?.feedback ?? {}
+  const blockedCount = () => props.doc().tasks.filter((task) => task.blocked).length
+  const markerColor = (row: Row) => {
+    if (row.status === "in_progress") return feedback()?.success?.base ?? text().muted
+    if (row.blocked) return feedback()?.warning?.base ?? feedback()?.error?.base ?? text().muted
+    return text().muted
+  }
+  const noticeColor = (notice: Notice) => {
+    if (notice.variant === "error") return feedback()?.error?.base ?? text().muted
+    if (notice.variant === "success") return feedback()?.success?.base ?? text().muted
+    if (notice.variant === "warning") return feedback()?.warning?.base ?? text().muted
+    return text().muted
+  }
+  const activate = (row: Row) => {
+    if (props.busyId()) return
+    props.onActivate(row)
+  }
+  return (
+    <box>
+      <text wrapMode="none">
+        <span style={{ bold: true, fg: text().base }}>{"tsumugi"}</span>
+        <span style={{ fg: text().faint }}>
+          {() => `  open ${props.doc().tasks.length} / blocked ${blockedCount()}`}
+        </span>
+      </text>
+      <text wrapMode="none" fg={text().faint}>
+        {"────────────────"}
+      </text>
+      <Show when={props.notice()}>
+        {(notice) => (
+          <text wrapMode="none">
+            <span style={{ fg: noticeColor(notice()) }}>{() => `• ${notice().text}`}</span>
+          </text>
+        )}
+      </Show>
+      <Show when={props.doc().error}>
+        {(error) => (
+          <text wrapMode="none">
+            <span style={{ fg: feedback()?.error?.base ?? text().muted }}>{() => `⚠ ${error()}`}</span>
+          </text>
+        )}
+      </Show>
+      <For each={props.doc().tasks}>
+        {(row) => (
+          <text
+            wrapMode="none"
+            onMouseUp={(event: any) => {
+              if (event?.button !== 0) return
+              event?.stopPropagation?.()
+              activate(row)
+            }}
+          >
+            <span style={{ fg: markerColor(row) }}>{marker(row) + " "}</span>
+            <span style={{ fg: text().faint }}>
+              {`${label(row)}${row.source_ref ? ` (${row.source_ref})` : ""}`}
+            </span>
+            <span style={{ fg: props.busyId() === row.id ? text().faint : text().muted }}>
+              {` ${row.title}`}
+            </span>
+          </text>
+        )}
+      </For>
+    </box>
+  )
+}
+
+export default {
+  id: "local.tsumugi-sidebar",
+  async setup(context: any) {
+    const config = (context.options ?? {}) as Options
+    const okPollMs = Math.max(2_000, config.pollMs ?? OK_POLL_MS)
+    const [doc, setDoc] = createSignal<Doc>({ tasks: [] })
+    const [busyId, setBusyId] = createSignal<string | undefined>()
+    const [notice, setNotice] = createSignal<Notice | undefined>()
+
+    let stopped = false
+    let running = false
+    let etag: string | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let noticeTimer: ReturnType<typeof setTimeout> | undefined
+    let registered = false
+    let lastLog = ""
+    // Bumped by a write so an in-flight poll does not hide it behind its etag.
+    let generation = 0
+    let lastClick = { id: "", at: 0 }
+
+    const render = () => (
+      <View
+        theme={context.theme}
+        doc={doc}
+        busyId={busyId}
+        notice={notice}
+        onActivate={activate}
+      />
+    )
+
+    const schedule = (ms: number) => {
+      if (stopped) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => void tick(), ms)
+    }
+
+    const announce = (text: string, variant: Notice["variant"]) => {
+      setNotice({ text, variant })
+      if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+      noticeTimer = setTimeout(() => {
+        noticeTimer = undefined
+        setNotice(undefined)
+      }, NOTICE_MS)
+    }
+
+    const refreshNow = () => {
+      etag = undefined
+      generation += 1
+      if (!running) schedule(0)
+    }
+
+    const activate = (row: Row) => {
+      const now = Date.now()
+      if (busyId() !== undefined) return
+      if (lastClick.id === row.id && now - lastClick.at < DOUBLE_CLICK_MS) return
+      lastClick = { id: row.id, at: now }
+
+      setBusyId(row.id)
+      try {
+        const shown = fetchShow(row.id)
+        if (shown.kind === "error") {
+          announce(shown.message, "error")
+          mark(`click ${row.id} show-error ${shown.message}`)
+          return
+        }
+        const verb = shown.shown.status === "in_progress" ? "complete_task" : "start_task"
+        const result = runAction(verb, row.id, shown.shown.version)
+        if (result.kind === "ok") {
+          announce(
+            verb === "start_task" ? `#${row.id} を開始しました` : `#${row.id} を完了しました`,
+            "success",
+          )
+          mark(`click ${row.id} ${verb} ok v${shown.shown.version} -> v${result.version}`)
+          refreshNow()
+        } else if (result.kind === "refused") {
+          if (result.code === "VERSION_CONFLICT") {
+            announce("更新が競合しました", "warning")
+            mark(`click ${row.id} ${verb} conflict v${shown.shown.version}`)
+            refreshNow()
+          } else if (result.code === "NOT_READY") {
+            announce(result.why ?? "NOT_READY", "warning")
+            mark(`click ${row.id} ${verb} not-ready ${result.why ?? "?"}`)
+          } else {
+            announce(`${result.code}: ${result.message}`, "warning")
+            mark(`click ${row.id} ${verb} refused ${result.code}`)
+          }
+        } else {
+          announce(result.message, "error")
+          mark(`click ${row.id} ${verb} error ${result.message}`)
+        }
+      } finally {
+        setBusyId(undefined)
+      }
+    }
+
+    const tick = async () => {
+      if (stopped || running) return
+      running = true
+      const startGen = generation
+      let nextMs = okPollMs
+      try {
+        const result = fetchList(etag)
+        if (stopped) return
+        if (result.kind === "unchanged") {
+          if (lastLog !== "unchanged") {
+            mark(`unchanged etag=${etag ?? "(none)"}`)
+            lastLog = "unchanged"
+          }
+          setDoc((previous) => (previous.error ? { tasks: previous.tasks } : previous))
+        } else if (result.kind === "ok") {
+          etag = result.etag
+          setDoc({ tasks: result.tasks })
+          mark(`ok n=${result.tasks.length} etag=${etag ?? "(none)"}`)
+          lastLog = "ok"
+        } else {
+          nextMs = ERROR_POLL_MS
+          setDoc((previous) => ({ tasks: previous.tasks, error: result.message }))
+          if (lastLog !== `error:${result.message}`) {
+            mark(`error ${result.message} (retry ${nextMs}ms)`)
+            lastLog = `error:${result.message}`
+          }
+        }
+      } catch (error) {
+        // tick 内の想定外も落とさない
+        nextMs = ERROR_POLL_MS
+        setDoc((previous) => ({ tasks: previous.tasks, error: shortError(error) }))
+        mark(`error(uncaught) ${shortError(error)}`)
+      } finally {
+        running = false
+        schedule(generation !== startGen ? 0 : nextMs)
+      }
+    }
+
+    try {
+      context.ui.slot({ append: "sidebar.content", render })
+      registered = true
+
+      context.keymap.layer(() => ({
+        mode: "global",
+        commands: [
+          {
+            id: "local.tsumugi-sidebar.refresh",
+            title: "tsumugi: refresh",
+            description: "tsumugi list を再取得してサイドバーを更新",
+            slash: { name: "tsumugi-refresh" },
+            palette: true,
+            run: () => {
+              refreshNow()
+              context.ui.toast.show({
+                message: `tsumugi: open ${doc().tasks.length} / blocked ${doc().tasks.filter((t) => t.blocked).length}`,
+                variant: doc().error ? "warning" : "info",
+              })
+            },
+          },
+        ],
+      }))
+
+      mark(`setup bin=${BIN} root=${ROOT} poll=${okPollMs}ms`)
+      await tick()
+    } catch (error) {
+      const message = shortError(error)
+      mark(`setup failed: ${message}`)
+      setDoc({ tasks: [], error: `tsumugi sidebar の初期化に失敗: ${message}` })
+      if (!registered) {
+        try {
+          context?.ui?.slot?.({ append: "sidebar.content", render })
+        } catch (slotError) {
+          mark(`slot fallback failed: ${shortError(slotError)}`)
+        }
+      }
+    }
+
+    return () => {
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+    }
+  },
+}

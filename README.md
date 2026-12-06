@@ -105,11 +105,13 @@ Warp の設定例（WSL 内／Windows 側の両形態、**実機未検証**）�
 
 ## 自動化・プラグイン
 
-MCP ツール一覧とは別に、`list` / `show` は **CLI 専用**の読み取りコマンドです（プラグインや短周期ポーリング向け）。
+MCP ツール一覧とは別に、`list` / `show` / `resolve` と `start_task` / `complete_task` は **CLI 専用**のコマンドです（プラグインや短周期ポーリング向け）。
+
+### CLI
 
 ```bash
-# 開いているタスクを1行1件で（`#id<TAB>status<TAB>title`）→ rg に流す
-tsumugi list --format plain | rg '高優先|blocked'
+# 開いているタスクを1行1件で（`display_id<TAB>status<TAB>title`）→ rg に流す
+tsumugi list --format plain | rg キーワード
 
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
@@ -120,20 +122,34 @@ tsumugi show 18
 # ai-todo のIDから tsumugi のIDを引く（first note の `ai-todo:#N` を逆引き）
 tsumugi resolve 239   # -> 1
 
-# クリックからの状態遷移（`show` で読んだ version を楽観ロックとして渡す）
-tsumugi start_task 18 --expected-version 7 --json
-tsumugi complete_task 18 --expected-version 8 --json
-tsumugi start_task 18 --expected-version 7 --dry-run --json   # 何も書かない
+# 状態遷移（`show` で読んだ version を楽観ロックとして渡す）
+tsumugi start_task 18 --expected-version 3
+tsumugi complete_task 18 --expected-version 4 --reason "..."
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
-- 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら `show` で読み直して再描画し、もう一度適用してください。
+- 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
 - `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 
-> **IDの書き方**: 裸の `#NNN` は ai-todo のID空間です。tsumugi のタスクは `t#NNN` と書きます（`show t#87` / `update_task` も受理し、先頭の `t#` を剥がして解決します）。`tmp/re` や ledger など移行前の文書は裸 `#NNN` のまま残します（一括置換しない）。なお裸の `#N` には画像番号など**タスク以外の番号**もあり得ます（例: golden 画像の `#1`/`#2`）。`resolve 1` がタスクを返しても、その `#1` がタスクを指すとは限りません。
-> 表示はゼロ埋めします（`#001`）が、`show` / `resolve` は先頭のゼロを無視するので、表示からコピペした `#001` もそのまま通ります。
+### IDの書き方
+
+- 入力は `1` / `#1` / `t#1` / `T#1` / `001` を受理します（`.` 区切りの各要素の先頭ゼロは無視）。
+- 出力の `id` はベア（`18`）。表示用に `display_id`（`#018`）があります。
+- 裸の `#NNN` は**移行前の文書では** ai-todo のIDです。`resolve <ai-todo-id>` で現IDに引けます。画像番号など非タスク番号もあります（例: golden 画像の `#1`/`#2`）。
+
+### エクスポートのノート量
+
+`export --notes full|first|none`（既定 `full`）。**フックは `first` を使います**（1.6MB → 190KB）。毎コミットの差分を実用サイズに保つためです。`first` は先頭ノート（と `ai-todo:#N` マーカー）だけを書きます。
+
+### pre-commit フック
+
+`hook_install` が `.git/hooks/pre-commit` に自前ブロック（`# tsumugi` … `# tsumugi end`）を書きます。ブロックは `sync` と `export --notes first` を実行し、生成物を `git add` します。**生成器を変えたので、既存のフックは再実行して更新してください**（`hook_install` は冪等）。
+
+### OpenCode サイドバー（外部プラグイン）
+
+OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar) にあります（プラグイン本体 `tui.tsx` と `tui.json` / `cli.json` の登録例）。tsumugi 内蔵の機能ではなく、OpenCode 側へコピーして使う外部プラグインです。
 
 ## 設定ファイル
 
@@ -227,6 +243,78 @@ cargo install --path . --root ~/.local --force   # installs ~/.local/bin/tsumugi
 API documentation (rustdoc) is published at
 <https://hhkk0127.github.io/Tsumugi/>.
 
+## Automation & plugins
+
+Besides the MCP tool list, `list` / `show` / `resolve` and `start_task` /
+`complete_task` are **CLI-only** commands (for plugins and short-interval polling).
+
+### CLI
+
+```bash
+# One line per open task (`display_id<TAB>status<TAB>title`) -> pipe to rg
+tsumugi list --format plain | rg keyword
+
+# Every status, with the original ai-todo id
+tsumugi list --all --with-source-ref
+
+# Read one task before changing it (notes / sources / activity / version / source_ref)
+tsumugi show 18
+
+# Map an ai-todo id to the tsumugi id (reverse-looks-up the first note `ai-todo:#N`)
+tsumugi resolve 239   # -> 1
+
+# Transitions (pass the version read from `show` as the optimistic lock)
+tsumugi start_task 18 --expected-version 3
+tsumugi complete_task 18 --expected-version 4 --reason "..."
+```
+
+- `list` defaults to JSON and includes an `etag`; pass `--etag <prev>` and an
+  unchanged state returns `{"unchanged":true}`, so a poller can skip redrawing.
+  The `etag` is deterministic (project + filter + all normalized rows); no clock,
+  randomness, or process state.
+- Pass the `version` read from `show` as `expected_version` to `update_task` /
+  `start_task` / `complete_task`. A `VERSION_CONFLICT` exits 2; re-read with
+  `show` and refetch.
+- `start_task` / `complete_task` return one JSON object `{"id","status","version"}`
+  on success and exit 2 with `{"error":{"code","message","details"}}` on refusal
+  (`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND`, ...). `details.why` on
+  `NOT_READY` is the reason (e.g. `BLOCKED_BY`). Never swallow a refusal, and
+  never auto-`--force`.
+- `blocked` is **effective** (own plus inherited from ancestors); it drives
+  display correctness.
+- `duplicates` can **false-positive on boilerplate templates** (titles only).
+  Treat results as a hint and check that the scope (e.g. a vNNN bundle) matches
+  before merging.
+
+### Task ids
+
+- Inputs `1` / `#1` / `t#1` / `T#1` / `001` are accepted (leading zeros of each
+  `.`-separated segment are ignored).
+- The output `id` is bare (`18`); `display_id` (`#018`) is for display.
+- A bare `#NNN` is an ai-todo id **in pre-migration documents**;
+  `resolve <ai-todo-id>` maps it to the current id. Some numbers are not tasks
+  (e.g. golden images `#1`/`#2`).
+
+### Export note volume
+
+`export --notes full|first|none` (default `full`). **The hook uses `first`**
+(1.6MB -> 190KB) to keep the per-commit diff a practical size. `first` writes the
+head note (and any `ai-todo:#N` marker).
+
+### pre-commit hook
+
+`hook_install` writes its own block (`# tsumugi` … `# tsumugi end`) into
+`.git/hooks/pre-commit`. The block runs `sync` and `export --notes first`, then
+`git add`s the output. **The generator changed, so re-run it to refresh an
+existing hook** (`hook_install` is idempotent).
+
+### OpenCode sidebar (external plugin)
+
+An OpenCode sidebar example lives in
+[examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar)
+(the plugin `tui.tsx` plus `tui.json` / `cli.json` registration examples). It is
+not built into tsumugi; it is an external plugin you copy into OpenCode.
+
 ## Layout
 
 ```
@@ -267,6 +355,8 @@ tests/
   m10_errors.rs  # error log
   m11_triage.rs  # triage / replay
   golden.rs      # golden fixtures
+examples/
+  opencode/tsumugi-sidebar/  # external OpenCode TUI plugin (not built in)
 ```
 
 ## For agents
