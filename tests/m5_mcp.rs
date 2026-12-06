@@ -228,12 +228,14 @@ fn json_wins_over_format_json() {
 #[test]
 fn get_active_tasks_max_title_marks_truncation() {
     let (dir, db, log) = setup();
+    // Longer than the default 120, so the default itself truncates.
+    let long = "x".repeat(200);
     call_tool(
         dir.path(),
         &db,
         &log,
         "add_task",
-        serde_json::json!({"title": "a very long title for the active list"}),
+        serde_json::json!({"title": long}),
     );
 
     // The markdown one-line summary ends with an ellipsis.
@@ -260,17 +262,34 @@ fn get_active_tasks_max_title_marks_truncation() {
     assert!(title.ends_with('…'), "{json}");
     assert_eq!(value["tasks"][0]["title_truncated"], true, "{json}");
 
-    // Default: no truncation, no flag. `max_title: 0` is also unlimited.
-    for args in [
+    // The default is 120 (same as `list --max-title`): a 200-char title is cut
+    // and flagged.
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "get_active_tasks",
         serde_json::json!({"format": "json"}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let title = value["tasks"][0]["title"].as_str().unwrap();
+    assert_eq!(title.chars().count(), 120, "{out}");
+    assert!(title.ends_with('…'), "{out}");
+    assert_eq!(value["tasks"][0]["title_truncated"], true, "{out}");
+
+    // `max_title: 0` is unlimited: no cut, no flag.
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "get_active_tasks",
         serde_json::json!({"format": "json", "max_title": 0}),
-    ] {
-        let out = call_tool(dir.path(), &db, &log, "get_active_tasks", args);
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert!(
-            value["tasks"][0]["title"].as_str().unwrap().chars().count() > 10,
-            "{out}"
-        );
-        assert!(value["tasks"][0].get("title_truncated").is_none(), "{out}");
-    }
+    );
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        value["tasks"][0]["title"].as_str().unwrap().chars().count(),
+        200,
+        "{out}"
+    );
+    assert!(value["tasks"][0].get("title_truncated").is_none(), "{out}");
 }

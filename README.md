@@ -145,8 +145,8 @@ tsumugi add_note 18 "本文" --json
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
-- `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N` は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ）。**全文は `show <id>` で取ってください**。
-- `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。
+- `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
+- `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
 - `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 
@@ -314,12 +314,14 @@ tsumugi add_note 18 "body" --json
   never auto-`--force`.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
-  status filter, and `--ready` stacks on top. `--max-title N` cuts a title and
-  appends `…` with `title_truncated:true` (same for `get_active_tasks`).
-  **Get the full text with `show <id>`.**
+  status filter, and `--ready` stacks on top. `--max-title N` (default 120,
+  0 = unlimited) cuts a title and appends `…` with `title_truncated:true` (the
+  same default and behaviour as `get_active_tasks`). **Get the full text with
+  `show <id>`.**
 - The `add_task` / `add_note` CLI go through the same paths (duplicate-title
   guard, `t#`/zero-padding normalisation). `--json` returns `id` / `display_id`
-  / `version`.
+  / `version`. `--dry-run` is a **preview only** and does not print the id /
+  version it would allocate (`add` does not go through plan/apply).
 - `blocked` is **effective** (own plus inherited from ancestors); it drives
   display correctness.
 - `duplicates` can **false-positive on boilerplate templates** (titles only).

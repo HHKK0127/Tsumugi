@@ -126,9 +126,9 @@ struct ActiveTasksArgs {
     /// Only return tasks with no unresolved blockers.
     #[serde(default)]
     ready_only: bool,
-    /// Truncate each title to this many characters (0 = unlimited; default is
-    /// no truncation). A cut title ends with `…` and its row gains
-    /// `title_truncated: true`.
+    /// Truncate each title to this many characters (0 = unlimited; default
+    /// 120, the same as `list --max-title`). A cut title ends with `…` and its
+    /// row gains `title_truncated: true`.
     #[serde(default)]
     max_title: Option<usize>,
     /// Deprecated: prefer `json`. Output format: "markdown" (default) or
@@ -904,7 +904,8 @@ impl TodoServer {
         let mut shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
         // `max_title` is display-only: cut every shown title and remember which
         // ones were cut so the structured rows can carry `title_truncated`.
-        let max = args.max_title.unwrap_or(0);
+        // The default (120) matches `list --max-title`; 0 is unlimited.
+        let max = args.max_title.unwrap_or(120);
         let mut cut: std::collections::HashSet<String> = std::collections::HashSet::new();
         for task in &mut shown {
             let (title, truncated) = formatting::truncate_title(&task.title, max);

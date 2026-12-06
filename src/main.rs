@@ -190,7 +190,8 @@ enum Command {
         /// Print one JSON object with id / display_id / version.
         #[arg(long)]
         json: bool,
-        /// Report what would be added without writing.
+        /// Report what would be added without writing. A preview only: the id
+        /// and version it would allocate are not printed (add is not planned).
         #[arg(long)]
         dry_run: bool,
     },
@@ -204,7 +205,8 @@ enum Command {
         /// Print one JSON object with id / display_id / version.
         #[arg(long)]
         json: bool,
-        /// Report what would be added without writing.
+        /// Report what would be added without writing. A preview only: the id
+        /// and version it would allocate are not printed (add is not planned).
         #[arg(long)]
         dry_run: bool,
     },

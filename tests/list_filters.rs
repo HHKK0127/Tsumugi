@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tsumugi::db;
+use tsumugi::models::Status;
 use tsumugi::plan::{self, UpdateRequest};
 use tsumugi::store::Store;
 
@@ -20,6 +21,25 @@ fn add(store: &Store, pid: i64, title: &str, tags: &[&str]) -> String {
     store
         .add_task(
             pid, title, None, None, None, None, None, &tags, None, None, None,
+        )
+        .unwrap()
+        .id
+}
+
+fn add_child(store: &Store, pid: i64, title: &str, parent: &str) -> String {
+    store
+        .add_task(
+            pid,
+            title,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some(parent),
+            None,
+            None,
         )
         .unwrap()
         .id
@@ -149,6 +169,77 @@ fn ready_and_tag_combine() {
     let (v, code) = run(&root, &db, &["--ready", "--tag", "x"]);
     assert_eq!(code, 0);
     assert_eq!(ids(&v), vec![want], "{v}");
+}
+
+// The two implementations of "ready" must agree: `ready` (`ready_sql`, with its
+// index-optimized defer UNION ALL) and `list --ready` (`ready_guards` +
+// `ready_defer_guard`). This fixture exercises every branch: a plain ready
+// task, an open blocker, an own defer, an inherited (ancestor) defer, a manual
+// block (inherited by a child), and non-todo statuses. If someone edits only
+// one side, this fails.
+#[test]
+fn ready_and_list_ready_agree() {
+    let (_dir, root, db) = setup();
+    let store = Store::new(db::connect(&db).unwrap());
+    let pid = store.ensure_project(&root, None).unwrap();
+
+    let ready = add(&store, pid, "plain ready", &[]);
+    let blocker = add(&store, pid, "blocker", &[]);
+    let blocked = add(&store, pid, "blocked", &[]);
+    store
+        .add_blockers(pid, &blocked, std::slice::from_ref(&blocker))
+        .unwrap();
+    let deferred = add(&store, pid, "own defer", &[]);
+    defer(&store, pid, &deferred, Some("2999-01-01T00:00:00Z"));
+
+    // A child of a deferred parent inherits the defer.
+    let parent_deferred = add(&store, pid, "deferred parent", &[]);
+    defer(&store, pid, &parent_deferred, Some("2999-01-01T00:00:00Z"));
+    add_child(&store, pid, "child of deferred", &parent_deferred);
+
+    // A child of a manually-blocked parent inherits the block.
+    let manual_parent = add(&store, pid, "manual parent", &[]);
+    store
+        .set_status(pid, &manual_parent, Status::Blocked, false)
+        .unwrap();
+    add_child(&store, pid, "child of manual", &manual_parent);
+
+    let in_progress = add(&store, pid, "in progress", &[]);
+    store
+        .set_status(pid, &in_progress, Status::InProgress, false)
+        .unwrap();
+
+    let now = tsumugi::models::now_iso();
+    let mut ready_ids: Vec<String> = store
+        .ready_rows_at(pid, 10_000, false, true, &now)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.task.id)
+        .collect();
+    // The CLI's `list --ready` uses the default statuses (todo, in_progress);
+    // the ready guard narrows it to todo.
+    let mut listed_ids: Vec<String> = store
+        .list_rows(
+            pid,
+            &["todo".to_string(), "in_progress".to_string()],
+            &now,
+            true,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    ready_ids.sort();
+    listed_ids.sort();
+    assert_eq!(
+        ready_ids, listed_ids,
+        "`ready` and `list --ready` must return the same ids"
+    );
+    // Only the two plain todos are ready (the blocker itself is unblocked).
+    let mut expected = vec![ready, blocker];
+    expected.sort();
+    assert_eq!(ready_ids, expected, "only the plain tasks are ready");
 }
 
 // The filter is part of the etag: a different filter has a different etag, and
