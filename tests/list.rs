@@ -180,10 +180,18 @@ fn max_title_truncates() {
         add(&store, pid, "a fairly long task title for truncation", None);
     }
     let (v, _) = run(&root, &db, &["--max-title", "10"]);
-    assert_eq!(v["tasks"][0]["title"].as_str().unwrap().chars().count(), 10);
+    let title = v["tasks"][0]["title"].as_str().unwrap();
+    assert_eq!(title.chars().count(), 10, "{v}");
+    assert!(title.ends_with('…'), "a cut title must end with …: {title}");
+    assert_eq!(v["tasks"][0]["title_truncated"], true, "{v}");
 
+    // 0 = unlimited, and a title that fits is never flagged.
     let (v0, _) = run(&root, &db, &["--max-title", "0"]);
     assert!(v0["tasks"][0]["title"].as_str().unwrap().chars().count() > 10);
+    assert!(v0["tasks"][0].get("title_truncated").is_none(), "{v0}");
+
+    let (vf, _) = run(&root, &db, &["--max-title", "999"]);
+    assert!(vf["tasks"][0].get("title_truncated").is_none(), "{vf}");
 }
 
 #[test]
@@ -237,6 +245,8 @@ fn list_query_plan_uses_an_index_for_tasks() {
             pid,
             &["todo".to_string(), "in_progress".to_string()],
             "2026-01-01T00:00:00Z",
+            false,
+            &[],
         )
         .unwrap();
     let joined = plan.join("\n");

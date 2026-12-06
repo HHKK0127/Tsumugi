@@ -114,6 +114,13 @@ enum Command {
         /// Add source_ref (the `ai-todo:#<id>` marker) from each first note.
         #[arg(long)]
         with_source_ref: bool,
+        /// Only tasks that are ready (todo, no open blocker, not deferred).
+        /// Intersects the status filter; combine with `--all` for every status.
+        #[arg(long)]
+        ready: bool,
+        /// Only tasks with this tag (exact match). Repeatable; tags AND together.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
     },
     /// Show one task in full as JSON (read-only; for the update_task pre-step).
     #[command(name = "show")]
@@ -168,6 +175,38 @@ enum Command {
         /// Print one JSON object (also on failure) and exit 2.
         #[arg(long)]
         json: bool,
+    },
+    /// Add a task (the CLI twin of the `add_task` MCP tool).
+    #[command(name = "add_task")]
+    AddTask {
+        /// Short, action-oriented summary of the task.
+        title: String,
+        /// One of low, medium, high, urgent.
+        #[arg(long)]
+        priority: Option<String>,
+        /// Tag (repeatable; with or without a leading '#').
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Print one JSON object with id / display_id / version.
+        #[arg(long)]
+        json: bool,
+        /// Report what would be added without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Add a note to a task (the CLI twin of the `add_note` MCP tool).
+    #[command(name = "add_note")]
+    AddNote {
+        /// Task id (a leading `t#` or `#` is allowed; zero padding is ignored).
+        id: String,
+        /// The note body.
+        body: String,
+        /// Print one JSON object with id / display_id / version.
+        #[arg(long)]
+        json: bool,
+        /// Report what would be added without writing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
@@ -367,6 +406,44 @@ enum TriageAction {
     Export { sig: String },
 }
 
+/// Write to stdout, exiting 0 quietly when the reader has closed the pipe.
+///
+/// `println!` panics on `BrokenPipe` (Rust ignores `SIGPIPE` by default), so a
+/// documented example like `tsumugi list --format plain | head -1` would crash.
+/// The capture approach avoids a `libc` dependency: on `BrokenPipe` we exit 0,
+/// and any other write error is reported on stderr and exits 1.
+fn out_write(args: std::fmt::Arguments, newline: bool) {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let result = if newline {
+        writeln!(lock, "{args}")
+    } else {
+        write!(lock, "{args}")
+    };
+    if let Err(err) = result {
+        if err.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        let _ = writeln!(std::io::stderr(), "error: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// `outln!`, but a closed pipe is a clean exit instead of a panic.
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        out_write(format_args!($($arg)*), true)
+    };
+}
+
+/// `out!`, but a closed pipe is a clean exit instead of a panic.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        out_write(format_args!($($arg)*), false)
+    };
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
@@ -479,14 +556,14 @@ fn run_command(
             let rendered = ops::sync(
                 &store, project_id, &root, &config, from, staged, dry_run, paths, full,
             )?;
-            println!("{rendered}");
+            outln!("{rendered}");
         }
         Command::AutoArchive { apply } => {
             let (store, config, _root, project_id) = open(root_override, db_path)?;
             let dry_run =
                 tsumugi::plan::resolve_dry_run(apply, None).map_err(|e| anyhow::anyhow!(e))?;
             let rendered = ops::auto_archive(&store, project_id, &config, dry_run)?;
-            println!("{rendered}");
+            outln!("{rendered}");
         }
         Command::Export {
             check,
@@ -515,7 +592,7 @@ fn run_command(
                 } else {
                     ""
                 };
-                println!(
+                outln!(
                     "{} {}{}",
                     if outcome.changed {
                         "wrote"
@@ -529,7 +606,7 @@ fn run_command(
         }
         Command::ExportPath => {
             let (_store, config, root, _project_id) = open(root_override, db_path)?;
-            println!("{}", ops::export_path(Path::new(&root), &config).display());
+            outln!("{}", ops::export_path(Path::new(&root), &config).display());
         }
         Command::Duplicates { live_only, limit } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
@@ -545,16 +622,16 @@ fn run_command(
             )?;
             let total = all.len();
             if total == 0 {
-                println!("No duplicate candidates.");
+                outln!("No duplicate candidates.");
             } else {
                 let shown = limit.map_or(total, |n| n.min(total));
                 for p in &all[..shown] {
-                    println!("{:.2}  #{} <-> #{}", p.score, p.a, p.b);
+                    outln!("{:.2}  #{} <-> #{}", p.score, p.a, p.b);
                 }
                 if shown < total {
-                    println!("{shown} pairs (limited from {total})");
+                    outln!("{shown} pairs (limited from {total})");
                 } else {
-                    println!("{total} pairs (all)");
+                    outln!("{total} pairs (all)");
                 }
             }
         }
@@ -565,6 +642,8 @@ fn run_command(
             format,
             etag,
             with_source_ref,
+            ready,
+            tags,
         } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
             let format = format.as_deref().unwrap_or("json");
@@ -597,36 +676,39 @@ fn run_command(
                 vec!["todo".to_string(), "in_progress".to_string()]
             };
 
+            let tag_filters: Vec<String> = tags
+                .iter()
+                .map(|tag| tsumugi::store::normalise_tag(tag))
+                .filter(|tag| !tag.is_empty())
+                .collect();
             let now = tsumugi::models::now_iso();
-            let rows = store.list_rows(project_id, &statuses, &now)?;
+            let rows = store.list_rows(project_id, &statuses, &now, ready, &tag_filters)?;
 
             // Deterministic etag: project + filter + the full rows (no time,
-            // no randomness, no process state). `--max-title` is display-only.
+            // no randomness, no process state). The filter (status, ready,
+            // tags) is part of the hash, so a filter change changes the etag.
+            // `--max-title` is display-only.
             let canonical = format!(
-                "{}\u{1f}{}\u{1f}{}",
+                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
                 root.display(),
                 statuses.join(","),
+                if ready { "ready" } else { "any" },
+                tag_filters.join(","),
                 serde_json::to_string(&rows).unwrap_or_default()
             );
             let computed = tsumugi::hash::sha256_hex(canonical.as_bytes());
             if etag.as_deref() == Some(computed.as_str()) {
-                println!("{{\"unchanged\":true}}");
+                outln!("{{\"unchanged\":true}}");
                 return Ok(());
             }
 
             let max = max_title.unwrap_or(120);
-            let truncate = |t: &str| -> String {
-                if max == 0 || t.chars().count() <= max {
-                    t.to_string()
-                } else {
-                    t.chars().take(max).collect()
-                }
-            };
 
             if format == "plain" {
                 for r in &rows {
-                    let title = truncate(&r.title).replace(['\t', '\n', '\r'], " ");
-                    println!(
+                    let (title, _) = tsumugi::formatting::truncate_title(&r.title, max);
+                    let title = title.replace(['\t', '\n', '\r'], " ");
+                    outln!(
                         "{}\t{}\t{}",
                         tsumugi::id::display_id(&r.id),
                         r.status,
@@ -639,16 +721,20 @@ fn run_command(
             let tasks: Vec<serde_json::Value> = rows
                 .iter()
                 .map(|r| {
+                    let (title, truncated) = tsumugi::formatting::truncate_title(&r.title, max);
                     let mut obj = serde_json::json!({
                         "id": r.id,
                         "display_id": tsumugi::id::display_id(&r.id),
-                        "title": truncate(&r.title),
+                        "title": title,
                         "status": r.status,
                         "priority": r.priority,
                         "tags": r.tags,
                         "blocked": r.blocked,
                         "version": r.version,
                     });
+                    if truncated {
+                        obj["title_truncated"] = serde_json::Value::Bool(true);
+                    }
                     if with_source_ref {
                         if let Ok(Some(source_ref)) = store.source_ref(project_id, &r.id) {
                             obj["source_ref"] = serde_json::Value::from(source_ref);
@@ -663,7 +749,7 @@ fn run_command(
                 "etag": computed,
                 "tasks": tasks,
             });
-            println!("{}", serde_json::to_string(&envelope)?);
+            outln!("{}", serde_json::to_string(&envelope)?);
         }
         Command::Show { id, json: _ } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
@@ -712,7 +798,7 @@ fn run_command(
                     }))
                     .collect::<Vec<_>>(),
             });
-            println!("{}", serde_json::to_string(&value)?);
+            outln!("{}", serde_json::to_string(&value)?);
         }
         Command::Resolve { id } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
@@ -722,7 +808,7 @@ fn run_command(
             // `resolve 239` agree.
             let raw = tsumugi::id::clean(raw);
             match store.resolve_ai_todo(project_id, &raw)? {
-                Some(task_id) => println!("{task_id}"),
+                Some(task_id) => outln!("{task_id}"),
                 None => {
                     eprintln!("error: NOT_FOUND: ai-todo id {raw:?}");
                     std::process::exit(2);
@@ -750,7 +836,7 @@ fn run_command(
                 match verdict {
                     tsumugi::store::StartCheck::Ready { from_status, why } => {
                         if json {
-                            println!(
+                            outln!(
                                 "{}",
                                 serde_json::json!({
                                     "dry_run": true,
@@ -762,11 +848,11 @@ fn run_command(
                                 })
                             );
                         } else {
-                            println!(
+                            outln!(
                                 "dry-run: would start #{id} ({from_status} -> in_progress, version {expected_version})"
                             );
                             for w in &why {
-                                println!("  overriding: {}", w.code);
+                                outln!("  overriding: {}", w.code);
                             }
                         }
                     }
@@ -782,7 +868,7 @@ fn run_command(
                 )? {
                     tsumugi::store::StartOutcome::Started(task) => {
                         if json {
-                            println!(
+                            outln!(
                                 "{}",
                                 serde_json::json!({
                                     "id": task.id,
@@ -791,9 +877,11 @@ fn run_command(
                                 })
                             );
                         } else {
-                            println!(
+                            outln!(
                                 "Started task #{} (status {}, version {}).",
-                                task.id, task.status, task.version
+                                task.id,
+                                task.status,
+                                task.version
                             );
                         }
                     }
@@ -815,7 +903,7 @@ fn run_command(
                     tsumugi::store::CompleteOutcome::Completed { .. } => {
                         let version = store.get_task(project_id, &id)?.map(|t| t.version);
                         if json {
-                            println!(
+                            outln!(
                                 "{}",
                                 serde_json::json!({
                                     "dry_run": true,
@@ -825,7 +913,7 @@ fn run_command(
                                 })
                             );
                         } else {
-                            println!("dry-run: would complete #{id} (now done)");
+                            outln!("dry-run: would complete #{id} (now done)");
                         }
                     }
                     other => complete_failure(other, json),
@@ -844,7 +932,7 @@ fn run_command(
                             .map(|t| (t.status, t.version))
                             .unwrap_or_else(|| ("done".to_string(), 0));
                         if json {
-                            println!(
+                            outln!(
                                 "{}",
                                 serde_json::json!({
                                     "id": id,
@@ -854,12 +942,144 @@ fn run_command(
                                 })
                             );
                         } else {
-                            println!(
+                            outln!(
                                 "Completed {affected} task(s) (#{id} now {status}, version {version})."
                             );
                         }
                     }
                     other => complete_failure(other, json),
+                }
+            }
+        }
+        Command::AddTask {
+            title,
+            priority,
+            tags,
+            json,
+            dry_run,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            if let Some(value) = &priority {
+                if let Err(message) = tsumugi::models::Priority::parse(value) {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            }
+            // The same duplicate guard the MCP tool uses (no `--force` here).
+            if let Some(existing) = store.lookup_alias(project_id, &title)? {
+                eprintln!("error: DUPLICATE: duplicate of #{existing}");
+                std::process::exit(2);
+            }
+            if dry_run {
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::json!({
+                            "dry_run": true,
+                            "would": "add_task",
+                            "title": title,
+                            "priority": priority,
+                            "tags": tags,
+                        })
+                    );
+                } else {
+                    outln!(
+                        "dry-run: would add {:?} (priority {}, tags {:?})",
+                        title,
+                        priority.as_deref().unwrap_or("medium"),
+                        tags
+                    );
+                }
+                return Ok(());
+            }
+            let task = store.add_task(
+                project_id,
+                &title,
+                None,
+                None,
+                priority.as_deref(),
+                None,
+                None,
+                &tags,
+                None,
+                None,
+                None,
+            )?;
+            if json {
+                outln!(
+                    "{}",
+                    serde_json::json!({
+                        "id": task.id,
+                        "display_id": tsumugi::id::display_id(&task.id),
+                        "version": task.version,
+                    })
+                );
+            } else {
+                outln!(
+                    "Added task {} (version {}).",
+                    tsumugi::id::display_id(&task.id),
+                    task.version
+                );
+            }
+        }
+        Command::AddNote {
+            id,
+            body,
+            json,
+            dry_run,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if store.get_task(project_id, &id)?.is_none() {
+                eprintln!("error: NOT_FOUND: task {id:?}");
+                std::process::exit(2);
+            }
+            if dry_run {
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::json!({
+                            "dry_run": true,
+                            "would": "add_note",
+                            "id": id,
+                            "display_id": tsumugi::id::display_id(&id),
+                            "body_len": body.chars().count(),
+                        })
+                    );
+                } else {
+                    outln!(
+                        "dry-run: would add a {}-char note to #{}",
+                        body.chars().count(),
+                        id
+                    );
+                }
+                return Ok(());
+            }
+            match store.add_note(project_id, &id, &body)? {
+                Some(_) => {
+                    let task = store
+                        .get_task(project_id, &id)?
+                        .ok_or_else(|| anyhow::anyhow!("task {id} vanished after add_note"))?;
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "id": task.id,
+                                "display_id": tsumugi::id::display_id(&task.id),
+                                "version": task.version,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "Added a note to {} (version {}).",
+                            tsumugi::id::display_id(&task.id),
+                            task.version
+                        );
+                    }
+                }
+                None => {
+                    eprintln!("error: NOT_FOUND: task {id:?}");
+                    std::process::exit(2);
                 }
             }
         }
@@ -870,7 +1090,7 @@ fn run_command(
             let db = db_path.unwrap_or_else(config::db_path);
             if list {
                 for info in tsumugi::migrate::list_backups(&db)? {
-                    println!(
+                    outln!(
                         "{}  v{}  {} bytes  {}",
                         info.kind,
                         info.version,
@@ -880,14 +1100,14 @@ fn run_command(
                 }
             } else {
                 let path = tsumugi::migrate::backup(&db)?;
-                println!("wrote {}", path.display());
+                outln!("wrote {}", path.display());
             }
         }
         Command::Restore { file, force } => {
             let db = db_path.unwrap_or_else(config::db_path);
             let _guard = tsumugi::migrate::lock_for_write(&db, force)?;
             let pre = tsumugi::migrate::restore(&db, &file, force)?;
-            println!(
+            outln!(
                 "restored from {} (previous kept at {})",
                 file.display(),
                 pre.display()
@@ -911,7 +1131,7 @@ fn run_command(
             let logger = tsumugi::errors::Logger::from_env();
             if clear {
                 logger.clear()?;
-                println!("cleared");
+                outln!("cleared");
             } else {
                 let mode = match output::resolve_mode(json, jsonl, porcelain) {
                     Ok(mode) => mode,
@@ -926,7 +1146,7 @@ fn run_command(
                 if mode == Mode::Default {
                     let records = logger.read(since.as_deref(), code.as_deref(), limit + offset)?;
                     let records: Vec<_> = records.into_iter().skip(offset).collect();
-                    println!("{}", tsumugi::errors::render_human(&records));
+                    outln!("{}", tsumugi::errors::render_human(&records));
                 } else {
                     let all = logger.read(since.as_deref(), code.as_deref(), usize::MAX)?;
                     let records: Vec<output::Record> = all
@@ -949,7 +1169,7 @@ fn run_command(
                         .collect();
                     let (slice, total, truncated) =
                         output::paginate(records, Some(limit), Some(offset));
-                    println!(
+                    outln!(
                         "{}",
                         output::render(mode, &slice, total, truncated, &fields)
                     );
@@ -1032,7 +1252,7 @@ fn run_sandbox(args: SandboxArgs) -> anyhow::Result<()> {
     };
 
     match &outcome {
-        sandbox::RunOutcome::Ok { ran } => println!("sandbox: {ran} scenario(s) ok"),
+        sandbox::RunOutcome::Ok { ran } => outln!("sandbox: {ran} scenario(s) ok"),
         _ => eprintln!("sandbox: failed (exit {})", outcome.exit_code()),
     }
     std::process::exit(outcome.exit_code());
@@ -1052,7 +1272,7 @@ fn run_recompute(
     for warning in store.take_warnings() {
         eprintln!("{warning}");
     }
-    println!("recomputed {evaluated} task(s): {changed} changed, truncated={truncated}");
+    outln!("recomputed {evaluated} task(s): {changed} changed, truncated={truncated}");
     Ok(())
 }
 
@@ -1095,12 +1315,12 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
                     .take(args.limit)
                     .cloned()
                     .collect();
-                println!("{}", errors::render_triage(&limited));
+                outln!("{}", errors::render_triage(&limited));
             } else {
                 let records: Vec<output::Record> = list.iter().map(signature_record).collect();
                 let (slice, total, truncated) =
                     output::paginate(records, Some(args.limit), Some(args.offset));
-                println!(
+                outln!(
                     "{}",
                     output::render(mode, &slice, total, truncated, &args.fields)
                 );
@@ -1110,19 +1330,19 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
             let records = errors::occurrences(&logger, &sig, 1_000)?;
             if json {
                 for record in &records {
-                    println!("{}", serde_json::to_string(record)?);
+                    outln!("{}", serde_json::to_string(record)?);
                 }
             } else {
-                println!("{}", errors::render_show(&sig, &records));
+                outln!("{}", errors::render_show(&sig, &records));
             }
         }
         Some(TriageAction::Resolve { sig, note, test }) => {
             errors::set_status(&ledger_path, &sig, "fixed", &note, test.as_deref())?;
-            println!("resolved {sig}");
+            outln!("resolved {sig}");
         }
         Some(TriageAction::Wontfix { sig, note }) => {
             errors::set_status(&ledger_path, &sig, "wontfix", &note, None)?;
-            println!("wontfix {sig}");
+            outln!("wontfix {sig}");
         }
         Some(TriageAction::Export { sig }) => {
             let (ledger, _) = errors::load_ledger(&ledger_path);
@@ -1137,7 +1357,7 @@ fn run_triage(args: TriageArgs, db_path: Option<PathBuf>) -> anyhow::Result<()> 
             let (root, _) = project::resolve_project_root(None, &cwd, &home, &config);
             let db = db_path.unwrap_or_else(config::db_path);
             let doctor = doctor_text(&db, &root, &config);
-            print!("{}", errors::render_export(entry, &records, &doctor));
+            out!("{}", errors::render_export(entry, &records, &doctor));
         }
     }
     Ok(())
@@ -1186,7 +1406,7 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
     let bin = std::env::current_exe()?;
     let db = db_path.unwrap_or_else(config::db_path);
     let out = errors::replay(&bin, &db, Path::new(&root), &latest.tool, &args)?;
-    println!("{out}");
+    outln!("{out}");
     Ok(())
 }
 
@@ -1209,7 +1429,7 @@ fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&s
         if let Some(text) =
             tsumugi::output::render_error(tsumugi::output::Mode::Json, code, message, hint)
         {
-            println!("{text}");
+            outln!("{text}");
         }
     } else {
         eprintln!("error: {code}: {message}");
@@ -1223,7 +1443,7 @@ fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&s
 /// (`{"error": {"code", "message", "details"}}`); otherwise it goes to stderr.
 fn fail_action(json: bool, code: &str, message: &str, details: serde_json::Value) -> ! {
     if json {
-        println!(
+        outln!(
             "{}",
             serde_json::json!({"error": {"code": code, "message": message, "details": details}})
         );
@@ -1381,11 +1601,11 @@ fn run_doctor(
         emit_output_error(mode.is_json_like(), &code, "unknown field", Some(&hint));
     }
     if mode == Mode::Default {
-        println!("{}", tsumugi::doctor::render(&diagnostics));
+        outln!("{}", tsumugi::doctor::render(&diagnostics));
     } else {
         let records = tsumugi::doctor::records(&diagnostics);
         let (slice, total, truncated) = output::paginate(records, limit, Some(offset));
-        println!(
+        outln!(
             "{}",
             output::render(mode, &slice, total, truncated, &fields)
         );
@@ -1399,10 +1619,10 @@ fn run_doctor(
         violations = tsumugi::invariants::run_all(&conn)?;
         if mode == Mode::Default {
             if violations.is_empty() {
-                println!("ok INVARIANTS no violations");
+                outln!("ok INVARIANTS no violations");
             } else {
                 for v in &violations {
-                    println!(
+                    outln!(
                         "{} {} (project {}): {} [repro: {}]",
                         v.severity.as_str(),
                         v.check,
@@ -1411,7 +1631,7 @@ fn run_doctor(
                         v.reproduce
                     );
                 }
-                println!("{} invariant finding(s)", violations.len());
+                outln!("{} invariant finding(s)", violations.len());
             }
         } else {
             for v in &violations {
@@ -1427,7 +1647,7 @@ fn run_doctor(
                         )),
                     ),
                 ]);
-                println!("{}", output::render(mode, &[record], 1, false, &fields));
+                outln!("{}", output::render(mode, &[record], 1, false, &fields));
             }
         }
     }

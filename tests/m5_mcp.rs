@@ -223,3 +223,54 @@ fn json_wins_over_format_json() {
     assert!(value.get("tasks").is_some(), "{legacy}");
     assert!(value.get("records").is_none(), "{legacy}");
 }
+
+// A. `get_active_tasks` marks a cut title, and `max_title` defaults to none.
+#[test]
+fn get_active_tasks_max_title_marks_truncation() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "a very long title for the active list"}),
+    );
+
+    // The markdown one-line summary ends with an ellipsis.
+    let md = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "get_active_tasks",
+        serde_json::json!({"max_title": 10}),
+    );
+    assert!(md.contains('…'), "markdown summary must show the cut: {md}");
+
+    // The structured row carries `title_truncated: true`.
+    let json = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "get_active_tasks",
+        serde_json::json!({"format": "json", "max_title": 10}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let title = value["tasks"][0]["title"].as_str().unwrap();
+    assert_eq!(title.chars().count(), 10, "{json}");
+    assert!(title.ends_with('…'), "{json}");
+    assert_eq!(value["tasks"][0]["title_truncated"], true, "{json}");
+
+    // Default: no truncation, no flag. `max_title: 0` is also unlimited.
+    for args in [
+        serde_json::json!({"format": "json"}),
+        serde_json::json!({"format": "json", "max_title": 0}),
+    ] {
+        let out = call_tool(dir.path(), &db, &log, "get_active_tasks", args);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(
+            value["tasks"][0]["title"].as_str().unwrap().chars().count() > 10,
+            "{out}"
+        );
+        assert!(value["tasks"][0].get("title_truncated").is_none(), "{out}");
+    }
+}

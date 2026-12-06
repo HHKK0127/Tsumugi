@@ -36,15 +36,22 @@ pub fn clean(value: &str) -> String {
 
 /// The **display** spelling of a task id.
 ///
-/// `#` plus the id left-padded with zeros to at least three characters
-/// (`18` -> `#018`). A dotted id is already at least three characters, so it is
-/// returned unchanged (`1.2` -> `#1.2`). This is the single source of the
-/// display form: `list` (JSON `display_id` and `--format plain`) and the
-/// sidebar all use it, so the padding cannot drift between them. The `id`
-/// field stays bare — that is the input form [`clean`] accepts.
+/// `#` plus every `.`-separated segment left-padded with zeros to three digits:
+/// `18` -> `#018`, `1.2` -> `#001.002`. Padding each segment (not just the last)
+/// keeps the form unambiguous and equal to the zero-padded spelling the
+/// round-trip test feeds back to `show`. This is the single source of the
+/// display form: `list` (JSON `display_id` and `--format plain`) and the sidebar
+/// all use it, so the padding cannot drift between them. The `id` field stays
+/// bare — that is the input form [`clean`] accepts.
 pub fn display_id(id: &str) -> String {
-    let width = id.chars().count().max(3);
-    format!("#{id:0>width$}")
+    let parts: Vec<String> = id
+        .split('.')
+        .map(|segment| {
+            let width = segment.chars().count().max(3);
+            format!("{segment:0>width$}")
+        })
+        .collect();
+    format!("#{}", parts.join("."))
 }
 
 /// Strip the leading zeros of one dotted segment (`001` -> `1`, `000` -> `0`).
@@ -75,15 +82,16 @@ mod tests {
     }
 
     #[test]
-    fn display_id_pads_to_three() {
+    fn display_id_pads_each_segment_to_three() {
         assert_eq!(super::display_id("18"), "#018");
         assert_eq!(super::display_id("1"), "#001");
         assert_eq!(super::display_id("1234"), "#1234");
-        // A dotted id is already >= 3 chars, so it is unchanged.
-        assert_eq!(super::display_id("1.2"), "#1.2");
-        assert_eq!(super::display_id("12.3"), "#12.3");
+        // Every dotted segment is padded, so the form is uniform.
+        assert_eq!(super::display_id("1.2"), "#001.002");
+        assert_eq!(super::display_id("12.3"), "#012.003");
+        assert_eq!(super::display_id("1.2.3"), "#001.002.003");
         // The display form round-trips through `clean`.
-        for id in ["18", "1", "1234", "1.2", "12.3"] {
+        for id in ["18", "1", "1234", "1.2", "12.3", "1.2.3"] {
             assert_eq!(clean(&super::display_id(id)), id, "round-trip {id}");
         }
     }

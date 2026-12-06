@@ -126,6 +126,11 @@ struct ActiveTasksArgs {
     /// Only return tasks with no unresolved blockers.
     #[serde(default)]
     ready_only: bool,
+    /// Truncate each title to this many characters (0 = unlimited; default is
+    /// no truncation). A cut title ends with `…` and its row gains
+    /// `title_truncated: true`.
+    #[serde(default)]
+    max_title: Option<usize>,
     /// Deprecated: prefer `json`. Output format: "markdown" (default) or
     /// "json"; if both `json` and `format="json"` are set, `json` wins.
     #[serde(default)]
@@ -896,10 +901,31 @@ impl TodoServer {
         }
         let total = tasks.len();
         let offset = args.offset.unwrap_or(0);
-        let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        let mut shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
+        // `max_title` is display-only: cut every shown title and remember which
+        // ones were cut so the structured rows can carry `title_truncated`.
+        let max = args.max_title.unwrap_or(0);
+        let mut cut: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for task in &mut shown {
+            let (title, truncated) = formatting::truncate_title(&task.title, max);
+            if truncated {
+                cut.insert(task.id.clone());
+            }
+            task.title = title;
+        }
         if args.json {
             let mut records = Vec::new();
             flatten_records(&shown, &mut records);
+            for record in &mut records {
+                let is_cut = record
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| cut.contains(id))
+                    .unwrap_or(false);
+                if is_cut {
+                    record.insert("title_truncated".to_string(), serde_json::Value::Bool(true));
+                }
+            }
             return text_result(crate::output::render(
                 crate::output::Mode::Json,
                 &records,
@@ -909,12 +935,22 @@ impl TodoServer {
             ));
         }
         if wants_json(&args.format) {
+            let rows: Vec<serde_json::Value> = shown
+                .iter()
+                .map(|task| {
+                    let mut value = serde_json::to_value(task).unwrap_or(serde_json::Value::Null);
+                    if cut.contains(&task.id) {
+                        value["title_truncated"] = serde_json::Value::Bool(true);
+                    }
+                    value
+                })
+                .collect();
             return json_result(json!({
                 "project": root,
                 "total": total,
                 "offset": offset,
                 "count": shown.len(),
-                "tasks": shown,
+                "tasks": rows,
             }));
         }
         let mut body = formatting::render_tree(&shown, None);

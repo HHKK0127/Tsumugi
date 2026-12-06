@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `add_task` / `add_note` CLI: the write twins of the MCP tools.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tsumugi::db;
+use tsumugi::store::Store;
+
+fn setup() -> (tempfile::TempDir, String, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_string();
+    let db = dir.path().join("t.db");
+    (dir, root, db)
+}
+
+fn run(root: &str, db: &Path, args: &[&str]) -> (String, i32) {
+    let mut full = vec!["--root", root];
+    full.extend_from_slice(args);
+    let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+        .env("TSUMUGI_DB", db)
+        .args(&full)
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+fn run_err(root: &str, db: &Path, args: &[&str]) -> (String, i32) {
+    let mut full = vec!["--root", root];
+    full.extend_from_slice(args);
+    let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+        .env("TSUMUGI_DB", db)
+        .args(&full)
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stderr).to_string(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+fn count(db: &Path, root: &str) -> i64 {
+    let store = Store::new(db::connect(db).unwrap());
+    let pid = store.ensure_project(root, None).unwrap();
+    store.stats(pid).unwrap().total
+}
+
+// `--json` returns id / display_id / version, and `show` finds the task.
+#[test]
+fn add_task_json_then_show() {
+    let (_dir, root, db) = setup();
+    let (out, code) = run(
+        &root,
+        &db,
+        &[
+            "add_task",
+            "a new task",
+            "--priority",
+            "high",
+            "--tag",
+            "alpha",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["id"], "1");
+    assert_eq!(v["display_id"], "#001");
+    assert_eq!(v["version"], 1);
+
+    let (shown, code) = run(&root, &db, &["show", "1"]);
+    assert_eq!(code, 0);
+    let task: serde_json::Value = serde_json::from_str(shown.trim()).unwrap();
+    assert_eq!(task["title"], "a new task");
+    assert_eq!(task["priority"], "high");
+    assert_eq!(task["tags"], serde_json::json!(["alpha"]));
+}
+
+// `--dry-run` writes nothing.
+#[test]
+fn add_task_dry_run_writes_nothing() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        store.ensure_project(&root, None).unwrap();
+    }
+    let (out, code) = run(&root, &db, &["add_task", "preview", "--dry-run", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(count(&db, &root), 0, "a dry run must not write");
+}
+
+// An unknown priority is a validation error (exit 2), and nothing is written.
+#[test]
+fn add_task_rejects_bad_priority() {
+    let (_dir, root, db) = setup();
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &["add_task", "bad priority", "--priority", "nope"],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("VALIDATION"), "{err}");
+    assert_eq!(count(&db, &root), 0);
+}
+
+// The duplicate guard mirrors the MCP tool.
+#[test]
+fn add_task_refuses_duplicate_title() {
+    let (_dir, root, db) = setup();
+    let (_, code) = run(&root, &db, &["add_task", "same title"]);
+    assert_eq!(code, 0);
+    let (err, code) = run_err(&root, &db, &["add_task", "same title"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("DUPLICATE"), "{err}");
+    assert_eq!(count(&db, &root), 1);
+}
+
+// `add_note` appends a note, bumps the version, and normalises the id.
+#[test]
+fn add_note_appends_and_normalises_the_id() {
+    let (_dir, root, db) = setup();
+    let (_, code) = run(&root, &db, &["add_task", "note target"]);
+    assert_eq!(code, 0);
+
+    // A zero-padded, `t#`-prefixed id must resolve.
+    let (out, code) = run(
+        &root,
+        &db,
+        &["add_note", "t#001", "the note body", "--json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["id"], "1");
+    assert_eq!(v["display_id"], "#001");
+    assert_eq!(v["version"], 2, "add_note bumps the version");
+
+    let (shown, _) = run(&root, &db, &["show", "1"]);
+    let task: serde_json::Value = serde_json::from_str(shown.trim()).unwrap();
+    assert_eq!(task["notes"][0]["body"], "the note body");
+}
+
+#[test]
+fn add_note_dry_run_writes_nothing() {
+    let (_dir, root, db) = setup();
+    let (_, code) = run(&root, &db, &["add_task", "note target"]);
+    assert_eq!(code, 0);
+
+    let (out, code) = run(
+        &root,
+        &db,
+        &["add_note", "1", "preview", "--dry-run", "--json"],
+    );
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["body_len"], 7);
+
+    let (shown, _) = run(&root, &db, &["show", "1"]);
+    let task: serde_json::Value = serde_json::from_str(shown.trim()).unwrap();
+    assert_eq!(task["version"], 1, "a dry run must not bump the version");
+    assert!(task["notes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn add_note_missing_is_not_found() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        store.ensure_project(&root, None).unwrap();
+    }
+    let (err, code) = run_err(&root, &db, &["add_note", "999", "body"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("NOT_FOUND"), "{err}");
+}

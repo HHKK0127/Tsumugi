@@ -2517,13 +2517,18 @@ impl Store {
         project_id: i64,
         statuses: &[String],
         now: &str,
+        ready: bool,
+        tags: &[String],
     ) -> Result<Vec<ListRow>> {
         let conn = self.lock();
-        let sql = list_sql(statuses.len());
+        let sql = list_sql(statuses.len(), ready, tags.len());
         let mut bound: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(project_id), Box::new(now.to_string())];
         for status in statuses {
             bound.push(Box::new(status.clone()));
+        }
+        for tag in tags {
+            bound.push(Box::new(tag.clone()));
         }
         let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
         let mut out = {
@@ -2589,13 +2594,21 @@ impl Store {
         project_id: i64,
         statuses: &[String],
         now: &str,
+        ready: bool,
+        tags: &[String],
     ) -> Result<Vec<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", list_sql(statuses.len())))?;
+        let mut stmt = conn.prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            list_sql(statuses.len(), ready, tags.len())
+        ))?;
         let mut bound: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(project_id), Box::new(now.to_string())];
         for status in statuses {
             bound.push(Box::new(status.clone()));
+        }
+        for tag in tags {
+            bound.push(Box::new(tag.clone()));
         }
         let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
         let rows = stmt
@@ -3702,11 +3715,32 @@ fn collect_counts(
 
 /// The `list` query (the `ready` four-tier order over a status filter, with
 /// the effective `blocked` flag).
-fn list_sql(status_count: usize) -> String {
+fn list_sql(status_count: usize, ready: bool, tag_count: usize) -> String {
     let placeholders = (0..status_count)
         .map(|i| format!("?{}", i + 3))
         .collect::<Vec<_>>()
         .join(", ");
+    // `--ready` intersects with the ready set; the guards are shared with
+    // `ready_sql`, so the conditions are not transcribed.
+    let ready_filter = if ready {
+        format!(
+            "\n            AND {}\n            AND {}",
+            ready_guards("t"),
+            ready_defer_guard("t")
+        )
+    } else {
+        String::new()
+    };
+    // `--tag` filters with one EXISTS per tag (multiple tags AND together).
+    let mut tag_filter = String::new();
+    for i in 0..tag_count {
+        let placeholder = 3 + status_count + i;
+        tag_filter.push_str(&format!(
+            "\n            AND EXISTS (SELECT 1 FROM tags tg{i}
+                    WHERE tg{i}.project_id = t.project_id AND tg{i}.task_id = t.id
+                      AND tg{i}.tag = ?{placeholder})"
+        ));
+    }
     format!(
         "{cte}
          SELECT t.id, t.title, t.status, t.priority, t.version,
@@ -3716,7 +3750,7 @@ fn list_sql(status_count: usize) -> String {
            LEFT JOIN dep_rank r ON r.task_id = t.id
            LEFT JOIN eff e ON e.task_id = t.id
           WHERE t.project_id = ?1 AND t.deleted_at IS NULL
-            AND t.status IN ({placeholders})
+            AND t.status IN ({placeholders}){ready_filter}{tag_filter}
           ORDER BY COALESCE(r.depth, -1),
                    (e.eff_defer IS NULL),
                    e.eff_defer,
@@ -3789,7 +3823,10 @@ fn write_tags(conn: &Connection, project_id: i64, task_id: &str, tags: &[String]
     Ok(())
 }
 
-fn normalise_tag(tag: &str) -> String {
+/// Normalise a tag the way it is stored: trimmed, no leading `#`, lowercase.
+///
+/// Shared by the writers and `list --tag`, so a filter matches stored tags.
+pub fn normalise_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').to_lowercase()
 }
 
@@ -4827,6 +4864,31 @@ pub(crate) fn effective_cte(depth: u8) -> String {
 /// blocks (`manual_block`), the explicit-order rank (`dep_rank`, the longest
 /// `blocks` chain ending at a task), the effective defer (`eff`, the MAX of the
 /// task's own and its ancestors' `defer_until`) and the ancestor-deferred set.
+/// The live/todo/no-blocker/no-manual-block predicate that makes a task ready,
+/// for a task-table `alias` (`tasks` or `t`).
+///
+/// Shared by `ready_sql` and `list --ready` so the two definitions cannot
+/// drift. It references the CTEs from [`ready_cte`] and binds `?1` (project).
+fn ready_guards(alias: &str) -> String {
+    format!(
+        "{alias}.project_id = ?1 AND {alias}.status = 'todo' AND {alias}.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = {alias}.id)
+            AND NOT EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = {alias}.id)"
+    )
+}
+
+/// The not-deferred half of "ready", for a task-table `alias`.
+///
+/// `ready_sql` keeps an index-optimized `UNION ALL` equivalent (see the comment
+/// there); this is the canonical combined form used by `list --ready`. Binds
+/// `?2` (now).
+fn ready_defer_guard(alias: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM ancestor_deferred ad WHERE ad.tid = {alias}.id)
+            AND ({alias}.defer_until IS NULL OR {alias}.defer_until <= ?2)"
+    )
+}
+
 fn ready_cte() -> String {
     format!(
         "{},
@@ -4884,9 +4946,7 @@ fn ready_cte() -> String {
 /// exclusion fragment, so a blocked task cannot leak from either.
 fn ready_sql(include_deferred: bool, sort_by_id: bool) -> String {
     let cte = ready_cte();
-    let exclusions = "tasks.project_id = ?1 AND tasks.status = 'todo' AND tasks.deleted_at IS NULL
-            AND NOT EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = tasks.id)
-            AND NOT EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = tasks.id)";
+    let exclusions = ready_guards("tasks");
     let from = "FROM tasks
                  LEFT JOIN dep_rank r ON r.task_id = tasks.id
                  LEFT JOIN eff e ON e.task_id = tasks.id";

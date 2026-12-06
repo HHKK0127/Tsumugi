@@ -4,6 +4,21 @@
 use crate::models::Task;
 use crate::store::Stats;
 
+/// Truncate a title to `max` characters (`0` = unlimited), appending `…` when
+/// it is cut. The result is at most `max` characters.
+///
+/// Returns the title and whether it was cut, so the caller can add
+/// `title_truncated: true` to a structured row. Shared by `list --max-title`
+/// and `get_active_tasks` so neither cuts a title silently.
+pub fn truncate_title(title: &str, max: usize) -> (String, bool) {
+    if max == 0 || title.chars().count() <= max {
+        return (title.to_string(), false);
+    }
+    let mut out: String = title.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    (out, true)
+}
+
 fn status_mark(status: &str) -> &'static str {
     match status {
         "todo" => "[ ]",
