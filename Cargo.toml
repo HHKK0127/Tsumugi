@@ -3,8 +3,6 @@ name = "tsumugi"
 version = "0.2.1"
 edition = "2021"
 rust-version = "1.89"
-# Not published to crates.io; installed from the git repository (see README).
-publish = false
 description = "Tsumugi — a SQLite-backed TODO tracker exposed as a Model Context Protocol (MCP) server"
 license = "MIT OR Apache-2.0"
 authors = ["hiroki.kogarumai"]
@@ -14,12 +12,17 @@ documentation = "https://github.com/HHKK0127/Tsumugi#readme"
 keywords = ["todo", "task", "mcp", "tsumugi", "sqlite"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
+# Keep the crate lean. `tests/` and `tests/fixtures/` stay included so
+# `cargo test` works from the packaged source.
+exclude = ["docs/", ".github/", "release/"]
 
 [package.metadata.docs.rs]
-# Inert while `publish = false`; it only takes effect if the crate is published
-# to crates.io again.
 # The `dev` feature pulls in the sandbox tooling; docs.rs must not build it.
 no-default-features = true
+
+[lib]
+name = "tsumugi"
+path = "src/lib.rs"
 
 [[bin]]
 name = "tsumugi"

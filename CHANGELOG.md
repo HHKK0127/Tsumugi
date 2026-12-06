@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attaches it plus `LICENSE-MIT` / `LICENSE-APACHE` to the GitHub Release.
 - `tests/readme_tag.rs` keeps the README `--tag vX.Y.Z` install snippets in
   step with the crate version.
+- crates.io: `publish = false` removed, explicit `[lib]`, a package `exclude`
+  list, and `cargo install tsumugi` as the primary install path.
 
 - `doctor` now creates the export parent directory (`docs/`) when it is missing
   (idempotent) instead of warning forever on a fresh project.

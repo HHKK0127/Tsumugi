@@ -71,7 +71,9 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 ## インストール
 
 ```bash
-# 公開リポジトリから（タグを固定。--locked 必須）
+# crates.io から
+cargo install tsumugi
+# リポジトリのタグを固定して（--locked 必須）
 cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.1 --locked
 # クローン済みのリポジトリ内なら
 cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
@@ -180,7 +182,9 @@ set explicitly. Legacy `OPENCODE_TODO_*` environment variables are still read.
 ### Install
 
 ```bash
-# From the public repository (pinned tag; --locked is required)
+# From crates.io
+cargo install tsumugi
+# From the repository (pinned tag; --locked is required)
 cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.1 --locked
 # Inside a clone
 cargo install --path . --root ~/.local --force   # installs ~/.local/bin/tsumugi

@@ -6,7 +6,7 @@
 
 Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
-- **0.2.0 リリース済み（2026-12-06）**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。`v0.2.0` タグ（`4062c97`）と GitHub Release（https://github.com/HHKK0127/Tsumugi/releases/tag/v0.2.0）を作成済み。**クライアント設定 `~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除した**（`tsumugi` のみ。両方生かすと毎セッションでツール62本が文脈に載る）。crates.io への publish は行わない（`Cargo.toml` に `publish = false`、配布は git のタグ固定）。
+- **0.2.0 リリース済み（2026-12-06）**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。`v0.2.0` タグ（`4062c97`）と GitHub Release（https://github.com/HHKK0127/Tsumugi/releases/tag/v0.2.0）を作成済み。**クライアント設定 `~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除した**（`tsumugi` のみ。両方生かすと毎セッションでツール62本が文脈に載る）。0.2.0 時点は crates.io 未公開（`publish = false`、git タグ配布）だったが、**0.2.1 で crates.io 公開へ切り替える**（下記「ライセンス配布」の 4）。
 
 ### リリース手順（0.2.0 以降）
 
@@ -24,7 +24,7 @@ crates.io には publish しない（`publish = false`）。配布は git のタ
 1. **SPDX ヘッダ＋`deny.toml`＋CI 検査** ✅ — 全 `.rs` の1行目に `// SPDX-License-Identifier: MIT OR Apache-2.0`。`tests/spdx.rs` が自己検証（`ignore` で `src/`・`tests/` を走査、`build.rs` も対象）。CI の `test` ジョブに `cargo deny check licenses`（`EmbarkStudios/cargo-deny-action`）。許可外ライセンスが出たら**リストを広げず報告**する。
 2. **リリース成果物への同梱** ✅ — `about.toml`（`deny.toml` と同じ許可リスト）＋ 既定テンプレート `about.hbs`。新規 `.github/workflows/release.yml`（既存のリリースWFは無かった）が `v*` タグで `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md` を実行し、`LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点を Release アセットに添付（`workflow_dispatch` はドラフトでドライラン）。バイナリ等の既存アセットは無いため tarball 同梱は不要。
 3. **README の `--tag` を機械的に担保** ✅ — `tests/readme_tag.rs` が README 内の全 `--tag vX.Y.Z` が `CARGO_PKG_VERSION` と一致することを検証（0件なら失敗）。リリース手順の「README の `--tag` 更新」は手作業項目として残しつつ、テストで担保される。
-4. **crates.io 公開** — `publish = false` を外し、`[lib]` 明示・`exclude` 追加・README を `cargo install tsumugi` 主に。`cargo publish --dry-run` まで。
+4. **crates.io 公開** ✅（dry-run まで） — `publish = false` を削除、`[lib]`（`name`/`path`）を明示、`exclude = ["docs/", ".github/", "release/"]`、README のインストールを `cargo install tsumugi` 主・git タグ副に。`cargo package --locked --list` で 90 ファイル（`docs/`・`.github/` を除外、`CHANGELOG.md`・`tests/` は同梱）、`cargo publish --dry-run` 緑。**実際の `cargo publish` は未実行**（トークンが必要。ユーザー指示待ち）。
 
 `rusqlite` を `optional` にするかは公開後に単独で検討する（feature 分岐がツール層に波及するため）。
 
