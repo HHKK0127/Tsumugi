@@ -62,7 +62,7 @@ jobs:
           [ "$found" -eq 0 ] || exit 1
           echo "repository hygiene ok"
       - name: Licenses
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
         with:
           command: check
           command-arguments: licenses

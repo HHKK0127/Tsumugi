@@ -42,12 +42,16 @@ jobs:
           echo "tag v$tag matches Cargo.toml"
       - name: Generate the third-party attributions
         run: cargo about generate about-md.hbs -o THIRD-PARTY-LICENSES.md
-      - name: Attach the license files to the release
+      - name: Extract the release notes from CHANGELOG.md
+        run: python3 .github/release_notes.py
+      # Always a draft: inspect the three assets and the notes, then publish
+      # with `gh release edit <tag> --draft=false`.
+      - name: Create the draft release
         uses: softprops/action-gh-release@v2
         with:
-          # A manual run is a dry run: it creates a draft release.
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          draft: true
+          body_path: RELEASE_NOTES.md
           files: |
             LICENSE-MIT
             LICENSE-APACHE
