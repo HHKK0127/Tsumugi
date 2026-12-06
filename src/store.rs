@@ -3046,6 +3046,84 @@ impl Store {
         critical_path(&conn, project_id)
     }
 
+    /// The longest dependency chain across every project (B9-2). Ties are
+    /// broken by the lexicographically smallest id_sort sequence.
+    pub fn critical_path_all(&self) -> Result<CriticalPath> {
+        let conn = self.lock();
+        let projects: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM projects ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut best: Option<CriticalPath> = None;
+        let mut truncated = false;
+        for pid in projects {
+            let cp = critical_path(&conn, pid)?;
+            truncated |= cp.truncated;
+            let replace = match &best {
+                None => true,
+                Some(current) => better_path(&cp, current, &conn, pid, current.project_id)?,
+            };
+            if replace {
+                best = Some(cp);
+            }
+        }
+        match best {
+            Some(mut cp) => {
+                cp.truncated |= truncated;
+                Ok(cp)
+            }
+            None => Ok(CriticalPath {
+                project_id: 0,
+                path: Vec::new(),
+                length: 0,
+                truncated: false,
+                reason: Some("EMPTY"),
+            }),
+        }
+    }
+
+    /// Graph data for one project (B9-1).
+    pub fn graph(
+        &self,
+        project_id: i64,
+        depth: u8,
+        max_nodes: usize,
+        include_terminal: bool,
+    ) -> Result<(crate::graph::GraphProject, bool)> {
+        let conn = self.lock();
+        graph_project(&conn, project_id, depth, max_nodes, include_terminal)
+    }
+
+    /// Graph data for every project (B9-1 `--all-projects`).
+    pub fn graph_all(
+        &self,
+        depth: u8,
+        max_nodes: usize,
+        include_terminal: bool,
+    ) -> Result<(Vec<crate::graph::GraphProject>, bool)> {
+        let conn = self.lock();
+        let projects: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM projects ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut out = Vec::new();
+        let mut truncated = false;
+        for pid in projects {
+            let (project, cut) = graph_project(&conn, pid, depth, max_nodes, include_terminal)?;
+            truncated |= cut;
+            if !project.nodes.is_empty() {
+                out.push(project);
+            }
+        }
+        Ok((out, truncated))
+    }
+
     /// Every effective blocker edge: `(task_id, blocker_id, inherited)` where
     /// `inherited` is true when the blocker comes from an ancestor.
     pub fn effective_blockers(&self, project_id: i64) -> Result<Vec<(String, String, bool)>> {
@@ -5210,4 +5288,110 @@ pub(crate) fn critical_path(conn: &Connection, project_id: i64) -> Result<Critic
         truncated,
         reason,
     })
+}
+
+// ---------------------------------------------------------------------- //
+// B9: graph data
+// ---------------------------------------------------------------------- //
+
+/// Nodes and edges for one project's graph.
+pub(crate) fn graph_project(
+    conn: &Connection,
+    project_id: i64,
+    depth: u8,
+    max_nodes: usize,
+    include_terminal: bool,
+) -> Result<(crate::graph::GraphProject, bool)> {
+    let status_filter = if include_terminal {
+        ""
+    } else {
+        " AND status NOT IN ('done','archived','merged')"
+    };
+    let mut nodes: Vec<crate::graph::GraphNode> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    {
+        let sql = format!(
+            "SELECT id, title FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL{status_filter}
+              ORDER BY id_sort, id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, title) = row?;
+            index.insert(id.clone(), nodes.len());
+            nodes.push(crate::graph::GraphNode { id, title });
+        }
+    }
+    let total_nodes = nodes.len();
+    let truncated = total_nodes > max_nodes;
+    if truncated {
+        nodes.truncate(max_nodes);
+        index.retain(|_, i| *i < max_nodes);
+    }
+
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    {
+        let sql = format!(
+            "{}
+             SELECT blocker_id, task_id FROM effective
+              GROUP BY blocker_id, task_id",
+            effective_cte(depth)
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (blocker, task) = row?;
+            if let (Some(&from), Some(&to)) = (index.get(&blocker), index.get(&task)) {
+                edges.push((from, to));
+            }
+        }
+    }
+    let name: String = conn.query_row(
+        "SELECT COALESCE(name, root) FROM projects WHERE id = ?1",
+        params![project_id],
+        |r| r.get(0),
+    )?;
+    Ok((
+        crate::graph::GraphProject {
+            id: project_id,
+            name,
+            nodes,
+            edges,
+        },
+        truncated,
+    ))
+}
+
+/// Compare two critical paths by (length desc, id_sort sequence asc) across
+/// projects. Returns true when `candidate` beats `current`.
+fn better_path(
+    candidate: &CriticalPath,
+    current: &CriticalPath,
+    conn: &Connection,
+    candidate_pid: i64,
+    current_pid: i64,
+) -> Result<bool> {
+    if candidate.length != current.length {
+        return Ok(candidate.length > current.length);
+    }
+    let sort = |pid: i64, ids: &[String]| -> Result<Vec<String>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let s: String = conn.query_row(
+                "SELECT id_sort FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![pid, id],
+                |r| r.get(0),
+            )?;
+            out.push(s);
+        }
+        Ok(out)
+    };
+    let a_ids: Vec<String> = candidate.path.iter().map(|t| t.id.clone()).collect();
+    let b_ids: Vec<String> = current.path.iter().map(|t| t.id.clone()).collect();
+    Ok(sort(candidate_pid, &a_ids)? < sort(current_pid, &b_ids)?)
 }

@@ -21,6 +21,7 @@ pub mod errors;
 pub mod export;
 pub mod formatting;
 pub mod git;
+pub mod graph;
 pub mod hash;
 pub mod hooks;
 pub mod invariants;

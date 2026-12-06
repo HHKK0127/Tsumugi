@@ -234,6 +234,7 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     check_unblocks_dangling(conn, &mut out)?;
     check_forced(conn, &mut out)?;
     check_critical_path(conn, &mut out)?;
+    check_graph_nodes(conn, &mut out)?;
 
     Ok(out)
 }
@@ -695,6 +696,45 @@ fn check_critical_path(conn: &Connection, out: &mut Vec<Violation>) -> Result<()
                     pid,
                     format!("#{from} -> #{to} is not an edge"),
                     "check the critical_path DP edges",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// B9-4: every graph edge endpoint must be a real, listed task.
+fn check_graph_nodes(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    for pid in project_ids(conn)? {
+        let (graph, _) = crate::store::graph_project(
+            conn,
+            pid,
+            crate::closure::RECOMPUTE_MAX_DEPTH,
+            usize::MAX,
+            true,
+        )?;
+        for node in &graph.nodes {
+            let exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND id = ?2",
+                rusqlite::params![pid, node.id],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                out.push(Violation::new(
+                    "GRAPH_NODE_MISSING",
+                    pid,
+                    format!("graph lists missing #{}", node.id),
+                    "check graph_project's node query",
+                ));
+            }
+        }
+        for (from, to) in &graph.edges {
+            if *from >= graph.nodes.len() || *to >= graph.nodes.len() {
+                out.push(Violation::new(
+                    "GRAPH_NODE_MISSING",
+                    pid,
+                    format!("graph edge {from}->{to} is out of range"),
+                    "check graph_project's edge filter",
                 ));
             }
         }

@@ -763,6 +763,42 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::read("critical_path", json!({})),
             ],
         ),
+        Scenario::new(
+            "b9_graph",
+            true,
+            vec![
+                add("a"),
+                add("b"),
+                add("c"),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "2", "blockers_add": ["1"] }),
+                ),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "3", "blockers_add": ["2"] }),
+                ),
+                Step::read("graph", json!({ "format": "mermaid" })),
+                Step::read("graph", json!({ "format": "dot" })),
+                Step::read(
+                    "critical_path",
+                    json!({ "all_projects": true, "json": true }),
+                ),
+            ],
+        ),
+        {
+            let mut scenario = Scenario::new(
+                "b9_tool_filter",
+                true,
+                vec![
+                    Step::read("ready", json!({})),
+                    // `add_task` is filtered out, so it is `tool not found`.
+                    Step::tool("add_task", json!({ "title": "x" })).expect_error("NOT_FOUND"),
+                ],
+            );
+            scenario.env = vec![("TSUMUGI_TOOLS".to_string(), "ready,list_tasks".to_string())];
+            scenario
+        },
     ];
 
     // The deep-chain scenario is not in the short set (it needs 18 tasks + 17

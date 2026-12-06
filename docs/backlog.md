@@ -4,7 +4,7 @@
 
 ## 現況
 
-Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B8（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
+Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
 - **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。**`0.2.0` を crates.io に publish した時点で、`~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除する**（両方生かすと毎セッションでツール62本が文脈に載る）。
 
@@ -22,6 +22,7 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B8（B4-16〜18 �
   - **仕様差（実装は実コードに合わせた）**: 指示の `get_task.why` は該当ツールが無いため `list_tasks --why` に載せた。語彙の `PARENT_NOT_DONE`（親の status は ready を左右しない）と `CROSS_PROJECT_DEP`（`blocks` は同一プロジェクト限定）は到達条件が無いため**未定義**（未使用コードを作らない）。`--sort id` は MCP 引数 `sort:"id"`。
 - B7（force ポイント・エラーコード）✅ — v11 で `forced_at` / `forced_reason` / `forced_why` を追加（`forced_active` は導出、列に持たない）。`start_task(force=false)` は ready でないと `NOT_READY`（`structuredContent.error.details.why` に `why` 配列を構造化で同梱）。`force=true` は `reason` 必須（空は `FORCE_REASON_REQUIRED`）、`done/archived/merged` へは `FORCE_ON_DONE`/`FORCE_ON_ARCHIVED`。二重 force は上書き＋再スナップショット。`why` の先頭に `FORCED{reason}`（`forced_active` の間だけ）。`ready --include-forced` は `in_progress` かつ `forced_active` を `forced:true` 付きで返す。終端遷移で `forced_at`/`forced_why` をクリア（`forced_reason` は履歴として残す）。`run_all` に `FORCED_WITHOUT_REASON`（error）・`FORCED_ON_TERMINAL`（error）・`FORCED_STALE`（warn）。
 - B8（`critical_path`）✅ — 残作業の最長依存鎖を返す新規ツール（32本目）。辺は実効ブロッカーと同じ2軸（`own_blocker` の推移＋祖先階層）を `effective` CTE から取得し、**最長路はRustのトポロジカルDP**で計算（SQL内で再帰DPしない）。終端状態は鎖から除外し辺は貫通（推移閉包が担う）。同長は `id_sort` 列の辞書順で決定。`truncated` は深さ上限 `CRITICAL_PATH_MAX_DEPTH=64`（読み取り専用の解析用に `RECOMPUTE_MAX_DEPTH` と分離）到達またはノード上限 `CRITICAL_PATH_MAX_NODES=5000` 超過、循環検出時。`length` は常に `path.len()`（`SINGLE` は1）。循環は `reason: CYCLE` で計算済み範囲を返す。`--json` は `{project_id, path, length, truncated, reason?}` で `structuredContent` と同一、非JSONも `truncated:` を必ず出す。`EMPTY` は `length:0`、`SINGLE` は `length:1`（いずれも `reason` 付き）。`run_all` に `CRITICAL_PATH_DANGLING`・`CRITICAL_PATH_DISCONNECTED`（error）。非重み付け（ノード数）。プロジェクト横断は不可（B9）。
+- B9（`graph`・`critical_path --all-projects`・`TSUMUGI_TOOLS`）✅ — `graph`（新規33本目）は mermaid/dot を標準出力（`--json` なし）。ノードは `n<gid>["#<id> <title>"]` の別名形式で**ラベルは別名側のみ**。`"` `[` `]` `(` `)` `` ` `` `#` `;` `|` を置換（mermaid は `#35;` 等の実体参照、dot は backslash）、改行・タブは空白1個に畳む。`id_sort` 昇順・`%% project:`/`// project:` ヘッダ・`--depth`（既定 `RECOMPUTE_MAX_DEPTH`）・`--max-nodes`（既定300、超過は本文に `truncated` 行）・`--include-terminal`・`--all-projects`（subgraph 分割）。`critical_path --all-projects` は最長を1本（同長は `id_sort`）。`TSUMUGI_TOOLS` は `ToolRouter::disable_route` で**登録段階**に絞り（未知名は `UNKNOWN_TOOL_FILTER` で起動失敗）、`instructions` 末尾に「絞り込み中: N/33」。`get_info`/`list_tools`/`get_tool` を自前実装（マクロ既定は毎回ルーターを作り直すため）。`run_all` に `GRAPH_NODE_MISSING`（error）。0.2.0 のラインはここまで。
 
 ### エラーコード一覧（M10 の `ErrorCode`）
 

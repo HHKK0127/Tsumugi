@@ -38,6 +38,9 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the MCP server over stdio (default).
+    ///
+    /// `TSUMUGI_TOOLS=ready,list_tasks` limits the exposed tools to that
+    /// comma-separated allow-list (an unknown name fails startup).
     Serve,
     /// Import/refresh TODO comments from git.
     #[command(name = "sync")]

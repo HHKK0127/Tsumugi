@@ -251,6 +251,30 @@ struct CriticalPathArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
+    /// Consider every project and return the single longest chain.
+    #[serde(default)]
+    all_projects: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GraphArgs {
+    /// "mermaid" (default) or "dot".
+    #[serde(default)]
+    format: Option<String>,
+    /// Edge-closure depth (default RECOMPUTE_MAX_DEPTH).
+    #[serde(default)]
+    depth: Option<u8>,
+    /// Maximum nodes per project (default 300); excess is reported as truncated.
+    #[serde(default)]
+    max_nodes: Option<usize>,
+    /// Include done/archived/merged tasks.
+    #[serde(default)]
+    include_terminal: bool,
+    /// Render every project as its own subgraph.
+    #[serde(default)]
+    all_projects: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -561,8 +585,54 @@ pub struct TodoServer {
     root_override: Option<String>,
     db_path: PathBuf,
     logger: crate::errors::Logger,
+    /// The MCP instructions, including the `TSUMUGI_TOOLS` filter note.
+    instructions: String,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
+}
+
+/// The base MCP instructions (before the tool-filter note).
+const BASE_INSTRUCTIONS: &str = "Persistent, project-scoped TODO tracking backed by SQLite.\n\
+        - MCP namespace is `tsumugi`; the old `todo` key was removed in 0.2.0.\n\
+        - ids are opaque: read them from a list_tasks/get_active_tasks result, never guess.\n\
+        - Mutations: dry-run first, read the diff, then apply. A `dry_run` that\n\
+          conflicts with `apply` is rejected.\n\
+        - Blocked work: the error names the blocker(s); pass force=true only when intended.\n\
+        - Pick work with `ready`, then start_task. complete_task may require a reason.\n\
+        - update_task takes expected_version for optimistic locking.\n\
+        - Tasks live under the current project; call project_info to see which one.\n\
+        - Full tool/CLI details: run `tsumugi --help`.";
+
+/// Apply `TSUMUGI_TOOLS` at registration time (B9-3): unknown names fail the
+/// build, everything else is disabled so it is invisible and uncallable.
+/// Returns the instructions string (with the filter note when active).
+fn apply_tool_filter(router: &mut ToolRouter<TodoServer>) -> AnyResult<String> {
+    let mut instructions = BASE_INSTRUCTIONS.to_string();
+    let Ok(spec) = std::env::var("TSUMUGI_TOOLS") else {
+        return Ok(instructions);
+    };
+    let wanted: Vec<String> = spec
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let all: Vec<String> = router
+        .list_all()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    for name in &wanted {
+        if !all.contains(name) {
+            anyhow::bail!("error: UNKNOWN_TOOL_FILTER: {name:?} is not a tool");
+        }
+    }
+    for name in &all {
+        if !wanted.contains(name) {
+            router.disable_route(name.clone());
+        }
+    }
+    instructions.push_str(&format!("\n- 絞り込み中: {}/{}", wanted.len(), all.len()));
+    Ok(instructions)
 }
 
 #[tool_router]
@@ -571,13 +641,16 @@ impl TodoServer {
     pub fn new(root_override: Option<String>, db_override: Option<PathBuf>) -> AnyResult<Self> {
         let path = db_override.unwrap_or_else(config::db_path);
         let conn = db::connect(&path)?;
+        let mut tool_router = Self::tool_router();
+        let instructions = apply_tool_filter(&mut tool_router)?;
         Ok(Self {
             store: Store::new(conn),
             config: Arc::new(Mutex::new(Config::load())),
             root_override,
             db_path: path,
             logger: crate::errors::Logger::from_env(),
-            tool_router: Self::tool_router(),
+            instructions,
+            tool_router,
         })
     }
 
@@ -1685,8 +1758,12 @@ impl TodoServer {
         &self,
         Parameters(args): Parameters<CriticalPathArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let cp = self.store.critical_path(project_id).map_err(internal)?;
+        let cp = if args.all_projects {
+            self.store.critical_path_all().map_err(internal)?
+        } else {
+            let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+            self.store.critical_path(project_id).map_err(internal)?
+        };
         if args.json {
             let mut root = serde_json::Map::new();
             root.insert(
@@ -1725,6 +1802,39 @@ impl TodoServer {
         }
         out.push_str(&format!("truncated: {}", cp.truncated));
         text_result(out)
+    }
+
+    #[tool(description = "Render the dependency graph as mermaid or dot.")]
+    async fn graph(
+        &self,
+        Parameters(args): Parameters<GraphArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let format = match args.format.as_deref() {
+            None => crate::graph::Format::Mermaid,
+            Some(value) => match crate::graph::Format::parse(value) {
+                Some(format) => format,
+                None => {
+                    return error_result(format!(
+                        "error: VALIDATION: unknown format {value:?} (use mermaid or dot)"
+                    ))
+                }
+            },
+        };
+        let depth = args.depth.unwrap_or(crate::closure::RECOMPUTE_MAX_DEPTH);
+        let max_nodes = args.max_nodes.unwrap_or(300);
+        let (projects, truncated) = if args.all_projects {
+            self.store
+                .graph_all(depth, max_nodes, args.include_terminal)
+                .map_err(internal)?
+        } else {
+            let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+            let (project, truncated) = self
+                .store
+                .graph(project_id, depth, max_nodes, args.include_terminal)
+                .map_err(internal)?;
+            (vec![project], truncated)
+        };
+        text_result(crate::graph::render(format, &projects, truncated))
     }
 
     #[tool(description = "Show task counts by status, priority and tag.")]
@@ -1904,20 +2014,45 @@ impl TodoServer {
     }
 }
 
-#[tool_handler(
-    name = "tsumugi",
-    instructions = "Persistent, project-scoped TODO tracking backed by SQLite.\n\
-        - MCP namespace is `tsumugi`; the old `todo` key was removed in 0.2.0.\n\
-        - ids are opaque: read them from a list_tasks/get_active_tasks result, never guess.\n\
-        - Mutations: dry-run first, read the diff, then apply. A `dry_run` that\n\
-          conflicts with `apply` is rejected.\n\
-        - Blocked work: the error names the blocker(s); pass force=true only when intended.\n\
-        - Pick work with `ready`, then start_task. complete_task may require a reason.\n\
-        - update_task takes expected_version for optimistic locking.\n\
-        - Tasks live under the current project; call project_info to see which one.\n\
-        - Full tool/CLI details: run `tsumugi --help`."
-)]
+#[tool_handler(name = "tsumugi")]
 impl ServerHandler for TodoServer {
+    /// List the (possibly filtered) tools from `self.tool_router`. The macro's
+    /// default rebuilds a fresh router, which would ignore `TSUMUGI_TOOLS`.
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, McpError> {
+        Ok(rmcp::model::ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools: self.tool_router.list_all(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: None,
+            cache_scope: None,
+        })
+    }
+
+    /// Look up a tool from `self.tool_router` (disabled tools return `None`).
+    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+        self.tool_router.get(name).cloned()
+    }
+
+    /// The server info and (dynamically built) instructions. Defining this
+    /// makes the macro skip its own, so the `TSUMUGI_TOOLS` note can be added.
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        )
+        .with_server_info(rmcp::model::Implementation::new(
+            "tsumugi",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(self.instructions.clone())
+    }
+
     /// Wrap the generated dispatch so every failure is persisted exactly once
     /// (M10). Successes write nothing; a logging failure never changes the
     /// original result.
