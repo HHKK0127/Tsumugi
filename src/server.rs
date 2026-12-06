@@ -92,7 +92,8 @@ struct ListTasksArgs {
     /// Number of top-level tasks to skip, for paging.
     #[serde(default)]
     offset: Option<usize>,
-    /// Output format: "markdown" (default) or "json".
+    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
+    /// "json"; if both `json` and `format="json"` are set, `json` wins.
     #[serde(default)]
     format: Option<String>,
     /// Add `ready` and `why` (reasons a task is not ready) to each JSON record.
@@ -124,7 +125,8 @@ struct ActiveTasksArgs {
     /// Only return tasks with no unresolved blockers.
     #[serde(default)]
     ready_only: bool,
-    /// Output format: "markdown" (default) or "json".
+    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
+    /// "json"; if both `json` and `format="json"` are set, `json` wins.
     #[serde(default)]
     format: Option<String>,
     /// Override the auto-detected project root.
@@ -137,7 +139,8 @@ struct StatsArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
-    /// Output format: "markdown" (default) or "json".
+    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
+    /// "json"; if both `json` and `format="json"` are set, `json` wins.
     #[serde(default)]
     format: Option<String>,
     /// Override the auto-detected project root.
@@ -603,6 +606,14 @@ const BASE_INSTRUCTIONS: &str = "Persistent, project-scoped TODO tracking backed
         - Tasks live under the current project; call project_info to see which one.\n\
         - Full tool/CLI details: run `tsumugi --help`.";
 
+/// Lock the config mutex, recovering from poisoning. A panic while holding the
+/// lock must not take the server down permanently.
+fn lock_config(config: &Mutex<Config>) -> std::sync::MutexGuard<'_, Config> {
+    config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Apply `TSUMUGI_TOOLS` at registration time (B9-3): unknown names fail the
 /// build, everything else is disabled so it is invisible and uncallable.
 /// Returns the instructions string (with the filter note when active).
@@ -631,7 +642,11 @@ fn apply_tool_filter(router: &mut ToolRouter<TodoServer>) -> AnyResult<String> {
             router.disable_route(name.clone());
         }
     }
-    instructions.push_str(&format!("\n- 絞り込み中: {}/{}", wanted.len(), all.len()));
+    instructions.push_str(&format!(
+        "\n- tool filter active: {}/{}",
+        wanted.len(),
+        all.len()
+    ));
     Ok(instructions)
 }
 
@@ -655,7 +670,7 @@ impl TodoServer {
     }
 
     fn resolve(&self, project: Option<&str>) -> AnyResult<(i64, String, Reason)> {
-        let config = self.config.lock().expect("config mutex poisoned").clone();
+        let config = lock_config(&self.config).clone();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let home = config::home_dir();
         let explicit = project.or(self.root_override.as_deref());
@@ -949,23 +964,16 @@ impl TodoServer {
         Parameters(args): Parameters<CompleteTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let require_reason = self
-            .config
-            .lock()
-            .expect("config mutex poisoned")
-            .require_reason;
+        let require_reason = lock_config(&self.config).require_reason;
         let reason = args.reason.as_deref();
         if require_reason && reason.map(|value| value.trim().is_empty()).unwrap_or(true) {
             return error_result("error: reason required");
         }
-        let mut affected = 0usize;
-        for raw in &args.task_ids {
-            let id = clean_id(raw);
-            affected += self
-                .store
-                .complete_task(project_id, &id, args.with_subtasks, reason)
-                .map_err(internal)?;
-        }
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        let affected = self
+            .store
+            .complete_tasks(project_id, &ids, args.with_subtasks, reason)
+            .map_err(internal)?;
         text_result(format!("Completed {affected} task(s)."))
     }
 
@@ -975,14 +983,11 @@ impl TodoServer {
         Parameters(args): Parameters<ArchiveArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let mut affected = 0usize;
-        for raw in &args.task_ids {
-            let id = clean_id(raw);
-            affected += self
-                .store
-                .set_status(project_id, &id, Status::Archived, args.with_subtasks)
-                .map_err(internal)?;
-        }
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        let affected = self
+            .store
+            .set_status_many(project_id, &ids, Status::Archived, args.with_subtasks)
+            .map_err(internal)?;
         text_result(format!("Archived {affected} task(s)."))
     }
 
@@ -992,14 +997,11 @@ impl TodoServer {
         Parameters(args): Parameters<UnarchiveArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let mut affected = 0usize;
-        for raw in &args.task_ids {
-            let id = clean_id(raw);
-            affected += self
-                .store
-                .set_status(project_id, &id, Status::Todo, false)
-                .map_err(internal)?;
-        }
+        let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        let affected = self
+            .store
+            .set_status_many(project_id, &ids, Status::Todo, false)
+            .map_err(internal)?;
         text_result(format!("Unarchived {affected} task(s)."))
     }
 
@@ -1148,7 +1150,7 @@ impl TodoServer {
             Ok(value) => value,
             Err(message) => return error_result(message),
         };
-        let mut config = self.config.lock().expect("config mutex poisoned").clone();
+        let mut config = lock_config(&self.config).clone();
         if let Some(kinds) = &args.kinds {
             config.comment_kinds = kinds.clone();
         }
@@ -1180,7 +1182,7 @@ impl TodoServer {
             Ok(value) => value,
             Err(message) => return error_result(message),
         };
-        let config = self.config.lock().expect("config mutex poisoned").clone();
+        let config = lock_config(&self.config).clone();
         let from_explicit = args.from_git.is_some();
         let from = args.from_git.as_deref().unwrap_or("HEAD").to_string();
         match crate::ops::sync(
@@ -1238,7 +1240,7 @@ impl TodoServer {
             Ok(value) => value,
             Err(message) => return error_result(message),
         };
-        let config = self.config.lock().expect("config mutex poisoned").clone();
+        let config = lock_config(&self.config).clone();
         match crate::ops::auto_archive(&self.store, project_id, &config, dry_run) {
             Ok(rendered) => text_result(rendered),
             Err(err) => error_result(format!("error: {err}")),
@@ -1402,7 +1404,7 @@ impl TodoServer {
         Parameters(args): Parameters<ExportMarkdownArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let mut config = self.config.lock().expect("config mutex poisoned").clone();
+        let mut config = lock_config(&self.config).clone();
         if let Some(dest) = &args.dest {
             config.export_path = Some(dest.clone());
         }
@@ -1909,7 +1911,7 @@ impl TodoServer {
         Parameters(args): Parameters<UseProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
         {
-            let mut config = self.config.lock().expect("config mutex poisoned");
+            let mut config = lock_config(&self.config);
             config.default_project = Some(args.root.clone());
             config.save().map_err(internal)?;
         }
@@ -2378,4 +2380,25 @@ fn paging_note(offset: usize, shown: usize, total: usize) -> Option<String> {
 /// Re-exported so tests can reference the same open-status list.
 pub fn open_statuses() -> Vec<String> {
     OPEN_STATUSES.iter().map(|s| s.to_string()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 1-3: a poisoned config mutex must not take the server down.
+    #[test]
+    fn lock_config_recovers_from_poison() {
+        let config = Arc::new(Mutex::new(Config::default()));
+        let poisoner = Arc::clone(&config);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(config.is_poisoned(), "mutex should be poisoned");
+        // Recovers instead of panicking on the poisoned lock.
+        let guard = lock_config(&config);
+        assert!(!guard.require_reason);
+    }
 }

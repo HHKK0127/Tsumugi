@@ -181,3 +181,44 @@ fn mcp_json_matches_cli_json() {
     assert_eq!(cli, mcp, "CLI --json and MCP json:true must match");
     assert!(cli.contains("\"code\":\"VERSION_CONFLICT\""), "{cli}");
 }
+
+// 1-2: `json:true` wins over the deprecated `format:"json"`.
+#[test]
+fn json_wins_over_format_json() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "a"}),
+    );
+
+    // Both set: the M5 envelope (v/records) wins, not the legacy shape.
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "list_tasks",
+        serde_json::json!({"json": true, "format": "json"}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["v"], 1, "{out}");
+    assert!(value.get("records").is_some(), "{out}");
+    assert!(
+        value.get("tasks").is_none(),
+        "legacy shape must not win: {out}"
+    );
+
+    // Only the deprecated flag: the legacy shape is still produced.
+    let legacy = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "list_tasks",
+        serde_json::json!({"format": "json"}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+    assert!(value.get("tasks").is_some(), "{legacy}");
+    assert!(value.get("records").is_none(), "{legacy}");
+}

@@ -175,7 +175,11 @@ impl Store {
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().expect("store mutex poisoned")
+        // Recover from a poisoned lock: a panic while holding it must not
+        // take the server down permanently.
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Log one activity row (no-op when logging is suppressed).
@@ -925,44 +929,56 @@ impl Store {
         with_subtasks: bool,
         reason: Option<&str>,
     ) -> Result<usize> {
+        self.complete_tasks(project_id, &[task_id.to_string()], with_subtasks, reason)
+    }
+
+    /// Complete every id in a single transaction (all-or-nothing).
+    ///
+    /// The MCP `complete_task` tool passes all requested ids here, so a failure
+    /// partway leaves the database and the activity log untouched. `reason` is
+    /// recorded once per top-level id (see spec 3.9).
+    pub fn complete_tasks(
+        &self,
+        project_id: i64,
+        task_ids: &[String],
+        with_subtasks: bool,
+        reason: Option<&str>,
+    ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut ids = vec![task_id.to_string()];
-        if with_subtasks {
-            ids.extend(descendant_ids(&tx, project_id, task_id)?);
-        }
         let ts = now_iso();
         let mut affected = 0usize;
-        for id in &ids {
-            affected += tx.execute(
-                "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2,
-                                  version = version + 1,
-                                  forced_why = NULL
-                  WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
-                params![Status::Done.as_str(), ts, project_id, id],
+        let mut seeds: Vec<String> = Vec::new();
+        for task_id in task_ids {
+            let mut ids = vec![task_id.clone()];
+            if with_subtasks {
+                ids.extend(descendant_ids(&tx, project_id, task_id)?);
+            }
+            for id in &ids {
+                affected += tx.execute(
+                    "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2,
+                                      version = version + 1,
+                                      forced_why = NULL
+                      WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
+                    params![Status::Done.as_str(), ts, project_id, id],
+                )?;
+            }
+            let reason = reason.filter(|value| !value.trim().is_empty());
+            self.log(
+                &tx,
+                project_id,
+                Some(task_id),
+                "complete",
+                None,
+                None,
+                reason,
             )?;
+            seeds.extend(ids);
         }
         // The closure walks blocker edges in reverse, so every task that was
         // (transitively) blocked by the completed ones is re-evaluated.
-        let outcome = recompute_seeds(&tx, project_id, &ids, self.logging_on(), &ts)?;
+        let outcome = recompute_seeds(&tx, project_id, &seeds, self.logging_on(), &ts)?;
         self.note_recompute(&outcome);
-        if let Some(reason) = reason {
-            if !reason.trim().is_empty() {
-                self.log(
-                    &tx,
-                    project_id,
-                    Some(task_id),
-                    "complete",
-                    None,
-                    None,
-                    Some(reason),
-                )?;
-            } else {
-                self.log(&tx, project_id, Some(task_id), "complete", None, None, None)?;
-            }
-        } else {
-            self.log(&tx, project_id, Some(task_id), "complete", None, None, None)?;
-        }
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         Ok(affected)
@@ -979,49 +995,65 @@ impl Store {
         status: Status,
         with_subtasks: bool,
     ) -> Result<usize> {
+        self.set_status_many(project_id, &[task_id.to_string()], status, with_subtasks)
+    }
+
+    /// Move every id (and optionally its descendants) to `status` in a single
+    /// transaction (all-or-nothing), for the multi-id MCP tools.
+    pub fn set_status_many(
+        &self,
+        project_id: i64,
+        task_ids: &[String],
+        status: Status,
+        with_subtasks: bool,
+    ) -> Result<usize> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut ids = vec![task_id.to_string()];
-        if with_subtasks {
-            ids.extend(descendant_ids(&tx, project_id, task_id)?);
-        }
         let ts = now_iso();
         let mut affected = 0usize;
-        for id in &ids {
-            affected += tx.execute(
-                "UPDATE tasks
-                    SET status = ?1,
-                        updated_at = ?2,
-                        version = version + 1,
-                        blocked_manual = CASE
-                            WHEN ?1 = 'blocked' THEN 1
-                            WHEN ?1 = 'todo' THEN 0
-                            ELSE blocked_manual
-                        END,
-                        archived_reason = CASE
-                            WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
-                            ELSE archived_reason
-                        END,
-                        completed_at = CASE
-                            WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
-                            ELSE NULL
-                        END,
-                        forced_why = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_why END
-                  WHERE project_id = ?3 AND id = ?4",
-                params![status.as_str(), ts, project_id, id],
+        let mut seeds: Vec<String> = Vec::new();
+        for task_id in task_ids {
+            let mut ids = vec![task_id.clone()];
+            if with_subtasks {
+                ids.extend(descendant_ids(&tx, project_id, task_id)?);
+            }
+            for id in &ids {
+                affected += tx.execute(
+                    "UPDATE tasks
+                        SET status = ?1,
+                            updated_at = ?2,
+                            version = version + 1,
+                            blocked_manual = CASE
+                                WHEN ?1 = 'blocked' THEN 1
+                                WHEN ?1 = 'todo' THEN 0
+                                ELSE blocked_manual
+                            END,
+                            archived_reason = CASE
+                                WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
+                                ELSE archived_reason
+                            END,
+                            completed_at = CASE
+                                WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
+                                ELSE NULL
+                            END,
+                            forced_why = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_why END
+                      WHERE project_id = ?3 AND id = ?4",
+                    params![status.as_str(), ts, project_id, id],
+                )?;
+            }
+            self.log(
+                &tx,
+                project_id,
+                Some(task_id),
+                "status",
+                None,
+                None,
+                Some(status.as_str()),
             )?;
+            seeds.extend(ids);
         }
-        let outcome = recompute_seeds(&tx, project_id, &ids, self.logging_on(), &ts)?;
+        let outcome = recompute_seeds(&tx, project_id, &seeds, self.logging_on(), &ts)?;
         self.note_recompute(&outcome);
-        self.log(
-            &tx,
-            project_id,
-            Some(task_id),
-            "status",
-            None,
-            None,
-            Some(status.as_str()),
-        )?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         Ok(affected)
@@ -5405,4 +5437,23 @@ fn better_path(
     let a_ids: Vec<String> = candidate.path.iter().map(|t| t.id.clone()).collect();
     let b_ids: Vec<String> = current.path.iter().map(|t| t.id.clone()).collect();
     Ok(sort(candidate_pid, &a_ids)? < sort(current_pid, &b_ids)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 1-3: a poisoned store mutex must not take the store down.
+    #[test]
+    fn lock_recovers_from_poison() {
+        let store = std::sync::Arc::new(Store::new(Connection::open_in_memory().unwrap()));
+        let poisoner = std::sync::Arc::clone(&store);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock();
+            panic!("poison the store mutex");
+        })
+        .join();
+        // Recovers instead of panicking on the poisoned lock.
+        let _guard = store.lock();
+    }
 }
