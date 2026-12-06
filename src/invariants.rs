@@ -157,6 +157,14 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     collect(
         conn,
         &mut out,
+        "PRIORITY_UNKNOWN",
+        "SELECT project_id, id FROM tasks
+          WHERE priority NOT IN ('urgent','high','medium','low')",
+        "set the priority to one of urgent/high/medium/low",
+    )?;
+    collect(
+        conn,
+        &mut out,
         "ID_SORT_DUPLICATE",
         "SELECT project_id, id FROM tasks
           WHERE EXISTS (
@@ -621,8 +629,8 @@ fn check_forced(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
         out,
         "FORCED_ON_TERMINAL",
         "SELECT project_id, id FROM tasks
-          WHERE forced_at IS NOT NULL AND status IN ('done','archived','merged')",
-        "clear forced_at on the terminal task",
+          WHERE forced_why IS NOT NULL AND status IN ('done','archived','merged')",
+        "clear forced_why on the terminal task",
     )?;
     let now = crate::models::now_iso();
     for pid in project_ids(conn)? {

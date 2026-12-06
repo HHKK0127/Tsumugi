@@ -2046,6 +2046,9 @@ fn why_values(
             if let Some(task_id) = reason.task_id {
                 map.insert("task_id".to_string(), serde_json::Value::from(task_id));
             }
+            if let Some(reason) = reason.reason {
+                map.insert("reason".to_string(), serde_json::Value::from(reason));
+            }
             serde_json::Value::Object(map)
         })
         .collect()

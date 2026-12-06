@@ -134,6 +134,13 @@ fn force_starts_and_records() {
     assert!(codes.contains(&"BLOCKED_BY"), "{codes:?}");
     assert!(codes.contains(&"DEFERRED"), "{codes:?}");
 
+    // Point 1: `why` is non-empty for a blocked in_progress task, so the
+    // derived `forced_active` is meaningful.
+    let why_in_progress = store.why_for(pid, &target, NOW).unwrap();
+    assert!(
+        !why_in_progress.is_empty(),
+        "why must be non-empty for a blocked in_progress task"
+    );
     // The force is active while a recorded reason is still unresolved.
     assert!(store.forced_active(pid, &target, NOW).unwrap());
     let why = store.why_for(pid, &target, NOW).unwrap();
@@ -335,4 +342,101 @@ fn mcp_not_ready_details_and_include_forced() {
     // Only the blocker is ready; the forced task is not in the default set.
     assert_eq!(value["total"], 1, "{value}");
     assert_eq!(value["records"][0]["id"], "1", "{value}");
+}
+
+// Point 3: the `why` element schema {code, task_id?, reason?} is identical in
+// the NOT_READY structuredContent and in `list_tasks --why --json`.
+#[test]
+fn why_schema_shared_between_json_and_structured() {
+    let (store, db_path, dir) = setup();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let pid = store.ensure_project(root.to_str().unwrap(), None).unwrap();
+    let log = dir.path().join("errors.log");
+    let blocker = add(&store, pid, "blocker");
+    let blocked = add(&store, pid, "blocked");
+    store
+        .add_blockers(pid, &blocked, std::slice::from_ref(&blocker))
+        .unwrap();
+    drop(store);
+
+    let response = call_tool_raw(
+        &root,
+        &db_path,
+        &log,
+        "start_task",
+        serde_json::json!({"task_id": "2"}),
+    );
+    let structured_why = response["result"]["structuredContent"]["error"]["details"]["why"].clone();
+
+    let response = call_tool_raw(
+        &root,
+        &db_path,
+        &log,
+        "list_tasks",
+        serde_json::json!({"json": true, "why": true}),
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let value: serde_json::Value = serde_json::from_str(text).unwrap();
+    let json_why = value["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "2")
+        .unwrap()["why"]
+        .clone();
+
+    assert_eq!(structured_why, json_why, "why must have the same shape");
+    assert_eq!(structured_why[0]["code"], "BLOCKED_BY");
+    assert_eq!(structured_why[0]["task_id"], "1");
+    // The only permitted keys are code / task_id / reason.
+    for entry in structured_why.as_array().unwrap() {
+        for key in entry.as_object().unwrap().keys() {
+            assert!(
+                matches!(key.as_str(), "code" | "task_id" | "reason"),
+                "unexpected why key: {key}"
+            );
+        }
+    }
+}
+
+// Point 3: the FORCED entry carries `reason` in both surfaces.
+#[test]
+fn forced_why_has_reason_field() {
+    let (store, db_path, dir) = setup();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let pid = store.ensure_project(root.to_str().unwrap(), None).unwrap();
+    let log = dir.path().join("errors.log");
+    let blocker = add(&store, pid, "blocker");
+    let target = add(&store, pid, "target");
+    store
+        .add_blockers(pid, &target, std::slice::from_ref(&blocker))
+        .unwrap();
+    drop(store);
+
+    call_tool_raw(
+        &root,
+        &db_path,
+        &log,
+        "start_task",
+        serde_json::json!({"task_id": "2", "force": true, "reason": "deadline"}),
+    );
+    let response = call_tool_raw(
+        &root,
+        &db_path,
+        &log,
+        "list_tasks",
+        serde_json::json!({"json": true, "why": true, "include_done": true}),
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let value: serde_json::Value = serde_json::from_str(text).unwrap();
+    let target = value["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "2")
+        .unwrap();
+    assert_eq!(target["why"][0]["code"], "FORCED", "{target}");
+    assert_eq!(target["why"][0]["reason"], "deadline", "{target}");
 }

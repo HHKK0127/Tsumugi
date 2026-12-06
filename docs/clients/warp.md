@@ -1,5 +1,11 @@
 # Warp で tsumugi を使う
 
+> **未検証**: このページは Warp のドキュメントに基づく設定例です。手元に Warp が
+> 無いため、実機での読み込みは未確認です。Warp を導入したら、下の「検証と切り分け」
+> の4項目を実施し、`~/.agents/.mcp.json` が実際に読まれるか（oz CLI 側の経路と
+> 同じか）を確認してください。`args` の `serve` は実サブコマンド名（`tsumugi --help`
+> で確認済み）です。
+
 Warp の MCP 対応（[Warp Docs — MCP](https://docs.warp.dev/agents/capabilities/mcp/)、
 [MCP servers for cloud agents](https://docs.warp.dev/platform/mcp/)）に tsumugi を
 stdio サーバーとして登録する手順。**サーバー側の変更は不要**（stdio の JSON-RPC）。

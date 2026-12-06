@@ -937,7 +937,7 @@ impl Store {
             affected += tx.execute(
                 "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2,
                                   version = version + 1,
-                                  forced_at = NULL, forced_why = NULL
+                                  forced_why = NULL
                   WHERE project_id = ?3 AND id = ?4 AND status NOT IN ('done','archived')",
                 params![Status::Done.as_str(), ts, project_id, id],
             )?;
@@ -1006,7 +1006,6 @@ impl Store {
                             WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
                             ELSE NULL
                         END,
-                        forced_at = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_at END,
                         forced_why = CASE WHEN ?1 IN ('done','archived') THEN NULL ELSE forced_why END
                   WHERE project_id = ?3 AND id = ?4",
                 params![status.as_str(), ts, project_id, id],
@@ -2553,7 +2552,7 @@ impl Store {
             tx.execute(
                 "UPDATE tasks SET status = 'merged', merged_into = ?1,
                     merged_from_status = ?2, merged_from_parent = ?3, merged_from_sort = ?4,
-                    forced_at = NULL, forced_why = NULL,
+                    forced_why = NULL,
                     updated_at = ?5, version = version + 1
                   WHERE project_id = ?6 AND id = ?7",
                 params![
@@ -4302,14 +4301,14 @@ const EFFECTIVE_CTE: &str = "WITH RECURSIVE
            JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = ob.blocker_id
           WHERE ob.depth < 16
      ),
-     effective(task_id, blocker_id, inherited) AS (
+     effective(task_id, blocker_id, inherited) AS MATERIALIZED (
          SELECT task_id, blocker_id, inherited FROM own_blocker
          UNION ALL
          SELECT anc.task_id, tb.blocker_id, 1
            FROM anc
            JOIN task_blockers tb ON tb.project_id = ?1 AND tb.task_id = anc.ancestor_id
      ),
-     open_blocker AS (
+     open_blocker AS MATERIALIZED (
          SELECT DISTINCT e.task_id AS tid
            FROM effective e
            JOIN tasks bt ON bt.project_id = ?1 AND bt.id = e.blocker_id
@@ -4324,7 +4323,7 @@ const EFFECTIVE_CTE: &str = "WITH RECURSIVE
 fn ready_cte() -> String {
     format!(
         "{EFFECTIVE_CTE},
-     manual_block AS (
+     manual_block AS MATERIALIZED (
          SELECT t.id AS tid
            FROM tasks t
           WHERE t.project_id = ?1 AND t.deleted_at IS NULL AND t.blocked_manual = 1
@@ -4334,20 +4333,20 @@ fn ready_cte() -> String {
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
           WHERE t.blocked_manual = 1
      ),
-     dep_rank AS (
+     dep_rank AS MATERIALIZED (
          SELECT task_id, MAX(depth) AS depth FROM own_blocker GROUP BY task_id
      ),
-     eff_defer(task_id, defer_until) AS (
+     eff_defer(task_id, defer_until) AS MATERIALIZED (
          SELECT id, defer_until FROM tasks WHERE project_id = ?1
          UNION
          SELECT a.task_id, t.defer_until
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
      ),
-     eff AS (
+     eff AS MATERIALIZED (
          SELECT task_id, MAX(defer_until) AS eff_defer FROM eff_defer GROUP BY task_id
      ),
-     ancestor_deferred AS (
+     ancestor_deferred AS MATERIALIZED (
          SELECT a.task_id AS tid
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
@@ -4634,7 +4633,7 @@ fn supersede_task(
     };
     conn.execute(
         "UPDATE tasks SET status = 'archived', archived_reason = 'superseded', superseded_by = ?1,
-            forced_at = NULL, forced_why = NULL,
+            forced_why = NULL,
             updated_at = ?2, version = version + 1
           WHERE project_id = ?3 AND id = ?4",
         params![task_id, now_iso(), project_id, target],
