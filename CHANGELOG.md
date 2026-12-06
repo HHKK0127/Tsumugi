@@ -8,8 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Every Rust source carries an `SPDX-License-Identifier` header; CI runs
   `cargo deny check licenses` against `deny.toml`.
-- The `release` workflow generates `THIRD-PARTY-LICENSES.md` (cargo-about) and
-  attaches it plus `LICENSE-MIT` / `LICENSE-APACHE` to the GitHub Release.
+- The `release` workflow generates `THIRD-PARTY-LICENSES.md` from the Markdown
+  template `about-md.hbs` (cargo-about), checks the tag against the crate
+  version, and attaches it plus `LICENSE-MIT` / `LICENSE-APACHE` to the GitHub
+  Release.
+- `tests/license_config.rs` keeps the `deny.toml` and `about.toml` license
+  lists identical.
 - `tests/readme_tag.rs` keeps the README `--tag vX.Y.Z` install snippets in
   step with the crate version.
 - crates.io: `publish = false` removed, explicit `[lib]`, a package `exclude`

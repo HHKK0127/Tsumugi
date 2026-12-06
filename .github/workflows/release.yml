@@ -29,8 +29,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-about
         uses: taiki-e/install-action@cargo-about
+      - name: Check the tag matches the crate version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(python3 -c 'import re; print(re.search(r"^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read(), re.M).group(1))')"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag v$tag does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "tag v$tag matches Cargo.toml"
       - name: Generate the third-party attributions
-        run: cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md
+        run: cargo about generate about-md.hbs -o THIRD-PARTY-LICENSES.md
       - name: Attach the license files to the release
         uses: softprops/action-gh-release@v2
         with:

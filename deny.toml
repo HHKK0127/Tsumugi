@@ -6,6 +6,9 @@
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC", "Zlib"]
 confidence-threshold = 0.9
+# Keep unused allowances (BSD-3-Clause, ISC) ready for future dependencies
+# without turning the check into a warning.
+unused-allowed-license = "allow"
 
 [bans]
 multiple-versions = "warn"
