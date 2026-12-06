@@ -103,6 +103,25 @@ OpenCode 以外（Warp など）でも、stdio の MCP サーバーとして登�
 Warp の設定例（WSL 内／Windows 側の両形態、**実機未検証**）は
 [docs/clients/warp.md](https://github.com/HHKK0127/Tsumugi/blob/main/docs/clients/warp.md) を参照。
 
+## 自動化・プラグイン
+
+MCP ツール一覧とは別に、`list` / `show` は **CLI 専用**の読み取りコマンドです（プラグインや短周期ポーリング向け）。
+
+```bash
+# 開いているタスクを1行1件で（`#id<TAB>status<TAB>title`）→ rg に流す
+tsumugi list --format plain | rg '高優先|blocked'
+
+# 状態をまたいで全件、元の ai-todo ID 付きで
+tsumugi list --all --with-source-ref
+
+# 変更の前に1件を読む（notes / sources / activity / version が入る）
+tsumugi show 18
+```
+
+- `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
+- 更新は `show` で読んだ `version` を `update_task` の `expected_version` に渡します。`CONFLICT`（`VERSION_CONFLICT`）が返ったら `show` で読み直して再描画し、もう一度適用してください。
+- `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
+
 ## 設定ファイル
 
 `~/.config/tsumugi/config.json`:
