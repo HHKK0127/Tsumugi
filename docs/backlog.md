@@ -23,7 +23,7 @@ crates.io には publish しない（`publish = false`）。配布は git のタ
 
 1. **SPDX ヘッダ＋`deny.toml`＋CI 検査** ✅ — 全 `.rs` の1行目に `// SPDX-License-Identifier: MIT OR Apache-2.0`。`tests/spdx.rs` が自己検証（`ignore` で `src/`・`tests/` を走査、`build.rs` も対象）。CI の `test` ジョブに `cargo deny check licenses`（`EmbarkStudios/cargo-deny-action`）。許可外ライセンスが出たら**リストを広げず報告**する。
 2. **リリース成果物への同梱** ✅ — `about.toml`（`deny.toml` と同じ許可リスト）＋ 既定テンプレート `about.hbs`。新規 `.github/workflows/release.yml`（既存のリリースWFは無かった）が `v*` タグで `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md` を実行し、`LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点を Release アセットに添付（`workflow_dispatch` はドラフトでドライラン）。バイナリ等の既存アセットは無いため tarball 同梱は不要。
-3. **README の `--tag` を機械的に担保** — `tests/readme_tag.rs` が `--tag vX.Y.Z` == `CARGO_PKG_VERSION` を検証。
+3. **README の `--tag` を機械的に担保** ✅ — `tests/readme_tag.rs` が README 内の全 `--tag vX.Y.Z` が `CARGO_PKG_VERSION` と一致することを検証（0件なら失敗）。リリース手順の「README の `--tag` 更新」は手作業項目として残しつつ、テストで担保される。
 4. **crates.io 公開** — `publish = false` を外し、`[lib]` 明示・`exclude` 追加・README を `cargo install tsumugi` 主に。`cargo publish --dry-run` まで。
 
 `rusqlite` を `optional` にするかは公開後に単独で検討する（feature 分岐がツール層に波及するため）。

@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `cargo deny check licenses` against `deny.toml`.
 - The `release` workflow generates `THIRD-PARTY-LICENSES.md` (cargo-about) and
   attaches it plus `LICENSE-MIT` / `LICENSE-APACHE` to the GitHub Release.
+- `tests/readme_tag.rs` keeps the README `--tag vX.Y.Z` install snippets in
+  step with the crate version.
 
 - `doctor` now creates the export parent directory (`docs/`) when it is missing
   (idempotent) instead of warning forever on a fresh project.
