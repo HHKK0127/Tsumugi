@@ -68,6 +68,14 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 `--db` または `TSUMUGI_DB`/`OPENCODE_TODO_DB` を明示した場合は移行しません。
 旧環境変数（`OPENCODE_TODO_*`）は読み取りのみ継続します。
 
+ai-todo（前身の MCP サーバー）からの呼び出し対応:
+
+| ai-todo | tsumugi |
+| --- | --- |
+| `modify_task` | `update_task`（`expected_version` 必須） |
+| `note` | `add_note` |
+| `#NNN`（裸） | `t#NNN`（`resolve` で現IDへ） |
+
 ## インストール
 
 ```bash
@@ -125,11 +133,20 @@ tsumugi resolve 239   # -> 1
 # 状態遷移（`show` で読んだ version を楽観ロックとして渡す）
 tsumugi start_task 18 --expected-version 3
 tsumugi complete_task 18 --expected-version 4 --reason "..."
+
+# ready なタスクだけ / タグで絞る（複数タグは AND、完全一致）
+tsumugi list --ready --tag esm
+
+# 追加（CLI）
+tsumugi add_task "タイトル" --priority high --tag esm --json
+tsumugi add_note 18 "本文" --json
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
+- `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N` は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ）。**全文は `show <id>` で取ってください**。
+- `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
 - `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 
@@ -227,6 +244,14 @@ and the new one does not, it is copied with `VACUUM INTO`, verified with
 legacy database is left in place. Migration is skipped when the database path is
 set explicitly. Legacy `OPENCODE_TODO_*` environment variables are still read.
 
+Call mapping from ai-todo (the predecessor MCP server):
+
+| ai-todo | tsumugi |
+| --- | --- |
+| `modify_task` | `update_task` (`expected_version` required) |
+| `note` | `add_note` |
+| `#NNN` (bare) | `t#NNN` (map to the current id with `resolve`) |
+
 ### Install
 
 ```bash
@@ -266,6 +291,13 @@ tsumugi resolve 239   # -> 1
 # Transitions (pass the version read from `show` as the optimistic lock)
 tsumugi start_task 18 --expected-version 3
 tsumugi complete_task 18 --expected-version 4 --reason "..."
+
+# Only ready tasks / filter by tag (multiple tags AND, exact match)
+tsumugi list --ready --tag esm
+
+# Add (CLI)
+tsumugi add_task "title" --priority high --tag esm --json
+tsumugi add_note 18 "body" --json
 ```
 
 - `list` defaults to JSON and includes an `etag`; pass `--etag <prev>` and an
@@ -280,6 +312,14 @@ tsumugi complete_task 18 --expected-version 4 --reason "..."
   (`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND`, ...). `details.why` on
   `NOT_READY` is the reason (e.g. `BLOCKED_BY`). Never swallow a refusal, and
   never auto-`--force`.
+- `--ready` intersects with the ready set (sharing the `ready` conditions);
+  `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
+  status filter, and `--ready` stacks on top. `--max-title N` cuts a title and
+  appends `…` with `title_truncated:true` (same for `get_active_tasks`).
+  **Get the full text with `show <id>`.**
+- The `add_task` / `add_note` CLI go through the same paths (duplicate-title
+  guard, `t#`/zero-padding normalisation). `--json` returns `id` / `display_id`
+  / `version`.
 - `blocked` is **effective** (own plus inherited from ancestors); it drives
   display correctness.
 - `duplicates` can **false-positive on boilerplate templates** (titles only).

@@ -20,17 +20,23 @@ import * as path from "node:path"
 //
 // V2 TUI プラグイン規約（plugin-sidebar と同一）:
 //   export default { id, setup(context) }  +  context.ui.slot({ append, render })
-// ROOT / BIN は絶対パス定数。PATH には依存しない。
+// BIN / ROOT / DB は環境変数で上書きできる（既定は一般的なパス）。
+//   TSUMUGI_BIN  — the tsumugi CLI binary
+//   TSUMUGI_ROOT — the project whose tasks are shown
+//   TSUMUGI_DB   — the database (default: $XDG_DATA_HOME/tsumugi/todo.db)
 
-const BIN = "/home/hirokikogarumai/.local/bin/tsumugi"
-const ROOT = "/mnt/c/Users/hiroki.kogarumai/Oblivion_Android"
-const DB = path.join(
-  process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim()
-    ? process.env.XDG_DATA_HOME
-    : path.join(os.homedir(), ".local", "share"),
-  "tsumugi",
-  "todo.db",
-)
+const BIN = process.env.TSUMUGI_BIN ?? "/usr/local/bin/tsumugi"
+const ROOT = process.env.TSUMUGI_ROOT ?? process.cwd()
+const DB =
+  process.env.TSUMUGI_DB && process.env.TSUMUGI_DB.trim()
+    ? process.env.TSUMUGI_DB
+    : path.join(
+        process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim()
+          ? process.env.XDG_DATA_HOME
+          : path.join(os.homedir(), ".local", "share"),
+        "tsumugi",
+        "todo.db",
+      )
 const OK_POLL_MS = 5_000
 const ERROR_POLL_MS = 15_000
 const MAX_TITLE = 60

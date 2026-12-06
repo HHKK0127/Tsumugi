@@ -25,16 +25,21 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
    cp tui.tsx ~/.config/opencode/plugins/tsumugi-sidebar/tui.tsx
    ```
 
-2. Edit the two absolute constants at the top of `tui.tsx`:
+2. Point it at your environment. The plugin reads three environment variables
+   (with general defaults), so set these instead of editing the file:
 
-   ```ts
-   const BIN = "/absolute/path/to/tsumugi"   // the CLI binary
-   const ROOT = "/absolute/path/to/project"  // the project whose tasks you show
+   ```bash
+   export TSUMUGI_BIN="$HOME/.local/bin/tsumugi"           # the CLI binary
+   export TSUMUGI_ROOT="/path/to/your/project"             # the project to show
+   export TSUMUGI_DB="$HOME/.local/share/tsumugi/todo.db"  # optional
    ```
 
-   `TSUMUGI_DB` is derived from `XDG_DATA_HOME` (default
-   `~/.local/share/tsumugi/todo.db`); set `TSUMUGI_DB` in the environment if your
-   database lives elsewhere.
+   Defaults: `TSUMUGI_BIN=/usr/local/bin/tsumugi`, `TSUMUGI_ROOT=$PWD`, and
+   `TSUMUGI_DB=$XDG_DATA_HOME/tsumugi/todo.db` (`~/.local/share/tsumugi/todo.db`).
+   If your OpenCode config cannot set environment variables, edit the three
+   `const`s at the top of `tui.tsx` instead. On the machine this example came
+   from they are `/home/hirokikogarumai/.local/bin/tsumugi` and
+   `/mnt/c/Users/hiroki.kogarumai/Oblivion_Android`.
 
 3. Register the plugin (see the two example files):
 
@@ -90,15 +95,20 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
    cp tui.tsx ~/.config/opencode/plugins/tsumugi-sidebar/tui.tsx
    ```
 
-2. `tui.tsx` 先頭の2つの絶対パス定数を自分の環境に合わせる:
+2. 自分の環境へ向ける。プラグインは3つの環境変数を読む（既定は一般的なパス）ので、
+   ファイルを編集せずこれらを設定する:
 
-   ```ts
-   const BIN = "/absolute/path/to/tsumugi"   // CLI バイナリ
-   const ROOT = "/absolute/path/to/project"  // 表示するプロジェクト
+   ```bash
+   export TSUMUGI_BIN="$HOME/.local/bin/tsumugi"           # CLI バイナリ
+   export TSUMUGI_ROOT="/path/to/your/project"             # 表示するプロジェクト
+   export TSUMUGI_DB="$HOME/.local/share/tsumugi/todo.db"  # 任意
    ```
 
-   `TSUMUGI_DB` は `XDG_DATA_HOME`（既定 `~/.local/share/tsumugi/todo.db`）から導出。
-   別の場所なら環境変数 `TSUMUGI_DB` を設定する。
+   既定: `TSUMUGI_BIN=/usr/local/bin/tsumugi`、`TSUMUGI_ROOT=$PWD`、
+   `TSUMUGI_DB=$XDG_DATA_HOME/tsumugi/todo.db`（`~/.local/share/tsumugi/todo.db`）。
+   OpenCode の設定で環境変数を渡せない場合は `tui.tsx` 先頭の3つの `const` を直接編集する。
+   この例を採取した環境では `/home/hirokikogarumai/.local/bin/tsumugi` と
+   `/mnt/c/Users/hiroki.kogarumai/Oblivion_Android`。
 
 3. 登録する（同梱の2ファイルを参照）:
 
