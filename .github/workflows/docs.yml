@@ -1,0 +1,45 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+    # Rustdoc depends on the crate sources and Cargo.toml, nothing else.
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with rust-toolchain.toml.
+          toolchain: "1.94.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build rustdoc
+        # `dev` is not a default feature, so the sandbox is never documented.
+        run: cargo doc --locked --no-deps --no-default-features
+      - name: Redirect the site root to the crate docs
+        run: echo '<meta http-equiv="refresh" content="0; url=tsumugi/index.html">' > target/doc/index.html
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/doc
+      - id: deployment
+        uses: actions/deploy-pages@v5
