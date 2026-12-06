@@ -5118,6 +5118,10 @@ pub(crate) fn ready_ids_at(
 /// Upper bound on the number of nodes considered by `critical_path`.
 pub const CRITICAL_PATH_MAX_NODES: usize = 5000;
 
+/// Upper bound on the number of edges emitted by `graph` (a dense graph can
+/// produce far more edges than the node cap suggests).
+pub const GRAPH_MAX_EDGES: usize = 5000;
+
 /// Depth limit for `critical_path`'s edge closure. Deliberately separate from
 /// `closure::RECOMPUTE_MAX_DEPTH` (a write-path constant): a read-only analysis
 /// wants a longer chain, and the two must be free to change independently.
@@ -5350,6 +5354,13 @@ pub(crate) fn graph_project(
                 edges.push((from, to));
             }
         }
+    }
+    // Cap edges too: edges whose endpoints survived are already dropped above,
+    // but a dense graph can still exceed the cap.
+    let mut truncated = truncated;
+    if edges.len() > GRAPH_MAX_EDGES {
+        edges.truncate(GRAPH_MAX_EDGES);
+        truncated = true;
     }
     let name: String = conn.query_row(
         "SELECT COALESCE(name, root) FROM projects WHERE id = ?1",

@@ -34,10 +34,40 @@ fn add(store: &Store, pid: i64, title: &str) -> String {
         .id
 }
 
+/// True when a label has no raw hostile character. `#` is allowed only as the
+/// start of a `#<digits>;` entity.
+fn label_is_safe(label: &str) -> bool {
+    let chars: Vec<char> = label.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_ascii_alphanumeric() {
+                j += 1;
+            }
+            if j == i + 1 || j >= chars.len() || chars[j] != ';' {
+                return false;
+            }
+            i = j + 1;
+            continue;
+        }
+        if matches!(
+            c,
+            '"' | '[' | ']' | '(' | ')' | '`' | ';' | '|' | '\\' | '<'
+        ) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Structural mermaid validation: every non-comment, non-empty line is a
 /// `flowchart` header, a `subgraph`/`end`, a node `n<gid>["..."]`, or an edge
-/// `n<gid> --> n<gid>`, and brackets/quotes balance.
-fn validate_mermaid(text: &str) {
+/// `n<gid> --> n<gid>`; brackets/quotes balance and no label holds a raw
+/// hostile character. Returns an error string on any violation.
+fn validate_mermaid(text: &str) -> Result<(), String> {
     let mut subgraphs = 0i32;
     for line in text.lines() {
         let line = line.trim();
@@ -48,57 +78,81 @@ fn validate_mermaid(text: &str) {
             continue;
         }
         if line.starts_with("subgraph ") {
-            assert!(line.ends_with(']'), "bad subgraph: {line}");
+            if !line.ends_with(']') {
+                return Err(format!("bad subgraph: {line}"));
+            }
             subgraphs += 1;
             continue;
         }
         if line == "end" {
             subgraphs -= 1;
-            assert!(subgraphs >= 0, "unbalanced end: {text}");
+            if subgraphs < 0 {
+                return Err(format!("unbalanced end: {text}"));
+            }
             continue;
         }
-        if let Some(rest) = line.strip_prefix("n") {
+        if let Some(rest) = line.strip_prefix('n') {
             if let Some((lhs, rhs)) = rest.split_once(" --> n") {
-                assert!(lhs.chars().all(|c| c.is_ascii_digit()), "{line}");
-                assert!(rhs.chars().all(|c| c.is_ascii_digit()), "{line}");
+                if !lhs.chars().all(|c| c.is_ascii_digit())
+                    || !rhs.chars().all(|c| c.is_ascii_digit())
+                {
+                    return Err(format!("bad edge: {line}"));
+                }
                 continue;
             }
         }
-        // node line: n<gid>["#id title"]
-        let (alias, label) = line.split_once("[\"").expect("node line");
-        assert!(
-            alias
-                .strip_prefix('n')
-                .is_some_and(|d| d.chars().all(|c| c.is_ascii_digit())),
-            "bad alias: {line}"
-        );
-        assert!(label.ends_with("\"]"), "bad label: {line}");
+        let (alias, label) = line
+            .split_once("[\"")
+            .ok_or_else(|| format!("bad node line: {line}"))?;
+        if !alias
+            .strip_prefix('n')
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Err(format!("bad alias: {line}"));
+        }
+        let label = label
+            .strip_suffix("\"]")
+            .ok_or_else(|| format!("bad label terminator: {line}"))?;
+        // The label is `#<id> <title>`; only the title is escaped.
+        let rest = label
+            .strip_prefix('#')
+            .ok_or_else(|| format!("label must start with '#': {line}"))?;
+        let (id, title) = rest.split_once(' ').unwrap_or((rest, ""));
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Err(format!("bad task id in label: {line}"));
+        }
+        if !label_is_safe(title) {
+            return Err(format!("raw hostile character in title: {line}"));
+        }
     }
-    assert_eq!(subgraphs, 0, "unbalanced subgraphs: {text}");
+    if subgraphs != 0 {
+        return Err(format!("unbalanced subgraphs: {text}"));
+    }
+    Ok(())
 }
 
 // B9-1: every hostile character is escaped, in both dialects.
 #[test]
 fn escaping_covers_all_characters() {
-    let raw = "a\"b[c]d(e)f`g#h;i|j\nk\tt";
+    let raw = "a\"b[c]d(e)f`g#h;i|j\\k<l\nm\tt";
     let mermaid = escape(Format::Mermaid, raw);
     let dot = escape(Format::Dot, raw);
     // Mermaid uses numeric entity references for every hostile character.
     for entity in [
-        "#quot;", "#91;", "#93;", "#40;", "#41;", "#96;", "#35;", "#59;", "#124;",
+        "#quot;", "#91;", "#93;", "#40;", "#41;", "#96;", "#35;", "#59;", "#124;", "#92;", "#60;",
     ] {
         assert!(mermaid.contains(entity), "missing {entity}: {mermaid}");
     }
     // Dot backslash-escapes each one.
     for escaped in [
-        "\\\"", "\\[", "\\]", "\\(", "\\)", "\\`", "\\#", "\\;", "\\|",
+        "\\\"", "\\[", "\\]", "\\(", "\\)", "\\`", "\\#", "\\;", "\\|", "\\\\",
     ] {
         assert!(dot.contains(escaped), "missing {escaped}: {dot}");
     }
     // Whitespace (newline/tab) collapses to a single space.
     assert!(!mermaid.contains('\n') && !mermaid.contains('\t'));
     assert!(!dot.contains('\n') && !dot.contains('\t'));
-    assert!(mermaid.contains("j k t"), "words kept: {mermaid}");
+    assert!(mermaid.contains("l m t"), "whitespace collapsed: {mermaid}");
 }
 
 // B9-1: hostile titles do not break either output.
@@ -114,7 +168,7 @@ fn hostile_titles_do_not_break_the_graph() {
 
     let (project, _t) = store.graph(pid, 16, 300, false).unwrap();
     let mermaid = tsumugi::graph::render(Format::Mermaid, std::slice::from_ref(&project), false);
-    validate_mermaid(&mermaid);
+    validate_mermaid(&mermaid).unwrap();
     let dot = tsumugi::graph::render(Format::Dot, std::slice::from_ref(&project), false);
     assert!(dot.starts_with("// project: "), "{dot}");
     assert!(dot.contains("n0 [label=\"#1 "), "{dot}");
@@ -149,7 +203,7 @@ fn all_projects_subgraphs() {
     assert_eq!(projects.len(), 2);
     let mermaid = tsumugi::graph::render(Format::Mermaid, &projects, false);
     assert_eq!(mermaid.matches("subgraph ").count(), 2, "{mermaid}");
-    validate_mermaid(&mermaid);
+    validate_mermaid(&mermaid).unwrap();
     let dot = tsumugi::graph::render(Format::Dot, &projects, false);
     assert_eq!(dot.matches("subgraph cluster_").count(), 2, "{dot}");
 }
@@ -257,4 +311,54 @@ fn tool_filter_limits_and_rejects_unknown() {
 fn all_tools_visible_by_default() {
     let (names, _call) = list_and_call(&[], "ready");
     assert_eq!(names.len(), 33, "{names:?}");
+}
+
+// Point 2: the validator actually rejects raw hostile characters, so the
+// escaping tests above are meaningful. Each raw character must fail.
+#[test]
+fn validator_rejects_raw_characters() {
+    for raw in ['"', '[', ']', '(', ')', '`', ';', '|', '\\', '<'] {
+        let text = format!("flowchart TD\n    n0[\"#1 a{raw}b\"]\n");
+        assert!(
+            validate_mermaid(&text).is_err(),
+            "validator accepted raw {raw:?}"
+        );
+    }
+    // A raw `#` that is not a `#<name>;` entity is also rejected.
+    let text = "flowchart TD\n    n0[\"#1 a#b\"]\n";
+    assert!(validate_mermaid(text).is_err(), "validator accepted raw #");
+    // And a well-formed entity is accepted.
+    let ok = "flowchart TD\n    n0[\"#1 a#35;b\"]\n";
+    assert!(validate_mermaid(ok).is_ok(), "{ok}");
+}
+
+// Point 4: nodes dropped by --max-nodes do not leave dangling edges.
+#[test]
+fn max_nodes_drops_edges_to_dropped_nodes() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    // a -> b -> c -> d, keep only the first two nodes.
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let c = add(&store, pid, "c");
+    let d = add(&store, pid, "d");
+    store
+        .add_blockers(pid, &b, std::slice::from_ref(&a))
+        .unwrap();
+    store
+        .add_blockers(pid, &c, std::slice::from_ref(&b))
+        .unwrap();
+    store
+        .add_blockers(pid, &d, std::slice::from_ref(&c))
+        .unwrap();
+
+    let (project, truncated) = store.graph(pid, 16, 2, false).unwrap();
+    assert!(truncated);
+    assert_eq!(project.nodes.len(), 2);
+    // No edge references a dropped node.
+    for (from, to) in &project.edges {
+        assert!(*from < project.nodes.len() && *to < project.nodes.len());
+    }
+    // a -> b survives; b -> c (c dropped) does not.
+    assert_eq!(project.edges.len(), 1, "{:?}", project.edges);
 }

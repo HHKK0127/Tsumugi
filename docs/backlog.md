@@ -42,6 +42,8 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 �
 | `FORCE_ON_ARCHIVED` | `archived`/`merged` への force |
 | `SQL` / `IO` / `PANIC` / `INTERNAL` | 内部 |
 
+**起動時のみ・非構造化**: `UNKNOWN_TOOL_FILTER`（`TSUMUGI_TOOLS` に未知のツール名）は `cargo`/`serve` の起動時に `anyhow` の平文で stderr に出して終了する。MCP がまだ話し始めていない段階のエラーなので `ErrorCode`／`--json` の対象外、という契約（MCP のエラー面に載せない）。
+
 ### 名前空間移行（0.2.0・破壊的）
 
 MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.name` も `tsumugi`）。互換エイリアスは無い。

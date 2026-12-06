@@ -97,6 +97,18 @@ pub fn escape(format: Format, value: &str) -> String {
             } else {
                 "\\|"
             }),
+            // A backslash can swallow the next character; `<` opens an HTML
+            // tag in a mermaid label.
+            '\\' => out.push_str(if format == Format::Mermaid {
+                "#92;"
+            } else {
+                "\\\\"
+            }),
+            '<' => out.push_str(if format == Format::Mermaid {
+                "#60;"
+            } else {
+                "<"
+            }),
             _ => out.push(c),
         }
     }
