@@ -23,11 +23,12 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 - **楽観ロック**: 各タスクが `version` を持ち、`update_task` の `expected_version` で競合を検出
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`purge=true`/`purge_task` で物理削除、`restore_task` で復元
 - **プロジェクト自動判定**: `--root` > `TSUMUGI_PROJECT` > マーカー探索 > 設定の既定値 > cwd（ホーム分裂を回避）
-- **MCPツール（30個）**: `add_task` / `add_subtask` / `list_tasks` / `get_active_tasks` / `start_task` /
+- **MCPツール（33個）**: `add_task` / `add_subtask` / `list_tasks` / `get_active_tasks` / `start_task` /
   `complete_task` / `archive_task` / `unarchive_task` / `update_task` / `delete_task` / `restore_task` /
-  `purge_task` / `add_note` / `ready` / `stats` / `find_duplicates` / `merge_tasks` / `sync_comments` /
-  `import_comments` / `activity` / `views` / `export_markdown` / `import_markdown` / `project_info` /
-  `list_projects` / `use_project` / `hook_install` / `auto_archive` / `errors` など（`server.rs` 参照）
+  `purge_task` / `add_note` / `ready` / `unblocks` / `critical_path` / `graph` / `stats` / `find_duplicates` /
+  `merge_tasks` / `unmerge` / `sync_comments` / `import_comments` / `activity` / `views` / `export_markdown` /
+  `import_markdown` / `project_info` / `list_projects` / `use_project` / `hook_install` / `auto_archive` /
+  `errors` など（`server.rs` 参照。`TSUMUGI_TOOLS` で公開ツールを絞り込み可）
 - **ページングと出力形式**: `list_tasks` / `get_active_tasks` / `stats` は `limit`（既定50、0で無制限）と
   `offset`、`format:"json"` に対応
 - **完了理由**: `complete_task` の `reason?`。`config.require_reason=true` で空を拒否
@@ -56,6 +57,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 
 - `docs/backlog.md` — 仕様・バックログ（M1〜M11）
 - `docs/schema.md` — スキーマとマイグレーションの記録
+- [CHANGELOG.md](https://github.com/HHKK0127/Tsumugi/blob/main/CHANGELOG.md) — 変更履歴（0.2.0 の破壊的変更を含む）
 
 ### 旧 `opencode-todo` からの移行
 
@@ -93,7 +95,7 @@ cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 
 OpenCode 以外（Warp など）でも、stdio の MCP サーバーとして登録すれば使える。
 Warp の設定例（WSL 内／Windows 側の両形態）は
-[docs/clients/warp.md](docs/clients/warp.md) を参照。
+[docs/clients/warp.md](https://github.com/HHKK0127/Tsumugi/blob/main/docs/clients/warp.md) を参照。
 
 ## 設定ファイル
 
@@ -152,12 +154,13 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
   `purge=true` / `purge_task` removes permanently.
 - **Project resolution**: `--root` > `TSUMUGI_PROJECT` > nearest marker dir > configured
   default > cwd (prevents the "home split").
-- **MCP tools (30)**: `add_task`, `add_subtask`, `list_tasks`, `get_active_tasks`,
+- **MCP tools (33)**: `add_task`, `add_subtask`, `list_tasks`, `get_active_tasks`,
   `start_task`, `complete_task`, `archive_task`, `unarchive_task`, `update_task`,
-  `delete_task`, `restore_task`, `purge_task`, `add_note`, `ready`, `stats`,
-  `find_duplicates`, `merge_tasks`, `sync_comments`, `import_comments`, `activity`,
-  `views`, `export_markdown`, `import_markdown`, `project_info`, `list_projects`,
-  `use_project`, `hook_install`, `auto_archive`, `errors` (see `server.rs`).
+  `delete_task`, `restore_task`, `purge_task`, `add_note`, `ready`, `unblocks`,
+  `critical_path`, `graph`, `stats`, `find_duplicates`, `merge_tasks`, `unmerge`,
+  `sync_comments`, `import_comments`, `activity`, `views`, `export_markdown`,
+  `import_markdown`, `project_info`, `list_projects`, `use_project`, `hook_install`,
+  `auto_archive`, `errors` (see `server.rs`; `TSUMUGI_TOOLS` narrows the exposed set).
 - **Paging & formats**: `limit` / `offset` / `format:"json"` on `list_tasks`,
   `get_active_tasks`, `stats`.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.
@@ -186,20 +189,23 @@ src/
   legacy.rs      # one-time migration from opencode-todo
   migrate.rs     # backup / restore / lock around migrations
   db.rs          # SQLite connection + pragmas
-  migrations.rs  # user_version migrations (v1..v7)
+  migrations.rs  # user_version migrations (v1..v11)
   models.rs      # enums and data structures
   project.rs     # project-root resolution
   store.rs       # task read/write operations
   plan.rs        # pure dry-run plans (build + render + summary)
   apply.rs       # the single writer: applies a Plan
+  closure.rs     # reverse-closure recompute scope (RECOMPUTE_MAX_DEPTH)
   ops.rs         # shared CLI/MCP operations (sync, export, views)
   doctor.rs      # read-only diagnostics + safe --fix
+  invariants.rs  # run_all: consistency invariants (doctor --deep)
   errors.rs      # persistent error log, signatures, triage
   output.rs      # output contract (json / jsonl / porcelain, fields)
   comments.rs    # TODO/FIXME scanner
   hash.rs        # dependency-free SHA-1
   formatting.rs  # Markdown rendering
   export.rs      # Markdown export (format 2)
+  graph.rs       # dependency-graph rendering (mermaid / dot)
   similarity.rs  # duplicate detection
   hooks.rs       # pre-commit hook (flock-serialized)
   server.rs      # MCP tools + handler
@@ -217,15 +223,16 @@ tests/
 
 ## For agents
 
-Working **inside** this repository? Read [AGENTS.md](AGENTS.md) first — build
+Working **inside** this repository? Read
+[AGENTS.md](https://github.com/HHKK0127/Tsumugi/blob/main/AGENTS.md) first — build
 gates, the plan/apply split, the closure rule, and invariant policy.
 
 ## License
 
 Dual-licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/HHKK0127/Tsumugi/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/HHKK0127/Tsumugi/blob/main/LICENSE-MIT))
 
 at your option.
 

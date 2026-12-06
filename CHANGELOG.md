@@ -1,0 +1,73 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-06
+
+The first public release on crates.io. Everything below is new relative to the
+unpublished `0.1.x` line, so the **Breaking** section matters most.
+
+### Breaking
+
+- **MCP namespace renamed `todo` → `tsumugi`.** `serverInfo.name` is now
+  `tsumugi`. There is no compatibility alias: a client still configured with
+  the `todo` key sees the tools as `tool not found`. Update the `mcp` config key
+  (OpenCode: `~/.config/opencode/opencode.jsonc`) and any stored prompts/plugins
+  that call `tools["todo"]`. During migration you can register both keys against
+  the same command; remove `todo` once you are done.
+- **Database schema moved to v11.** Migration v10 re-indexes `defer_until` and
+  makes `ready` honor it (tasks with a future `defer_until` disappear from
+  `ready`). Migration v11 adds `forced_at` / `forced_reason` / `forced_why` for
+  the force-point feature. Migrations run automatically on startup, after a
+  `VACUUM INTO` backup; a database from a newer build is refused. The database
+  file name (`todo.db`) is unchanged.
+
+### Added
+
+- **MCP server** exposing 33 tools over stdio (`rmcp`), with a CLI that mirrors
+  most of them. Tasks are scoped per project in a single SQLite database.
+- **Dependency model**: `blocks` / `relates` / `supersedes` relations, plus
+  `parent_id` subtasks. Effective (inherited) blockers, and `ready` that only
+  returns tasks whose blockers are done.
+- **`ready` ordering**: a fixed four-tier order (blocker-upstream rank →
+  effective `defer_until` → priority → `id_sort`); `sort:"id"` restores plain
+  `id_sort`.
+- **`why`**: `ready --why` and `list_tasks --why` attach a `{code, task_id?,
+  reason?}` array explaining why a task is (or is not) ready.
+- **`unblocks`**: the inverse closure of the blockers of a task.
+- **`critical_path`**: the longest dependency chain of remaining work
+  (unweighted, node count), with `reason` (`EMPTY` / `SINGLE` / `CYCLE`) and a
+  separate depth limit. `--all-projects` returns the single longest chain across
+  every project.
+- **`graph`**: render the dependency graph as **mermaid** (default) or **dot** to
+  stdout. Options: `--depth`, `--max-nodes` (default 300, over that a
+  `truncated` line is emitted), `--include-terminal`, and `--all-projects`
+  (one subgraph per project). Hostile title characters are escaped.
+- **`defer_until`**: strict UTC timestamp; three-state updates (omit = unchanged,
+  `null` = clear, value = set). Inherited by descendants (effective = MAX of self
+  and ancestors).
+- **Force points**: `start_task(force: true, reason: …)` to start a not-ready
+  task, with structured `why` in the error. `ready --include-forced` surfaces
+  forced-active work.
+- **`TSUMUGI_TOOLS`**: a comma-separated allow-list applied at MCP registration
+  time (an unknown name fails startup with `UNKNOWN_TOOL_FILTER`). The MCP
+  `instructions` note how many tools are exposed.
+- **`doctor --deep`**: read-only invariant checks (`run_all`); violations exit
+  non-zero. `doctor --fix` repairs only a safe subset.
+- **Error log**: a JSONL ledger separate from the database, with `triage`,
+  `replay`, and `triage resolve --test` for regression tests.
+- **Markdown export/import** (`docs/todo.md`, format 2) and `TODO`/`FIXME`
+  comment import.
+- **Developer sandbox** (`--features dev`): `sandbox run` / `sandbox replay`
+  drive the real server through fixed scenarios. Not part of the default build
+  and never exposed as an MCP tool.
+
+### Notes
+
+- Dual-licensed under MIT OR Apache-2.0.
+- Legacy migration from `opencode-todo` (`~/.local/share/opencode-todo/todo.db`)
+  is still performed once, without deleting the old database.
+
+[0.2.0]: https://github.com/HHKK0127/Tsumugi/releases/tag/v0.2.0
