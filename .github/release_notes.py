@@ -27,9 +27,16 @@ def main():
     end = body.find("\n## [", 1)
     if end != -1:
         body = body[:end]
+    body = body.rstrip()
+    # The section body starts with the "## [version] - date" header line; the
+    # notes are what follows. Refuse to write an empty body.
+    parts = body.split("\n", 1)
+    notes = parts[1] if len(parts) > 1 else ""
+    if not notes.strip():
+        sys.exit(f"error: the {marker!r} section has no content; refusing empty release notes")
 
     with open("RELEASE_NOTES.md", "w", encoding="utf-8") as fh:
-        fh.write(body.rstrip() + "\n")
+        fh.write(body + "\n")
     print(f"wrote RELEASE_NOTES.md for {version} ({len(body)} bytes)")
 
 
