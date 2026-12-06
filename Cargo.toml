@@ -14,7 +14,15 @@ categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
 # Keep the crate lean. `tests/` and `tests/fixtures/` stay included so
 # `cargo test` works from the packaged source.
-exclude = ["docs/", ".github/", "release/"]
+exclude = [
+    "docs/",
+    ".github/",
+    "release/",
+    "AGENTS.md",
+    "about.hbs",
+    "about-md.hbs",
+    "about.toml",
+]
 
 [package.metadata.docs.rs]
 # The `dev` feature pulls in the sandbox tooling; docs.rs must not build it.
