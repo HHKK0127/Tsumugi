@@ -110,6 +110,15 @@ enum Command {
         #[arg(long)]
         with_source_ref: bool,
     },
+    /// Show one task in full as JSON (read-only; for the update_task pre-step).
+    #[command(name = "show")]
+    Show {
+        /// Task id (a leading '#' is allowed).
+        id: String,
+        /// Accepted for symmetry; the output is always JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
     Migrate,
@@ -588,6 +597,53 @@ fn run_command(
                 "tasks": tasks,
             });
             println!("{}", serde_json::to_string(&envelope)?);
+        }
+        Command::Show { id, json: _ } => {
+            let (store, _config, root, project_id) = open(root_override, db_path)?;
+            let id = id.trim_start_matches('#').to_string();
+            let task = match store.get_task(project_id, &id)? {
+                Some(task) => task,
+                None => {
+                    eprintln!("error: NOT_FOUND: task {id:?}");
+                    std::process::exit(2);
+                }
+            };
+            let now = tsumugi::models::now_iso();
+            let blocked = store.is_blocked(project_id, &id, &now)?;
+            let sources = store.task_sources(project_id, &id)?;
+            let activity = store.activity(project_id, Some(&id), None, 100)?;
+            let value = serde_json::json!({
+                "project": root.display().to_string(),
+                "id": task.id,
+                "title": task.title,
+                "description": task.description,
+                "status": task.status,
+                "priority": task.priority,
+                "due": task.due,
+                "assignee": task.assignee,
+                "parent_id": task.parent_id,
+                "tags": task.tags,
+                "blocked": blocked,
+                "version": task.version,
+                "defer_until": task.defer_until,
+                "notes": task
+                    .notes
+                    .iter()
+                    .map(|n| serde_json::json!({"body": n.body, "created_at": n.created_at}))
+                    .collect::<Vec<_>>(),
+                "sources": sources
+                    .iter()
+                    .map(|(file, line)| serde_json::json!({"file": file, "line": line}))
+                    .collect::<Vec<_>>(),
+                "activity": activity
+                    .iter()
+                    .map(|a| serde_json::json!({
+                        "at": a.at, "action": a.action, "field": a.field,
+                        "old_value": a.old_value, "new_value": a.new_value,
+                    }))
+                    .collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string(&value)?);
         }
         Command::Migrate => {
             // ensure_current already ran at startup.

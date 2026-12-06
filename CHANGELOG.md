@@ -13,6 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `list` (CLI): a read-only JSON snapshot of open tasks (`--all`, `--status`)
   with the effective `blocked` flag, the `ready` four-tier order, `--max-title`,
   `--with-source-ref`, `--format plain`, and a deterministic `--etag`.
+- `show <id> --json` (CLI): the full task (notes, sources, activity, version,
+  status, priority, tags, blocked) for the `update_task` pre-step; a missing id
+  is `NOT_FOUND`.
 
 ## [0.2.1] - 2026-12-06
 

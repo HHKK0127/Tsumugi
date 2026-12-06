@@ -2388,6 +2388,36 @@ impl Store {
         Ok(rows)
     }
 
+    /// The task's source references (`file`, optional `line`).
+    pub fn task_sources(
+        &self,
+        project_id: i64,
+        task_id: &str,
+    ) -> Result<Vec<(String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT file, line FROM task_sources
+              WHERE project_id = ?1 AND task_id = ?2 ORDER BY file, line",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Whether the task is effectively blocked (own + ancestor-inherited).
+    pub fn is_blocked(&self, project_id: i64, task_id: &str, now: &str) -> Result<bool> {
+        let conn = self.lock();
+        let sql = format!(
+            "{cte}
+             SELECT (EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = ?3)
+                      OR EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = ?3))",
+            cte = ready_cte()
+        );
+        let blocked: i64 = conn.query_row(&sql, params![project_id, now, task_id], |r| r.get(0))?;
+        Ok(blocked != 0)
+    }
+
     /// Read-only: validate a merge and capture everything `commit` will need.
     ///
     /// Capturing `merged_from_*` here (not at commit) prevents saving `'merged'`

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `show`: the full task JSON, and a `version` that `update_task` accepts.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tsumugi::db;
+use tsumugi::plan::{self, UpdateRequest};
+use tsumugi::store::Store;
+
+fn setup() -> (tempfile::TempDir, String, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_string();
+    let db = dir.path().join("t.db");
+    (dir, root, db)
+}
+
+fn run(root: &str, db: &Path, args: &[&str]) -> (String, i32) {
+    let mut full = vec!["--root", root, "show"];
+    full.extend_from_slice(args);
+    let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+        .env("TSUMUGI_DB", db)
+        .args(&full)
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn show_returns_notes_sources_and_version() {
+    let (_dir, root, db) = setup();
+    let id;
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        let task = store
+            .add_task(
+                pid,
+                "a task with detail",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                Some("first note"),
+                Some(("src.rs", 10, "todo", "hash")),
+            )
+            .unwrap();
+        id = task.id;
+    }
+    let (out, code) = run(&root, &db, &[&id]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["id"], id);
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["status"], "todo");
+    assert_eq!(v["notes"][0]["body"], "first note");
+    assert_eq!(v["sources"][0]["file"], "src.rs");
+    assert_eq!(v["sources"][0]["line"], 10);
+    assert!(!v["activity"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn show_missing_is_not_found() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        store.ensure_project(&root, None).unwrap();
+    }
+    let (_, code) = run(&root, &db, &["nope"]);
+    assert_eq!(code, 2, "a missing id must be NOT_FOUND");
+}
+
+// The `version` from `show` is the `expected_version` `update_task` accepts.
+#[test]
+fn version_feeds_expected_version() {
+    let (_dir, root, db) = setup();
+    let store = Store::new(db::connect(&db).unwrap());
+    let pid = store.ensure_project(&root, None).unwrap();
+    let task = store
+        .add_task(
+            pid,
+            "a task",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let shown = store.get_task(pid, &task.id).unwrap().unwrap().version;
+
+    let ok = UpdateRequest {
+        title: Some("renamed".to_string()),
+        expected_version: Some(shown),
+        ..Default::default()
+    };
+    assert!(
+        plan::update(&store, pid, &task.id, ok, true).is_ok(),
+        "the shown version must be accepted"
+    );
+
+    let stale = UpdateRequest {
+        title: Some("renamed".to_string()),
+        expected_version: Some(shown + 1),
+        ..Default::default()
+    };
+    assert!(
+        plan::update(&store, pid, &task.id, stale, true).is_err(),
+        "a stale version must conflict"
+    );
+}
