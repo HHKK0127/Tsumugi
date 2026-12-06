@@ -85,6 +85,8 @@ fn ready_ids(store: &Store, pid: i64) -> Vec<String> {
 }
 
 // B5-1-1: a future defer hides the task; the boundary is `<= now`.
+// Fixed timestamps + an explicit `now` keep this deterministic (no wall clock,
+// so it cannot flake when a second ticks over mid-test).
 #[test]
 fn defer_boundary() {
     let (store, _db, _dir) = setup();
@@ -92,10 +94,16 @@ fn defer_boundary() {
     let past = add(&store, pid, "past");
     let future = add(&store, pid, "future");
 
-    set_defer(&store, pid, &past, Some(&now_plus(-1)));
-    set_defer(&store, pid, &future, Some(&now_plus(1)));
+    let now = "2026-01-01T00:00:00Z";
+    set_defer(&store, pid, &past, Some("2025-12-31T23:59:59Z")); // now - 1s
+    set_defer(&store, pid, &future, Some("2026-01-01T00:00:01Z")); // now + 1s
 
-    let ready = ready_ids(&store, pid);
+    let ready: Vec<String> = store
+        .ready_rows_at(pid, 1000, false, false, now)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.task.id)
+        .collect();
     assert!(ready.contains(&past), "now-1s is ready");
     assert!(!ready.contains(&future), "now+1s is not ready");
 }
