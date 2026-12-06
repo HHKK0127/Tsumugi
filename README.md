@@ -114,13 +114,18 @@ tsumugi list --format plain | rg '高優先|blocked'
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
-# 変更の前に1件を読む（notes / sources / activity / version が入る）
+# 変更の前に1件を読む（notes / sources / activity / version / source_ref が入る）
 tsumugi show 18
+
+# ai-todo のIDから tsumugi のIDを引く（first note の `ai-todo:#N` を逆引き）
+tsumugi resolve 239   # -> 1
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` の `expected_version` に渡します。`CONFLICT`（`VERSION_CONFLICT`）が返ったら `show` で読み直して再描画し、もう一度適用してください。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
+
+> **IDの書き方**: 裸の `#NNN` は ai-todo のID空間です。tsumugi のタスクは `t#NNN` と書きます（`show t#87` / `update_task` も受理し、先頭の `t#` を剥がして解決します）。`tmp/re` や ledger など移行前の文書は裸 `#NNN` のまま残します（一括置換しない）。
 
 ## 設定ファイル
 

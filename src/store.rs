@@ -2367,6 +2367,28 @@ impl Store {
         Ok(body.as_deref().and_then(extract_source_ref))
     }
 
+    /// The tsumugi task whose first note carries `ai-todo:#<id>`, if any
+    /// (the inverse of [`source_ref`](Self::source_ref)).
+    pub fn resolve_ai_todo(&self, project_id: i64, ai_todo_id: &str) -> Result<Option<String>> {
+        let want = format!("ai-todo:#{ai_todo_id}");
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT task_id, body FROM notes
+              WHERE project_id = ?1 AND body LIKE '%ai-todo:#%'
+              ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (task_id, body) = row?;
+            if extract_source_ref(&body).as_deref() == Some(want.as_str()) {
+                return Ok(Some(task_id));
+            }
+        }
+        Ok(None)
+    }
+
     /// `EXPLAIN QUERY PLAN` for the `list` query (proves index use).
     pub fn list_query_plan(
         &self,

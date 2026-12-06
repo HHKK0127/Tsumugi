@@ -66,6 +66,97 @@ fn show_returns_notes_sources_and_version() {
 }
 
 #[test]
+fn show_accepts_t_hash_prefix() {
+    let (_dir, root, db) = setup();
+    let id;
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        id = store
+            .add_task(
+                pid,
+                "t# spelling",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .id;
+    }
+    let (bare, code_bare) = run(&root, &db, &[&id]);
+    let (prefixed, code_prefixed) = run(&root, &db, &[&format!("t#{id}")]);
+    assert_eq!(code_bare, 0);
+    assert_eq!(code_prefixed, 0);
+    assert_eq!(bare, prefixed, "t#<id> must resolve exactly like <id>");
+}
+
+#[test]
+fn show_reports_source_ref_from_first_note() {
+    let (_dir, root, db) = setup();
+    let id;
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        id = store
+            .add_task(
+                pid,
+                "migrated",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                Some("ai-todo:#239\n\nbody"),
+                None,
+            )
+            .unwrap()
+            .id;
+    }
+    let (out, code) = run(&root, &db, &[&id]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["source_ref"], "ai-todo:#239");
+}
+
+#[test]
+fn show_source_ref_is_null_without_a_marker() {
+    let (_dir, root, db) = setup();
+    let id;
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        id = store
+            .add_task(
+                pid,
+                "plain",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                Some("note"),
+                None,
+            )
+            .unwrap()
+            .id;
+    }
+    let (out, code) = run(&root, &db, &[&id]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["source_ref"].is_null());
+}
+
+#[test]
 fn show_missing_is_not_found() {
     let (_dir, root, db) = setup();
     {

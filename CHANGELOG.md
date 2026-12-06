@@ -14,8 +14,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the effective `blocked` flag, the `ready` four-tier order, `--max-title`,
   `--with-source-ref`, `--format plain`, and a deterministic `--etag`.
 - `show <id> --json` (CLI): the full task (notes, sources, activity, version,
-  status, priority, tags, blocked) for the `update_task` pre-step; a missing id
-  is `NOT_FOUND`.
+  status, priority, tags, blocked, `source_ref`) for the `update_task`
+  pre-step; a missing id is `NOT_FOUND`.
+- `resolve <ai-todo-id>` (CLI): the tsumugi id whose first note carries
+  `ai-todo:#<id>`; a missing id is `NOT_FOUND`.
+- A leading `t#` is accepted wherever a task id is taken (`show`, `update_task`,
+  …) and stripped before normal resolution; a bare `#87` still resolves to the
+  tsumugi task.
 
 ## [0.2.1] - 2026-12-06
 

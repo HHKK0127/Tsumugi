@@ -58,6 +58,13 @@ retire a superseded item by marking it replaced, not by overwriting it.
 The MCP namespace is `tsumugi`. The old `todo` key was retired with the v0.2.0
 release (no compatibility alias); client configs keep only `tsumugi`.
 
+## Task ids
+
+Bare `#NNN` is the ai-todo id space; a tsumugi task is written `t#NNN`
+(`show` / `update_task` / `list` accept it and strip the prefix). Legacy
+documents (`tmp/re`, the memory ledger) keep bare `#NNN` — never bulk-rewrite
+them.
+
 ## Invariants
 
 `src/invariants.rs` is the single source of truth; `doctor --deep` and

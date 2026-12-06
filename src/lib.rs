@@ -25,6 +25,7 @@ pub mod git;
 pub mod graph;
 pub mod hash;
 pub mod hooks;
+pub mod id;
 pub mod invariants;
 pub mod legacy;
 pub mod migrate;

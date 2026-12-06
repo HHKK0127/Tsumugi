@@ -249,3 +249,30 @@ fn list_query_plan_uses_an_index_for_tasks() {
         "tasks must not be full-scanned: {joined}"
     );
 }
+
+// `list` exposes bare ids (no `t#`), so a consumer can spell them `t#<id>`
+// anywhere an id is accepted and round-trip through `show`.
+#[test]
+fn ids_are_bare_so_t_hash_round_trips() {
+    let (_dir, root, db) = setup();
+    let id;
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        id = add(&store, pid, "round trip", None);
+    }
+    let (v, code) = run(&root, &db, &["--all"]);
+    assert_eq!(code, 0);
+    let row_id = find(&v, &id)["id"].as_str().unwrap();
+    assert_eq!(row_id, id);
+    assert!(!row_id.contains('#'));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+        .env("TSUMUGI_DB", &db)
+        .args(["--root", &root, "show", &format!("t#{row_id}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "show t#<id> must succeed");
+    let shown: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["id"], id);
+}

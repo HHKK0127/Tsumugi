@@ -2346,7 +2346,7 @@ fn internal(err: anyhow::Error) -> McpError {
 }
 
 fn clean_id(value: &str) -> String {
-    value.trim().trim_start_matches('#').to_string()
+    crate::id::clean(value)
 }
 
 /// Default page size for list/active queries.

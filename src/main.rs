@@ -113,11 +113,17 @@ enum Command {
     /// Show one task in full as JSON (read-only; for the update_task pre-step).
     #[command(name = "show")]
     Show {
-        /// Task id (a leading '#' is allowed).
+        /// Task id (a leading `t#` or `#` is allowed).
         id: String,
         /// Accepted for symmetry; the output is always JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Map an ai-todo id to its tsumugi id (via the `ai-todo:#<id>` first note).
+    #[command(name = "resolve")]
+    Resolve {
+        /// ai-todo id (`239`, `#239` or `ai-todo:#239`).
+        id: String,
     },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
@@ -600,7 +606,7 @@ fn run_command(
         }
         Command::Show { id, json: _ } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
-            let id = id.trim_start_matches('#').to_string();
+            let id = tsumugi::id::clean(&id);
             let task = match store.get_task(project_id, &id)? {
                 Some(task) => task,
                 None => {
@@ -610,6 +616,7 @@ fn run_command(
             };
             let now = tsumugi::models::now_iso();
             let blocked = store.is_blocked(project_id, &id, &now)?;
+            let source_ref = store.source_ref(project_id, &id)?;
             let sources = store.task_sources(project_id, &id)?;
             let activity = store.activity(project_id, Some(&id), None, 100)?;
             let value = serde_json::json!({
@@ -625,6 +632,7 @@ fn run_command(
                 "tags": task.tags,
                 "blocked": blocked,
                 "version": task.version,
+                "source_ref": source_ref,
                 "defer_until": task.defer_until,
                 "notes": task
                     .notes
@@ -644,6 +652,19 @@ fn run_command(
                     .collect::<Vec<_>>(),
             });
             println!("{}", serde_json::to_string(&value)?);
+        }
+        Command::Resolve { id } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let raw = id.trim();
+            let raw = raw.strip_prefix("ai-todo:").unwrap_or(raw);
+            let raw = raw.trim_start_matches('#');
+            match store.resolve_ai_todo(project_id, raw)? {
+                Some(task_id) => println!("{task_id}"),
+                None => {
+                    eprintln!("error: NOT_FOUND: ai-todo id {raw:?}");
+                    std::process::exit(2);
+                }
+            }
         }
         Command::Migrate => {
             // ensure_current already ran at startup.
