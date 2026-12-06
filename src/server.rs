@@ -247,6 +247,15 @@ struct UnblocksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct CriticalPathArgs {
+    /// Return the M5 output contract (single JSON object).
+    #[serde(default)]
+    json: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct CompleteTaskArgs {
     /// Ids to complete (e.g. ["12", "13.1"]).
     task_ids: Vec<String>,
@@ -1669,6 +1678,53 @@ impl TodoServer {
             "Completing #{id} would unblock {} task(s):\n\n{list}{note}",
             tasks.len()
         ))
+    }
+
+    #[tool(description = "The longest dependency chain of remaining work (critical path).")]
+    async fn critical_path(
+        &self,
+        Parameters(args): Parameters<CriticalPathArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let cp = self.store.critical_path(project_id).map_err(internal)?;
+        if args.json {
+            let mut root = serde_json::Map::new();
+            root.insert(
+                "project_id".to_string(),
+                serde_json::Value::from(cp.project_id),
+            );
+            root.insert(
+                "path".to_string(),
+                serde_json::Value::Array(
+                    cp.path
+                        .iter()
+                        .map(|t| serde_json::Value::from(t.id.clone()))
+                        .collect(),
+                ),
+            );
+            root.insert("length".to_string(), serde_json::Value::from(cp.length));
+            root.insert(
+                "truncated".to_string(),
+                serde_json::Value::Bool(cp.truncated),
+            );
+            if let Some(reason) = cp.reason {
+                root.insert("reason".to_string(), serde_json::Value::from(reason));
+            }
+            let value = serde_json::Value::Object(root);
+            let mut result = text_result(value.to_string())?;
+            result.structured_content = Some(value);
+            return Ok(result);
+        }
+        let mut out = String::new();
+        for task in &cp.path {
+            out.push_str(&format!("#{} {}\n", task.id, task.title));
+        }
+        match cp.reason {
+            Some(reason) => out.push_str(&format!("length: 0 ({reason})\n")),
+            None => out.push_str(&format!("length: {}\n", cp.length)),
+        }
+        out.push_str(&format!("truncated: {}", cp.truncated));
+        text_result(out)
     }
 
     #[tool(description = "Show task counts by status, priority and tag.")]

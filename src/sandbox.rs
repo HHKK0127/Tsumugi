@@ -744,6 +744,25 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::read("ready", json!({ "json": true, "why": true })),
             ],
         ),
+        Scenario::new(
+            "b8_critical_path",
+            true,
+            vec![
+                add("a"),
+                add("b"),
+                add("c"),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "2", "blockers_add": ["1"] }),
+                ),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "3", "blockers_add": ["2"] }),
+                ),
+                Step::read("critical_path", json!({ "json": true })),
+                Step::read("critical_path", json!({})),
+            ],
+        ),
     ];
 
     // The deep-chain scenario is not in the short set (it needs 18 tasks + 17

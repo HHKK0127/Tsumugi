@@ -4,7 +4,7 @@
 
 ## 現況
 
-Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B7（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
+Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B8（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
 - **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。**`0.2.0` を crates.io に publish した時点で、`~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除する**（両方生かすと毎セッションでツール62本が文脈に載る）。
 
@@ -21,6 +21,7 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B7（B4-16〜18 �
 - B6（順序規則・`unblocks`・`why`・defer継承）✅ — `ready` の `ORDER BY` を4段（①blocks上流rank ②実効defer昇順・NULL最後 ③priority ④id_sort）に固定。`sort:"id"` で純 `id_sort` 順に戻せる。`why` は `ready --why` と `list_tasks --why` の各行に `{code, task_id?, reason?}` 配列で出し（`reason?` は B7 の `FORCED` 用の追加。`--json` と `structuredContent` で同一形）、順序は4段キーと一致。語彙は `STATUS_DONE/ARCHIVED/MERGED`・`BLOCKED_BY`・`MANUAL_BLOCK`・`DEFERRED`・`DEFERRED_BY_ANCESTOR`。実効deferは自タスク∪祖先の **MAX**（列は書き換えない）。`unblocks`（新規ツール、31本目）は逆閉包を再利用。`run_all` に `WHY_ORDER_INCONSISTENT`・`UNBLOCKS_DANGLING`。
   - **仕様差（実装は実コードに合わせた）**: 指示の `get_task.why` は該当ツールが無いため `list_tasks --why` に載せた。語彙の `PARENT_NOT_DONE`（親の status は ready を左右しない）と `CROSS_PROJECT_DEP`（`blocks` は同一プロジェクト限定）は到達条件が無いため**未定義**（未使用コードを作らない）。`--sort id` は MCP 引数 `sort:"id"`。
 - B7（force ポイント・エラーコード）✅ — v11 で `forced_at` / `forced_reason` / `forced_why` を追加（`forced_active` は導出、列に持たない）。`start_task(force=false)` は ready でないと `NOT_READY`（`structuredContent.error.details.why` に `why` 配列を構造化で同梱）。`force=true` は `reason` 必須（空は `FORCE_REASON_REQUIRED`）、`done/archived/merged` へは `FORCE_ON_DONE`/`FORCE_ON_ARCHIVED`。二重 force は上書き＋再スナップショット。`why` の先頭に `FORCED{reason}`（`forced_active` の間だけ）。`ready --include-forced` は `in_progress` かつ `forced_active` を `forced:true` 付きで返す。終端遷移で `forced_at`/`forced_why` をクリア（`forced_reason` は履歴として残す）。`run_all` に `FORCED_WITHOUT_REASON`（error）・`FORCED_ON_TERMINAL`（error）・`FORCED_STALE`（warn）。
+- B8（`critical_path`）✅ — 残作業の最長依存鎖を返す新規ツール（32本目）。辺は実効ブロッカーと同じ2軸（`own_blocker` の推移＋祖先階層）を `effective` CTE から取得し、**最長路はRustのトポロジカルDP**で計算（SQL内で再帰DPしない）。終端状態は鎖から除外し辺は貫通（推移閉包が担う）。同長は `id_sort` 列の辞書順で決定。`truncated` は深さ上限 `RECOMPUTE_MAX_DEPTH` 到達またはノード上限 `CRITICAL_PATH_MAX_NODES=5000` 超過。`--json` は `{project_id, path, length, truncated, reason?}` で `structuredContent` と同一、非JSONも `truncated:` を必ず出す。`EMPTY`/`SINGLE` は `length:0` と理由。`run_all` に `CRITICAL_PATH_DANGLING`・`CRITICAL_PATH_DISCONNECTED`（error）。非重み付け（ノード数）。プロジェクト横断は不可（B9）。
 
 ### エラーコード一覧（M10 の `ErrorCode`）
 

@@ -3040,6 +3040,12 @@ impl Store {
         effective_defer(&conn, project_id, task_id)
     }
 
+    /// The longest dependency chain of remaining work (B8).
+    pub fn critical_path(&self, project_id: i64) -> Result<CriticalPath> {
+        let conn = self.lock();
+        critical_path(&conn, project_id)
+    }
+
     /// Every effective blocker edge: `(task_id, blocker_id, inherited)` where
     /// `inherited` is true when the blocker comes from an ancestor.
     pub fn effective_blockers(&self, project_id: i64) -> Result<Vec<(String, String, bool)>> {
@@ -4282,7 +4288,7 @@ pub(crate) fn effective_manual_block(
 ///
 /// Both recursions use `UNION`, so a corrupted blocker or parent cycle cannot
 /// make them grow without bound. Placeholder `?1` is the project id.
-const EFFECTIVE_CTE: &str = "WITH RECURSIVE
+pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
      anc(task_id, ancestor_id, depth) AS (
          SELECT id, parent_id, 0
            FROM tasks WHERE project_id = ?1 AND parent_id IS NOT NULL
@@ -5018,4 +5024,176 @@ pub(crate) fn ready_ids_at(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+// ---------------------------------------------------------------------- //
+// B8: critical path
+// ---------------------------------------------------------------------- //
+
+/// Upper bound on the number of nodes considered by `critical_path`.
+pub const CRITICAL_PATH_MAX_NODES: usize = 5000;
+
+/// The longest dependency chain in a project (B8).
+#[derive(Debug)]
+pub struct CriticalPath {
+    pub project_id: i64,
+    pub path: Vec<Task>,
+    pub length: usize,
+    pub truncated: bool,
+    /// `Some("EMPTY")` / `Some("SINGLE")` when `length` is 0.
+    pub reason: Option<&'static str>,
+}
+
+/// Effective-blocker edges as `(blocker_id, task_id)`.
+fn effective_edges_conn(conn: &Connection, project_id: i64) -> Result<Vec<(String, String)>> {
+    let sql = format!(
+        "{EFFECTIVE_CTE}
+         SELECT blocker_id, task_id FROM effective
+          GROUP BY blocker_id, task_id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The longest chain of live, non-terminal tasks under the effective-blocker
+/// edges. Terminal tasks are excluded from the chain (edges pass through them
+/// via the transitive closure). Computed with a topological DP in Rust; ties
+/// are broken by the lexicographically smallest `id_sort` sequence.
+pub(crate) fn critical_path(conn: &Connection, project_id: i64) -> Result<CriticalPath> {
+    // Nodes: live, non-terminal tasks. id_sort for the tie-break.
+    let mut sort_of: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, id_sort FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL
+                AND status NOT IN ('done','archived','merged')
+              ORDER BY id_sort",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, sort) = row?;
+            sort_of.insert(id, sort);
+        }
+    }
+    if sort_of.is_empty() {
+        return Ok(CriticalPath {
+            project_id,
+            path: Vec::new(),
+            length: 0,
+            truncated: false,
+            reason: Some("EMPTY"),
+        });
+    }
+    let node_count = sort_of.len();
+    let truncated_nodes = node_count > CRITICAL_PATH_MAX_NODES;
+
+    // Edges between two nodes (blocker -> task).
+    let mut successors: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut indegree: std::collections::HashMap<String, usize> =
+        sort_of.keys().map(|id| (id.clone(), 0usize)).collect();
+    for (blocker, task) in effective_edges_conn(conn, project_id)? {
+        if !sort_of.contains_key(&blocker) || !sort_of.contains_key(&task) {
+            continue;
+        }
+        successors.entry(blocker).or_default().push(task.clone());
+        *indegree.get_mut(&task).unwrap() += 1;
+    }
+
+    // Best path ending at each node: (ids). Compare by (len desc, id_sort asc).
+    let better = |a: &[String], b: &[String]| -> bool {
+        if a.len() != b.len() {
+            return a.len() > b.len();
+        }
+        for (x, y) in a.iter().zip(b.iter()) {
+            let sx = sort_of.get(x).unwrap();
+            let sy = sort_of.get(y).unwrap();
+            if sx != sy {
+                return sx < sy;
+            }
+        }
+        false
+    };
+
+    let mut best: std::collections::HashMap<String, Vec<String>> = sort_of
+        .keys()
+        .map(|id| (id.clone(), vec![id.clone()]))
+        .collect();
+
+    // Kahn's algorithm: only acyclic nodes are processed (cycles are skipped).
+    let mut queue: std::collections::VecDeque<String> = {
+        let mut roots: Vec<String> = indegree
+            .iter()
+            .filter(|(_, d)| **d == 0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        roots.sort_by_key(|id| sort_of.get(id).cloned().unwrap_or_default());
+        roots.into()
+    };
+    let mut processed = 0usize;
+    while let Some(node) = queue.pop_front() {
+        processed += 1;
+        let base = best
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| vec![node.clone()]);
+        let mut succ = successors.get(&node).cloned().unwrap_or_default();
+        succ.sort_by_key(|id| sort_of.get(id).cloned().unwrap_or_default());
+        for next in succ {
+            let mut candidate = base.clone();
+            candidate.push(next.clone());
+            let current = best.get(&next).unwrap();
+            if better(&candidate, current) {
+                best.insert(next.clone(), candidate);
+            }
+            let d = indegree.get_mut(&next).unwrap();
+            *d -= 1;
+            if *d == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    let mut best_path: Vec<String> = Vec::new();
+    for (id, path) in &best {
+        let _ = id;
+        if better(path, &best_path) {
+            best_path = path.clone();
+        }
+    }
+    let best_len = best_path.len();
+    // A path of >RECOMPUTE_MAX_DEPTH nodes sits on the closure's cap.
+    let truncated = truncated_nodes
+        || processed < node_count
+        || best_len > usize::from(crate::closure::RECOMPUTE_MAX_DEPTH);
+    if best_len <= 1 {
+        return Ok(CriticalPath {
+            project_id,
+            path: Vec::new(),
+            length: 0,
+            truncated,
+            reason: Some("SINGLE"),
+        });
+    }
+
+    let mut path = Vec::with_capacity(best_path.len());
+    for id in &best_path {
+        if let Some(task) = task_opt(conn, project_id, id)? {
+            path.push(task);
+        }
+    }
+    Ok(CriticalPath {
+        project_id,
+        length: best_len,
+        path,
+        truncated,
+        reason: None,
+    })
 }

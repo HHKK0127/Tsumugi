@@ -233,6 +233,7 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
     check_why_order(conn, &mut out)?;
     check_unblocks_dangling(conn, &mut out)?;
     check_forced(conn, &mut out)?;
+    check_critical_path(conn, &mut out)?;
 
     Ok(out)
 }
@@ -652,6 +653,48 @@ fn check_forced(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
                     pid,
                     format!("#{id}: forced_at is set but the force is no longer active"),
                     "the reasons were resolved; complete the task or clear forced_at",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// B8-4: the critical path must reference live tasks and be contiguous.
+fn check_critical_path(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    for pid in project_ids(conn)? {
+        let cp = crate::store::critical_path(conn, pid)?;
+        for task in &cp.path {
+            let exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND id = ?2",
+                rusqlite::params![pid, task.id],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                out.push(Violation::new(
+                    "CRITICAL_PATH_DANGLING",
+                    pid,
+                    format!("critical_path returned missing #{}", task.id),
+                    "check critical_path's node filter",
+                ));
+            }
+        }
+        for pair in cp.path.windows(2) {
+            let (from, to) = (&pair[0].id, &pair[1].id);
+            let connected: i64 = conn.query_row(
+                &format!(
+                    "{} SELECT COUNT(*) FROM effective WHERE blocker_id = ?2 AND task_id = ?3",
+                    crate::store::EFFECTIVE_CTE
+                ),
+                rusqlite::params![pid, from, to],
+                |r| r.get(0),
+            )?;
+            if connected == 0 {
+                out.push(Violation::new(
+                    "CRITICAL_PATH_DISCONNECTED",
+                    pid,
+                    format!("#{from} -> #{to} is not an edge"),
+                    "check the critical_path DP edges",
                 ));
             }
         }
