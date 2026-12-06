@@ -1851,6 +1851,7 @@ impl TodoServer {
 #[tool_handler(
     name = "tsumugi",
     instructions = "Persistent, project-scoped TODO tracking backed by SQLite.\n\
+        - MCP namespace is `tsumugi`; the old `todo` key was removed in 0.2.0.\n\
         - ids are opaque: read them from a list_tasks/get_active_tasks result, never guess.\n\
         - Mutations: dry-run first, read the diff, then apply. A `dry_run` that\n\
           conflicts with `apply` is rejected.\n\

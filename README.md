@@ -4,8 +4,8 @@
 Protocol (MCP)** server. Persistent, project-scoped task tracking that any
 MCP-capable agent (OpenCode, Cursor, Claude Desktop, …) can drive through tools.
 
-Written in **Rust** (`rmcp` + `rusqlite` bundled). The MCP namespace is **`todo`**
-(unchanged), so `tools["todo"].add_task` keeps working.
+Written in **Rust** (`rmcp` + `rusqlite` bundled). The MCP namespace is
+**`tsumugi`**, so `tools["tsumugi"].add_task` is the call.
 
 **Why**: an agent that works across many sessions forgets what it decided. A single
 SQLite ledger — plus a read-only Markdown export — keeps that context durable,
@@ -73,13 +73,13 @@ cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 
 ## OpenCode への登録
 
-`~/.config/opencode/opencode.jsonc` の `mcp.servers`（名前空間は `todo` のまま）:
+`~/.config/opencode/opencode.jsonc` の `mcp.servers`（名前空間は `tsumugi`）:
 
 ```jsonc
 {
   "mcp": {
     "servers": {
-      "todo": {
+      "tsumugi": {
         "type": "local",
         "command": ["/absolute/path/to/tsumugi"],
         "codemode": true

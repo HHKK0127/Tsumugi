@@ -53,6 +53,11 @@ retire a superseded item by marking it replaced, not by overwriting it.
   `SAVED_VIEW_UNRUNNABLE` check in `src/invariants.rs` with a real parse/run
   (same violation code).
 
+## Namespace
+
+The MCP namespace is `tsumugi`. The old key `todo` is announced once in
+0.2.0 and then retired (no compatibility alias).
+
 ## Invariants
 
 `src/invariants.rs` is the single source of truth; `doctor --deep` and

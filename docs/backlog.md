@@ -4,7 +4,9 @@
 
 ## 現況
 
-Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B6（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。次は B7。
+Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B7（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
+
+- **0.2.0 受け入れ**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。
 
 - M1（移行前バックアップ）✅ / M6（dry-run 統一・8ツール）✅
 - M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅
@@ -37,6 +39,16 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B6（B4-16〜18 �
 | `FORCE_ON_DONE` | `done` への force |
 | `FORCE_ON_ARCHIVED` | `archived`/`merged` への force |
 | `SQL` / `IO` / `PANIC` / `INTERNAL` | 内部 |
+
+### 名前空間移行（0.2.0・破壊的）
+
+MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.name` も `tsumugi`）。互換エイリアスは無い。
+
+- 旧設定のまま起動すると、ツールは `tool not found` として現れる（サーバーは起動していても、`tools["todo"]` が解決できない）。
+- 利用側は次を置換する必要がある: `~/.config/opencode/` の `mcp` 設定キー（`todo` → `tsumugi`）と、プラグイン／保存済みプロンプト中の `tools["todo"]`。
+- 移行中は `mcp` に `todo` と `tsumugi` の2キーを同じコマンドで一時登録すると両名前空間が同時に生きる。慣れたら `todo` を削除する。
+- 既存インストールの DB パス（`todo.db`）は**変更しない**。
+
 
 
 ## TODO（未対応・意図的）
