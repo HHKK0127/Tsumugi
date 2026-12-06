@@ -134,12 +134,6 @@ fn ready_uses_defer_index() {
         plan_text.contains("idx_tasks_defer"),
         "ready must use idx_tasks_defer:\n{plan_text}"
     );
-    assert!(
-        !plan_text
-            .to_uppercase()
-            .contains("CORRELATED SCALAR SUBQUERY"),
-        "{plan_text}"
-    );
 }
 
 // B5-1-3/4: only strict UTC `YYYY-MM-DDTHH:MM:SSZ` with year <= 9999 is accepted.

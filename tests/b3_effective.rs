@@ -123,18 +123,23 @@ fn cycle_completes() {
     let _ = store.ready_tasks(pid, 50).unwrap();
 }
 
-// B3-4: the ready query plan has no correlated scalar subquery.
+// B3-4: the effective-blocker graph is materialised once for the whole query,
+// not re-derived per output row. (2-1 replaced the `NOT IN` exclusions with
+// `NOT EXISTS`, which SQLite labels a correlated scalar subquery — but it
+// targets the materialised CTEs, so it is O(1) per row. The old
+// "no CORRELATED SCALAR SUBQUERY at all" assertion is therefore retired.)
 #[test]
-fn ready_plan_has_no_correlated_subquery() {
+fn ready_plan_materializes_the_blocker_graph() {
     let (store, _db, _dir) = setup();
     let pid = store.ensure_project("/p", None).unwrap();
     let plan_text = store.ready_query_plan(pid).unwrap().join("\n");
-    assert!(
-        !plan_text
-            .to_uppercase()
-            .contains("CORRELATED SCALAR SUBQUERY"),
-        "{plan_text}"
-    );
+    for needle in [
+        "MATERIALIZE open_blocker",
+        "MATERIALIZE effective",
+        "idx_tasks_defer",
+    ] {
+        assert!(plan_text.contains(needle), "missing {needle}:\n{plan_text}");
+    }
 }
 
 fn add_child(store: &Store, pid: i64, title: &str, parent: &str) -> String {

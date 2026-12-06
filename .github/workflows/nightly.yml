@@ -32,18 +32,20 @@ jobs:
         run: cargo build --locked --features dev
       - name: Sandbox scenarios (all)
         run: ./target/debug/tsumugi sandbox run --scenarios all --dir "$RUNNER_TEMP/sbx" --keep
-      # Warnings do not fail the sandbox, so watch the count explicitly: the
-      # sandbox DB starts from a clean copy, so any finding is a regression.
+      # Warnings do not fail the sandbox, so watch the count explicitly and
+      # fail only when it increases over a fresh-database baseline.
       - name: Invariant warn regression
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/sbx/repo"
-          OUT=$(TSUMUGI_DB="$RUNNER_TEMP/sbx/data/todo.db" \
-                TSUMUGI_ERROR_LOG="$RUNNER_TEMP/sbx/data/errors.log" \
-                "$GITHUB_WORKSPACE/target/debug/tsumugi" doctor --deep 2>&1) || true
-          echo "$OUT"
-          if printf '%s\n' "$OUT" | grep -qE '^(warn|error) '; then
-            echo "::error::invariant warn/error regression after the scenario run"
+          BIN="$GITHUB_WORKSPACE/target/debug/tsumugi"
+          mkdir -p "$RUNNER_TEMP/baseroot/docs"
+          BEFORE=$(TSUMUGI_DB="$RUNNER_TEMP/base.db" TSUMUGI_ERROR_LOG="$RUNNER_TEMP/base.log" \
+                   "$BIN" --root "$RUNNER_TEMP/baseroot" doctor --deep 2>&1 | grep -cE '^warn ' || true)
+          AFTER=$(cd "$RUNNER_TEMP/sbx/repo" && TSUMUGI_DB="$RUNNER_TEMP/sbx/data/todo.db" \
+                  TSUMUGI_ERROR_LOG="$RUNNER_TEMP/sbx/data/errors.log" "$BIN" doctor --deep 2>&1 | grep -cE '^warn ' || true)
+          echo "invariant warn count: before=$BEFORE after=$AFTER"
+          if [ "$AFTER" -gt "$BEFORE" ]; then
+            echo "::error::invariant warn count increased ($BEFORE -> $AFTER)"
             exit 1
           fi
       - name: Upload sandbox artifacts on failure

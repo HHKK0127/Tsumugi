@@ -438,3 +438,111 @@ fn mcp_list_why() {
     assert_eq!(free["ready"], true, "{json}");
     assert_eq!(free["why"].as_array().unwrap().len(), 0, "{json}");
 }
+
+// 2-4: the whole ready order for a fixed dataset (a golden, not a subset).
+#[test]
+fn order_golden() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let low = add(&store, pid, "low"); // id 1
+    let urgent = add(&store, pid, "urgent"); // id 2
+    let high = add(&store, pid, "high"); // id 3
+    let done = add(&store, pid, "done"); // id 4
+    let deep = add(&store, pid, "deep"); // id 5, rank 1 (blocked by a done task)
+    let medium = add(&store, pid, "medium"); // id 6
+
+    let set_priority = |id: &str, p: &str| {
+        store
+            .update_task(
+                pid,
+                id,
+                tsumugi::store::TaskUpdate {
+                    priority: Some(p.into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    };
+    set_priority(&low, "low");
+    set_priority(&urgent, "urgent");
+    set_priority(&high, "high");
+    set_priority(&medium, "medium");
+    store.complete_task(pid, &done, false, None).unwrap();
+    store
+        .add_blockers(pid, &deep, std::slice::from_ref(&done))
+        .unwrap();
+
+    // rank 0 first: urgent, high, medium, low (priority, then id_sort);
+    // then the rank-1 task.
+    assert_eq!(
+        ready_ids(&store, pid, false, NOW),
+        vec![urgent, high, medium, low, deep]
+    );
+}
+
+// 2-4: defer sorts before priority.
+#[test]
+fn order_golden_defer_before_priority() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a"); // id 1, urgent, defer 2031
+    let b = add(&store, pid, "b"); // id 2, low, defer 2030
+    store
+        .update_task(
+            pid,
+            &a,
+            tsumugi::store::TaskUpdate {
+                priority: Some("urgent".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    set_defer(&store, pid, &a, Some("2031-01-01T00:00:00Z"));
+    set_defer(&store, pid, &b, Some("2030-01-01T00:00:00Z"));
+    // b (earlier defer) beats a despite the lower priority.
+    assert_eq!(ready_ids(&store, pid, false, NOW), vec![b, a]);
+}
+
+// 2-2: a capped explicit-order rank is reported as DEPTH_TRUNCATED.
+#[test]
+fn why_reports_depth_truncated() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    // t0 blocked by t1 ... t18 blocked by t19 (19 hops), all still open.
+    let ids: Vec<String> = (0..20)
+        .map(|i| add(&store, pid, &format!("t{i}")))
+        .collect();
+    for i in 0..19 {
+        store
+            .add_blockers(pid, &ids[i], std::slice::from_ref(&ids[i + 1]))
+            .unwrap();
+    }
+    let reasons = store.why_for(pid, &ids[0], NOW).unwrap();
+    let codes: Vec<&str> = reasons.iter().map(|r| r.code).collect();
+    assert!(codes.contains(&"BLOCKED_BY"), "{codes:?}");
+    assert!(codes.contains(&"DEPTH_TRUNCATED"), "{codes:?}");
+}
+
+// 2-7: `unblocks` treats a force-started (`in_progress`) dependent as a target
+// of the completion.
+#[test]
+fn unblocks_includes_in_progress() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let target = add(&store, pid, "target");
+    let dependent = add(&store, pid, "dependent");
+    store
+        .add_blockers(pid, &dependent, std::slice::from_ref(&target))
+        .unwrap();
+    // Simulate a force start: the dependent is in_progress while still blocked.
+    store
+        .set_status(pid, &dependent, tsumugi::models::Status::InProgress, false)
+        .unwrap();
+    let (tasks, _) = store.unblocks(pid, &target, NOW).unwrap();
+    assert!(
+        tasks.iter().any(|t| t.id == dependent),
+        "an in_progress dependent must still be unblocked"
+    );
+}

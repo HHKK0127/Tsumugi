@@ -4284,13 +4284,13 @@ fn ready_cte() -> String {
 ///
 /// The defer filter is split into `IS NULL` and `<= :now` branches over the
 /// task's **own** column so SQLite can use the partial `idx_tasks_defer`;
-/// ancestor deferral is a separate `NOT IN`. The two branches share one
+/// ancestor deferral is a separate `NOT EXISTS`. The two branches share one
 /// exclusion fragment, so a blocked task cannot leak from either.
 fn ready_sql(include_deferred: bool, sort_by_id: bool) -> String {
     let cte = ready_cte();
     let exclusions = "tasks.project_id = ?1 AND tasks.status = 'todo' AND tasks.deleted_at IS NULL
-            AND tasks.id NOT IN (SELECT tid FROM open_blocker)
-            AND tasks.id NOT IN (SELECT tid FROM manual_block)";
+            AND NOT EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = tasks.id)
+            AND NOT EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = tasks.id)";
     let from = "FROM tasks
                  LEFT JOIN dep_rank r ON r.task_id = tasks.id
                  LEFT JOIN eff e ON e.task_id = tasks.id";
@@ -4326,14 +4326,14 @@ fn ready_sql(include_deferred: bool, sort_by_id: bool) -> String {
                         e.eff_defer AS sort_defer
                    {from}
                   WHERE {exclusions}
-                    AND tasks.id NOT IN (SELECT tid FROM ancestor_deferred)
+                    AND NOT EXISTS (SELECT 1 FROM ancestor_deferred ad WHERE ad.tid = tasks.id)
                     AND tasks.defer_until IS NULL
                  UNION ALL
                  SELECT {COLUMNS}, 0 AS deferred, COALESCE(r.depth, -1) AS rank,
                         e.eff_defer AS sort_defer
                    {from}
                   WHERE {exclusions}
-                    AND tasks.id NOT IN (SELECT tid FROM ancestor_deferred)
+                    AND NOT EXISTS (SELECT 1 FROM ancestor_deferred ad WHERE ad.tid = tasks.id)
                     AND tasks.defer_until <= ?2
              )
               {order}
@@ -4730,20 +4730,12 @@ pub(crate) fn why_for(
     let Some(task) = task_opt(conn, project_id, task_id)? else {
         return Ok(Vec::new());
     };
+    let self_key = tier_key(conn, project_id, task_id, now)?;
     let mut reasons: Vec<(TierKey, WhyReason)> = Vec::new();
     match task.status.as_str() {
-        "done" => reasons.push((
-            tier_key(conn, project_id, task_id, now)?,
-            WhyReason::new("STATUS_DONE", None),
-        )),
-        "archived" => reasons.push((
-            tier_key(conn, project_id, task_id, now)?,
-            WhyReason::new("STATUS_ARCHIVED", None),
-        )),
-        "merged" => reasons.push((
-            tier_key(conn, project_id, task_id, now)?,
-            WhyReason::new("STATUS_MERGED", None),
-        )),
+        "done" => reasons.push((self_key, WhyReason::new("STATUS_DONE", None))),
+        "archived" => reasons.push((self_key, WhyReason::new("STATUS_ARCHIVED", None))),
+        "merged" => reasons.push((self_key, WhyReason::new("STATUS_MERGED", None))),
         _ => {
             let manual: i64 = conn.query_row(
                 "SELECT blocked_manual FROM tasks WHERE project_id = ?1 AND id = ?2",
@@ -4751,16 +4743,10 @@ pub(crate) fn why_for(
                 |r| r.get(0),
             )?;
             if manual != 0 {
-                reasons.push((
-                    tier_key(conn, project_id, task_id, now)?,
-                    WhyReason::new("MANUAL_BLOCK", None),
-                ));
+                reasons.push((self_key.clone(), WhyReason::new("MANUAL_BLOCK", None)));
             }
             if is_future(task.defer_until.as_deref(), now) {
-                reasons.push((
-                    tier_key(conn, project_id, task_id, now)?,
-                    WhyReason::new("DEFERRED", None),
-                ));
+                reasons.push((self_key.clone(), WhyReason::new("DEFERRED", None)));
             }
             for ancestor in ancestor_ids_conn(conn, project_id, task_id)? {
                 let future: Option<String> = conn.query_row(
@@ -4780,6 +4766,11 @@ pub(crate) fn why_for(
                     tier_key(conn, project_id, &blocker, now)?,
                     WhyReason::new("BLOCKED_BY", Some(blocker.clone())),
                 ));
+            }
+            // The explicit-order rank caps at RECOMPUTE_MAX_DEPTH, so deeper
+            // chains fall back to priority/id_sort. Surface that.
+            if self_key.rank >= i64::from(crate::closure::RECOMPUTE_MAX_DEPTH) {
+                reasons.push((self_key, WhyReason::new("DEPTH_TRUNCATED", None)));
             }
         }
     }
@@ -4803,7 +4794,7 @@ pub(crate) fn unblocks(
         let Some(task) = task_opt(conn, project_id, id)? else {
             continue;
         };
-        if !matches!(task.status.as_str(), "todo" | "blocked") {
+        if !matches!(task.status.as_str(), "todo" | "blocked" | "in_progress") {
             continue;
         }
         let open = unresolved_blockers_conn(conn, project_id, id)?;
