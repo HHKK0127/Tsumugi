@@ -2878,9 +2878,25 @@ impl Store {
         limit: usize,
         include_deferred: bool,
     ) -> Result<Vec<ReadyRow>> {
+        self.ready_rows_at(
+            project_id,
+            limit,
+            include_deferred,
+            &crate::models::now_iso(),
+        )
+    }
+
+    /// Like [`Store::ready_rows`], but with an explicit `now` so callers (and
+    /// tests) control the defer boundary. The query layer never reads the clock.
+    pub fn ready_rows_at(
+        &self,
+        project_id: i64,
+        limit: usize,
+        include_deferred: bool,
+        now: &str,
+    ) -> Result<Vec<ReadyRow>> {
         let conn = self.lock();
         let sql = ready_sql(include_deferred);
-        let now = crate::models::now_iso();
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt
             .query_map(params![project_id, now, limit as i64], row_to_ready)?
@@ -3587,8 +3603,15 @@ fn set_deleted_at(
         Some(_) => "deleted_at IS NULL",
         None => "deleted_at IS NOT NULL",
     };
+    // Deleting a task drops its defer (a deferred tombstone is meaningless);
+    // restoring leaves it cleared. This keeps DEFER_ON_DELETED to legacy rows.
+    let clear_defer = if value.is_some() {
+        ", defer_until = NULL"
+    } else {
+        ""
+    };
     let sql = format!(
-        "UPDATE tasks SET deleted_at = ?1, updated_at = ?2, version = version + 1
+        "UPDATE tasks SET deleted_at = ?1, updated_at = ?2, version = version + 1{clear_defer}
           WHERE project_id = ?3 AND {guard} AND id IN ({placeholders})"
     );
     let affected = conn.execute(&sql, args.as_slice())?;

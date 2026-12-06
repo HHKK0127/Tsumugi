@@ -99,6 +99,28 @@ fn defer_boundary() {
     assert!(!ready.contains(&future), "now+1s is not ready");
 }
 
+// B5-1-1 (exact): defer_until == now is ready (`<=`, not `<`). Deterministic
+// because `ready_rows_at` takes `now` explicitly.
+#[test]
+fn defer_at_exact_now_is_ready() {
+    let (store, _db, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    let ts = "2030-01-01T00:00:00Z";
+    set_defer(&store, pid, &a, Some(ts));
+
+    let at = |now: &str| {
+        store
+            .ready_rows_at(pid, 100, false, now)
+            .unwrap()
+            .into_iter()
+            .any(|r| r.task.id == a)
+    };
+    assert!(at(ts), "defer == now is ready (boundary is <=)");
+    assert!(at("2030-01-01T00:00:01Z"), "now just after defer is ready");
+    assert!(!at("2029-12-31T23:59:59Z"), "now before defer is not ready");
+}
+
 // B5-1-2: the defer branch of `ready` uses the partial index.
 #[test]
 fn ready_uses_defer_index() {
@@ -306,6 +328,22 @@ fn defer_is_not_inherited() {
     let ready = ready_ids(&store, pid);
     assert!(!ready.contains(&p), "parent is deferred");
     assert!(ready.contains(&c), "child is NOT deferred (no inheritance)");
+}
+
+// B5-6: soft delete clears `defer_until`, so DEFER_ON_DELETED stays quiet.
+#[test]
+fn soft_delete_clears_defer() {
+    let (store, db_path, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    set_defer(&store, pid, &a, Some(&now_plus(3600)));
+    store.soft_delete_task(pid, &a, false).unwrap();
+    assert_eq!(defer_of(&store, pid, &a), None, "delete clears defer");
+    let violations = invariants::run_all(&Connection::open(&db_path).unwrap()).unwrap();
+    assert!(
+        !violations.iter().any(|v| v.check == "DEFER_ON_DELETED"),
+        "no DEFER_ON_DELETED after a clean delete: {violations:?}"
+    );
 }
 
 // B5-5: `include_parents` context and separate counts, via the MCP tool.

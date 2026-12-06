@@ -28,12 +28,28 @@ jobs:
         with:
           toolchain: "1.94.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Build (dev)
+        run: cargo build --locked --features dev
       - name: Sandbox scenarios (all)
-        run: cargo run --locked --features dev -- sandbox run --scenarios all --dir "$RUNNER_TEMP/sandbox-artifacts"
+        run: ./target/debug/tsumugi sandbox run --scenarios all --dir "$RUNNER_TEMP/sbx" --keep
+      # Warnings do not fail the sandbox, so watch the count explicitly: the
+      # sandbox DB starts from a clean copy, so any finding is a regression.
+      - name: Invariant warn regression
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sbx/repo"
+          OUT=$(TSUMUGI_DB="$RUNNER_TEMP/sbx/data/todo.db" \
+                TSUMUGI_ERROR_LOG="$RUNNER_TEMP/sbx/data/errors.log" \
+                "$GITHUB_WORKSPACE/target/debug/tsumugi" doctor --deep 2>&1) || true
+          echo "$OUT"
+          if printf '%s\n' "$OUT" | grep -qE '^(warn|error) '; then
+            echo "::error::invariant warn/error regression after the scenario run"
+            exit 1
+          fi
       - name: Upload sandbox artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: sandbox-artifacts
-          path: ${{ runner.temp }}/sandbox-artifacts
+          path: ${{ runner.temp }}/sbx
           if-no-files-found: ignore

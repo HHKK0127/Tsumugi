@@ -137,7 +137,8 @@ enum Command {
         /// Apply the safe repairs (id_sort, self-merge, ledger, missing_since).
         #[arg(long)]
         fix: bool,
-        /// Also run the (slower) invariant checks; non-zero exit on a violation.
+        /// Also run the (slower) invariant checks. Exits non-zero only for
+        /// error-level findings; warnings are reported but exit 0.
         #[arg(long)]
         deep: bool,
         /// Single JSON object.

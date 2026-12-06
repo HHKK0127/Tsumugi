@@ -458,7 +458,9 @@ pub enum Action {
     Tool { name: &'static str, args: Value },
     /// A CLI invocation of the tsumugi binary (argv after the binary name).
     Cli { args: Vec<&'static str> },
-    /// An arbitrary program run in the sandbox repo (e.g. `git`).
+    /// An arbitrary program run in the sandbox repo (e.g. `git`). For
+    /// inspection/setup only: it must not mutate the database. All database
+    /// changes go through the `Tool` action so the post-step checks see them.
     Shell {
         program: &'static str,
         args: Vec<&'static str>,
