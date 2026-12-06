@@ -58,6 +58,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 - `docs/backlog.md` — 仕様・バックログ（M1〜M11）
 - `docs/schema.md` — スキーマとマイグレーションの記録
 - [CHANGELOG.md](https://github.com/HHKK0127/Tsumugi/blob/main/CHANGELOG.md) — 変更履歴（0.2.0 の破壊的変更を含む）
+- [API ドキュメント](https://hhkk0127.github.io/Tsumugi/) — rustdoc（GitHub Pages）
 
 ### 旧 `opencode-todo` からの移行
 
@@ -184,6 +185,11 @@ cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.0 --locked
 # Inside a clone
 cargo install --path . --root ~/.local --force   # installs ~/.local/bin/tsumugi
 ```
+
+### Docs
+
+API documentation (rustdoc) is published at
+<https://hhkk0127.github.io/Tsumugi/>.
 
 ## Layout
 
