@@ -82,14 +82,34 @@ impl Paths {
     }
 
     /// Refuse to run if any sandbox path could collide with *real_db* (or, when
-    /// `None`, the configured database). This is the safety valve: a sandbox
-    /// must never be able to write the real ledger.
+    /// `None`, the configured database), or if the sandbox is not under the
+    /// system temp directory / is inside the project. This is the safety valve:
+    /// a sandbox must never be able to write the real ledger or the repo.
     pub fn assert_disjoint(&self, real_db: Option<&Path>) -> Result<()> {
+        let root = absolute(&self.root)?;
+        let temp = absolute(&std::env::temp_dir())?;
+        if !root.starts_with(&temp) {
+            bail!(
+                "refusing to run: the sandbox root {} is not under the system temp dir {}",
+                root.display(),
+                temp.display()
+            );
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Ok(cwd) = cwd.canonicalize() {
+                if root.starts_with(&cwd) {
+                    bail!(
+                        "refusing to run: the sandbox root {} is inside the project {}",
+                        root.display(),
+                        cwd.display()
+                    );
+                }
+            }
+        }
         let configured = real_db
             .map(Path::to_path_buf)
             .unwrap_or_else(crate::config::db_path);
         let real = absolute(&configured)?;
-        let root = absolute(&self.root)?;
         if real.starts_with(&root) {
             bail!(
                 "refusing to run: the real database {} is inside the sandbox {}",
@@ -124,16 +144,47 @@ impl Paths {
         Ok(())
     }
 
-    /// The environment overrides that redirect a child process into the sandbox.
-    fn env(&self) -> Vec<(&'static str, PathBuf)> {
+    /// The whitelisted environment that redirects a child into the sandbox.
+    /// Only these keys are ever passed to a child; callers may layer extra
+    /// values (e.g. `TSUMUGI_INJECT_FAIL`, `TSUMUGI_NOW`) on top.
+    fn env(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("TSUMUGI_DB", self.db.clone()),
-            ("TSUMUGI_ERROR_LOG", self.log.clone()),
-            ("TSUMUGI_PROJECT", self.repo.clone()),
-            ("XDG_DATA_HOME", self.xdg_data.clone()),
-            ("XDG_CONFIG_HOME", self.xdg_config.clone()),
-            ("HOME", self.home.clone()),
+            ("TSUMUGI_DB", self.db.display().to_string()),
+            ("TSUMUGI_ERROR_LOG", self.log.display().to_string()),
+            ("TSUMUGI_PROJECT", self.repo.display().to_string()),
+            ("XDG_DATA_HOME", self.xdg_data.display().to_string()),
+            ("XDG_CONFIG_HOME", self.xdg_config.display().to_string()),
+            ("HOME", self.home.display().to_string()),
+            // Explicit, so git and panic backtraces never rely on ambient env.
+            (
+                "PATH",
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+            ),
+            ("RUST_BACKTRACE", "1".to_string()),
+            ("GIT_AUTHOR_NAME", "tsumugi sandbox".to_string()),
+            ("GIT_AUTHOR_EMAIL", "sandbox@example.invalid".to_string()),
+            ("GIT_COMMITTER_NAME", "tsumugi sandbox".to_string()),
+            ("GIT_COMMITTER_EMAIL", "sandbox@example.invalid".to_string()),
         ]
+    }
+
+    /// The base env plus any run/scenario/step overrides (later layers win).
+    pub fn env_with(&self, overrides: &[&[(String, String)]]) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self
+            .env()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        for layer in overrides {
+            for (key, value) in layer.iter() {
+                if let Some(slot) = env.iter_mut().find(|(k, _)| k == key) {
+                    slot.1 = value.clone();
+                } else {
+                    env.push((key.clone(), value.clone()));
+                }
+            }
+        }
+        env
     }
 }
 
@@ -283,7 +334,7 @@ pub struct Mcp {
 
 impl Mcp {
     /// Spawn the server (this same binary) inside the sandbox and handshake.
-    pub fn spawn(paths: &Paths, exe: &Path) -> Result<Self> {
+    pub fn spawn(paths: &Paths, exe: &Path, env: &[(String, String)]) -> Result<Self> {
         let stderr = std::fs::File::create(&paths.server_stderr)?;
         let mut child = Command::new(exe)
             .current_dir(&paths.repo)
@@ -291,8 +342,7 @@ impl Mcp {
             .stdout(Stdio::piped())
             .stderr(Stdio::from(stderr))
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .envs(paths.env())
+            .envs(env.iter().map(|(k, v)| (k.clone(), v.clone())))
             .spawn()
             .with_context(|| format!("spawning {}", exe.display()))?;
 
@@ -401,8 +451,13 @@ impl Drop for Mcp {
 pub enum Action {
     /// An MCP tool call.
     Tool { name: &'static str, args: Value },
-    /// A CLI invocation (argv after the binary name).
+    /// A CLI invocation of the tsumugi binary (argv after the binary name).
     Cli { args: Vec<&'static str> },
+    /// An arbitrary program run in the sandbox repo (e.g. `git`).
+    Shell {
+        program: &'static str,
+        args: Vec<&'static str>,
+    },
 }
 
 pub struct Step {
@@ -414,6 +469,8 @@ pub struct Step {
     pub expect_error: Option<&'static str>,
     /// Substring the output must contain (when set).
     pub expect_contains: Option<&'static str>,
+    /// Environment overrides applied on top of the scenario env.
+    pub env: Vec<(String, String)>,
 }
 
 impl Step {
@@ -424,6 +481,7 @@ impl Step {
             mutates: true,
             expect_error: None,
             expect_contains: None,
+            env: Vec::new(),
         }
     }
 
@@ -441,6 +499,18 @@ impl Step {
             mutates,
             expect_error: None,
             expect_contains: None,
+            env: Vec::new(),
+        }
+    }
+
+    fn shell(label: &'static str, program: &'static str, args: Vec<&'static str>) -> Self {
+        Step {
+            label,
+            action: Action::Shell { program, args },
+            mutates: false,
+            expect_error: None,
+            expect_contains: None,
+            env: Vec::new(),
         }
     }
 
@@ -459,7 +529,20 @@ pub struct Scenario {
     pub name: &'static str,
     /// Included in the CI "short" set (each ≤ ~20 steps).
     pub short: bool,
+    /// Environment overrides applied to every child this scenario spawns.
+    pub env: Vec<(String, String)>,
     pub steps: Vec<Step>,
+}
+
+impl Scenario {
+    fn new(name: &'static str, short: bool, steps: Vec<Step>) -> Self {
+        Scenario {
+            name,
+            short,
+            env: Vec::new(),
+            steps,
+        }
+    }
 }
 
 fn add(title: &str) -> Step {
@@ -469,21 +552,21 @@ fn add(title: &str) -> Step {
 /// The fixed scenario table (deterministic: no clock, no randomness).
 pub fn scenarios() -> Vec<Scenario> {
     let mut all = vec![
-        Scenario {
-            name: "create_complete",
-            short: true,
-            steps: vec![
+        Scenario::new(
+            "create_complete",
+            true,
+            vec![
                 add("alpha"),
                 add("beta"),
                 Step::tool("complete_task", json!({ "task_ids": ["1"] })),
                 Step::read("get_active_tasks", json!({})),
                 Step::read("stats", json!({})),
             ],
-        },
-        Scenario {
-            name: "blockers_ready",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "blockers_ready",
+            true,
+            vec![
                 add("blocker"),
                 add("dependent"),
                 Step::tool(
@@ -496,11 +579,11 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::tool("complete_task", json!({ "task_ids": ["1"] })),
                 Step::read("ready", json!({})),
             ],
-        },
-        Scenario {
-            name: "manual_block",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "manual_block",
+            true,
+            vec![
                 add("m"),
                 Step::tool(
                     "update_task",
@@ -509,21 +592,21 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::tool("update_task", json!({ "task_id": "1", "status": "todo" })),
                 Step::read("ready", json!({})),
             ],
-        },
-        Scenario {
-            name: "archive_restore",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "archive_restore",
+            true,
+            vec![
                 add("a"),
                 Step::tool("archive_task", json!({ "task_ids": ["1"] })),
                 Step::tool("restore_task", json!({ "task_ids": ["1"] })),
                 Step::read("get_active_tasks", json!({})),
             ],
-        },
-        Scenario {
-            name: "delete_purge",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "delete_purge",
+            true,
+            vec![
                 add("d"),
                 Step::tool("delete_task", json!({ "task_ids": ["1"] })),
                 Step::tool("restore_task", json!({ "task_ids": ["1"] })),
@@ -531,35 +614,46 @@ pub fn scenarios() -> Vec<Scenario> {
                 Step::tool("purge_task", json!({ "task_ids": ["1"], "force": true })),
                 Step::read("stats", json!({})),
             ],
-        },
-        Scenario {
-            name: "export_import",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "export_import",
+            true,
+            vec![
                 add("x"),
                 add("y"),
                 Step::tool("export_markdown", json!({})),
+                // The export wrote docs/todo.md; commit it so the git path is
+                // actually exercised (author identity comes from the sandbox
+                // env, not the user's config).
+                Step::shell("git add", "git", vec!["add", "-A"]),
+                Step::shell(
+                    "git commit",
+                    "git",
+                    vec!["commit", "-q", "-m", "sandbox-export"],
+                ),
+                Step::shell("git log", "git", vec!["log", "--oneline"])
+                    .expect_contains("sandbox-export"),
                 Step::tool(
                     "import_markdown",
                     json!({ "path": "docs/todo.md", "replace": true }),
                 ),
                 Step::read("list_tasks", json!({})),
             ],
-        },
-        Scenario {
-            name: "notes_and_activity",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "notes_and_activity",
+            true,
+            vec![
                 add("n"),
                 Step::tool("add_note", json!({ "task_id": "1", "note": "hello" })),
                 Step::read("activity", json!({})),
                 Step::read("list_tasks", json!({})),
             ],
-        },
-        Scenario {
-            name: "views",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "views",
+            true,
+            vec![
                 add("v"),
                 Step::tool(
                     "views",
@@ -567,25 +661,25 @@ pub fn scenarios() -> Vec<Scenario> {
                 ),
                 Step::read("views", json!({ "action": "list" })),
             ],
-        },
-        Scenario {
-            name: "doctor",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "doctor",
+            true,
+            vec![
                 add("z"),
                 Step::cli("doctor", vec!["doctor"], false),
                 Step::cli("doctor --deep", vec!["doctor", "--deep"], false),
             ],
-        },
-        Scenario {
-            name: "subtasks",
-            short: true,
-            steps: vec![
+        ),
+        Scenario::new(
+            "subtasks",
+            true,
+            vec![
                 add("parent"),
                 Step::tool("add_subtask", json!({ "parent_id": "1", "title": "child" })),
                 Step::read("list_tasks", json!({})),
             ],
-        },
+        ),
     ];
 
     // The deep-chain scenario is not in the short set (it needs 18 tasks + 17
@@ -617,11 +711,7 @@ fn deep_chain_scenario() -> Scenario {
         vec!["recompute", "--all"],
         true,
     ));
-    Scenario {
-        name: "deep_chain",
-        short: false,
-        steps,
-    }
+    Scenario::new("deep_chain", false, steps)
 }
 
 // --------------------------------------------------------------------------- //
@@ -671,11 +761,12 @@ pub fn run(
     timeout: Duration,
 ) -> Result<RunOutcome> {
     let exe = std::env::current_exe().context("resolving the tsumugi binary")?;
-    run_with_exe(root, source, filter, keep, timeout, &exe)
+    run_with_exe(root, source, filter, keep, timeout, &exe, &[])
 }
 
-/// Like [`run`], but with an explicit server binary (used by tests, which run
-/// from a different executable than the CLI).
+/// Like [`run`], but with an explicit server binary and extra environment
+/// (used by tests, and by `--env` on the CLI). `extra_env` is layered on top of
+/// the sandbox whitelist, so it can carry e.g. `TSUMUGI_INJECT_FAIL`.
 pub fn run_with_exe(
     root: &Path,
     source: Option<&Path>,
@@ -683,6 +774,7 @@ pub fn run_with_exe(
     keep: bool,
     timeout: Duration,
     exe: &Path,
+    extra_env: &[(String, String)],
 ) -> Result<RunOutcome> {
     let paths = Paths::create(root)?;
     paths.assert_disjoint(source)?;
@@ -700,7 +792,6 @@ pub fn run_with_exe(
         bail!("no scenario matches {:?}", filter.unwrap_or(""));
     }
 
-    let started = Instant::now();
     let mut ran = 0usize;
     let mut commands: Vec<String> = Vec::new();
 
@@ -708,8 +799,11 @@ pub fn run_with_exe(
         // Fresh database per scenario keeps runs independent and deterministic.
         let _ = std::fs::remove_file(&paths.db);
         acquire(source, &paths.db)?;
-        let mut mcp = Mcp::spawn(&paths, exe)?;
+        let scenario_env = paths.env_with(&[extra_env, &scenario.env]);
+        let mut mcp = Mcp::spawn(&paths, exe, &scenario_env)?;
 
+        // Per-scenario wall-clock budget (the whole run is bounded by CI).
+        let started = Instant::now();
         for step in &scenario.steps {
             if started.elapsed() > timeout {
                 record_failure(&paths, scenario, step, &commands, "timeout")?;
@@ -720,7 +814,7 @@ pub fn run_with_exe(
             }
             commands.push(render_command(step));
 
-            if let Some(failure) = run_step(&paths, exe, &mut mcp, step)? {
+            if let Some(failure) = run_step(&paths, exe, &mut mcp, step, &scenario_env)? {
                 record_failure(&paths, scenario, step, &commands, &failure)?;
                 return Ok(RunOutcome::ScenarioFailed {
                     scenario: scenario.name.to_string(),
@@ -753,17 +847,26 @@ pub fn run_with_exe(
 }
 
 /// Execute one step; `Ok(Some(reason))` means it failed its expectation.
-fn run_step(paths: &Paths, exe: &Path, mcp: &mut Mcp, step: &Step) -> Result<Option<String>> {
+fn run_step(
+    paths: &Paths,
+    exe: &Path,
+    mcp: &mut Mcp,
+    step: &Step,
+    base_env: &[(String, String)],
+) -> Result<Option<String>> {
+    let step_env = paths.env_with(&[base_env, &step.env]);
     let (is_error, text) = match &step.action {
         Action::Tool { name, args } => {
             let result = mcp.call(name, args.clone())?;
             (result.is_error, result.text)
         }
         Action::Cli { args } => {
-            let out = cli(paths, exe, args)?;
-            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-            text.push_str(&String::from_utf8_lossy(&out.stderr));
-            (out.status.code() != Some(0), text)
+            let out = command(&paths.repo, exe, args, &step_env)?;
+            (out.status.code() != Some(0), combined(&out))
+        }
+        Action::Shell { program, args } => {
+            let out = command(&paths.repo, Path::new(program), args, &step_env)?;
+            (out.status.code() != Some(0), combined(&out))
         }
     };
 
@@ -795,14 +898,26 @@ fn run_step(paths: &Paths, exe: &Path, mcp: &mut Mcp, step: &Step) -> Result<Opt
     Ok(None)
 }
 
-fn cli(paths: &Paths, exe: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let out = Command::new(exe)
-        .current_dir(&paths.repo)
+fn combined(out: &std::process::Output) -> String {
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    text
+}
+
+/// Run a program in *cwd* with exactly `env` (the caller supplies the full set).
+fn command(
+    cwd: &Path,
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<std::process::Output> {
+    let out = Command::new(program)
+        .current_dir(cwd)
         .args(args)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .envs(paths.env())
-        .output()?;
+        .envs(env.iter().map(|(k, v)| (k.clone(), v.clone())))
+        .output()
+        .with_context(|| format!("running {}", program.display()))?;
     Ok(out)
 }
 
@@ -810,10 +925,15 @@ fn render_command(step: &Step) -> String {
     match &step.action {
         Action::Tool { name, args } => format!("tool {name} {args}"),
         Action::Cli { args } => format!("cli {}", args.join(" ")),
+        Action::Shell { program, args } => format!("shell {program} {}", args.join(" ")),
     }
 }
 
 /// Record the failure and keep the sandbox for inspection.
+///
+/// All recorded paths are sandbox-relative so the directory can be moved and
+/// replayed; the only external reference is the source database, which
+/// `sandbox replay --from` supplies.
 fn record_failure(
     paths: &Paths,
     scenario: &Scenario,
@@ -826,7 +946,6 @@ fn record_failure(
         "failed_step": step.label,
         "detail": detail,
         "commands": commands,
-        "sandbox": paths.root,
     });
     std::fs::write(
         paths.root.join("failure.json"),

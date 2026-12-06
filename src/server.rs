@@ -1642,8 +1642,12 @@ impl ServerHandler for TodoServer {
 }
 
 impl TodoServer {
-    /// Append any warnings a mutation raised (e.g. a truncated recompute) to a
-    /// successful result, so the client is never left with a silent truncation.
+    /// Surface any warnings a mutation raised (e.g. a truncated recompute).
+    ///
+    /// This is an intentional M5 output-contract addition: a `json` envelope
+    /// gains a `warnings` array, and every other result gets a trailing
+    /// `warn: ...` line. Both success and error results carry them, so a
+    /// warning is never silently dropped.
     fn append_warnings(&self, result: &mut Result<rmcp::model::CallToolResponse, McpError>) {
         let warnings = self.store.take_warnings();
         if warnings.is_empty() {
@@ -1652,21 +1656,30 @@ impl TodoServer {
         let Ok(rmcp::model::CallToolResponse::Complete(res)) = result else {
             return;
         };
-        if res.is_error == Some(true) {
-            return;
-        }
-        let suffix: String = warnings
-            .iter()
-            .map(|w| format!("\n{w}"))
-            .collect::<String>();
-        if let Some(ContentBlock::Text(text)) = res
+        let Some(ContentBlock::Text(text)) = res
             .content
             .iter_mut()
             .find(|b| matches!(b, ContentBlock::Text(_)))
-        {
-            text.text.push_str(&suffix);
-        } else {
-            res.content.push(ContentBlock::text(suffix));
+        else {
+            res.content.push(ContentBlock::text(
+                warnings
+                    .iter()
+                    .map(|w| format!("warn: {w}\n"))
+                    .collect::<String>(),
+            ));
+            return;
+        };
+        // A JSON envelope gains a structured `warnings` array; anything else
+        // gets human-readable lines appended.
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text.text) {
+            if value.is_object() {
+                value["warnings"] = serde_json::json!(warnings);
+                text.text = value.to_string();
+                return;
+            }
+        }
+        for warning in warnings {
+            text.text.push_str(&format!("\nwarn: {warning}"));
         }
     }
 }

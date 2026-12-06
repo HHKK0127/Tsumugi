@@ -197,9 +197,12 @@ enum SandboxAction {
         /// Run under this directory instead of a fresh temp one.
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Wall-clock budget in seconds.
+        /// Wall-clock budget per scenario, in seconds.
         #[arg(long, default_value_t = 120)]
         timeout_secs: u64,
+        /// Extra environment for the child processes (repeatable, `KEY=VALUE`).
+        #[arg(long = "env")]
+        env: Vec<String>,
     },
     /// Re-run the scenario recorded in a kept sandbox directory.
     Replay {
@@ -558,6 +561,7 @@ fn run_sandbox(args: SandboxArgs) -> anyhow::Result<()> {
             keep,
             dir,
             timeout_secs,
+            env,
         } => {
             let root = dir.unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("tsumugi-sandbox-{}", tsumugi::ulid::new_ulid()))
@@ -567,12 +571,22 @@ fn run_sandbox(args: SandboxArgs) -> anyhow::Result<()> {
             } else {
                 Some(scenarios.as_str())
             };
-            sandbox::run(
+            let mut extra: Vec<(String, String)> = Vec::new();
+            for pair in &env {
+                let (key, value) = pair
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--env expects KEY=VALUE, got {pair:?}"))?;
+                extra.push((key.to_string(), value.to_string()));
+            }
+            let exe = std::env::current_exe()?;
+            sandbox::run_with_exe(
                 &root,
                 from.as_deref(),
                 filter,
                 keep,
                 Duration::from_secs(timeout_secs),
+                &exe,
+                &extra,
             )?
         }
         SandboxAction::Replay { dir, from } => sandbox::replay(&dir, from.as_deref())?,

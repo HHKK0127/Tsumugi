@@ -29,11 +29,11 @@ jobs:
           toolchain: "1.94.1"
       - uses: Swatinem/rust-cache@v2
       - name: Sandbox scenarios (all)
-        run: cargo run --locked --features dev -- sandbox run --scenarios all --dir sandbox-artifacts
+        run: cargo run --locked --features dev -- sandbox run --scenarios all --dir "$RUNNER_TEMP/sandbox-artifacts"
       - name: Upload sandbox artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: sandbox-artifacts
-          path: sandbox-artifacts
+          path: ${{ runner.temp }}/sandbox-artifacts
           if-no-files-found: ignore

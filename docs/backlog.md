@@ -17,6 +17,7 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B4（B4-16〜18 �
 
 ## TODO（未対応・意図的）
 
+- **M5 出力契約の追加（意図的）**: ミューテーションが警告（例: 切り詰められた再計算）を出した場合、`json` エンベロープに `warnings: []` を追加し、非 JSON 出力には末尾に `warn: ...` 行を足す。成功・エラー応答の両方に載せる（`server.rs` の `append_warnings`）。
 - **`critical_path`**: M5 の対象一覧にあるが、ツール本体は **B8 で新設**する。B8 実装時に `json?: bool` を付けて閉じる。**現状は M5 未完了の1件**（ゲート表で「完了」と誤読しないこと）。
 - **`json` 経路の `total`**: 全件を実体化して件数を数えている。同じ WHERE で `SELECT COUNT(*)` を別に打てば行を作らずに済む（`list_tasks` が数千件のときに効く）。性能最適化として保留。
 - **B1（マイグレーション8）**: `tasks` 再構築は `sqlite_master` の前後 diff（`'superseded'` 追加のみ）・インデックス/トリガ再作成・行数一致・`foreign_key_check` 空・`integrity_check` ok・`backup/v8-*.db` 生成で検証する。

@@ -214,8 +214,70 @@ fn library_run_matches_cli() {
         true,
         std::time::Duration::from_secs(120),
         Path::new(bin()),
+        &[],
     )
     .unwrap();
     assert!(matches!(outcome, RunOutcome::Ok { ran: 1 }));
     assert!(root.exists(), "--keep retains the sandbox");
+}
+
+// F27 fix 1: extra env is layered on top of the whitelist (so
+// `TSUMUGI_INJECT_FAIL` / `TSUMUGI_NOW` reach the child).
+#[test]
+fn env_layering_reaches_the_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = sandbox::Paths::create(&dir.path().join("sbx")).unwrap();
+    let extra = vec![("TSUMUGI_INJECT_FAIL".to_string(), "commit".to_string())];
+    let env = paths.env_with(&[&extra]);
+    let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    assert!(get("TSUMUGI_DB").is_some(), "whitelist retained");
+    assert_eq!(get("TSUMUGI_INJECT_FAIL").as_deref(), Some("commit"));
+    // A later layer overrides an earlier one.
+    let override_db = vec![("TSUMUGI_DB".to_string(), "/tmp/other.db".to_string())];
+    let env = paths.env_with(&[&extra, &override_db]);
+    assert_eq!(
+        env.iter()
+            .find(|(k, _)| k == "TSUMUGI_DB")
+            .map(|(_, v)| v.as_str()),
+        Some("/tmp/other.db")
+    );
+}
+
+// F27 fix 6: a sandbox inside the project is refused.
+#[test]
+fn safety_valve_rejects_project_dir() {
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join("sandbox-should-refuse");
+    let err = sandbox::Paths::create(&root).and_then(|paths| paths.assert_disjoint(None));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(err.is_err(), "a project-relative sandbox must be refused");
+}
+
+// F27 fix 2: the export/import scenario really creates a git commit.
+#[test]
+fn export_import_creates_a_commit() {
+    let real = real();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sbx");
+    let outcome = sandbox::run_with_exe(
+        &root,
+        Some(&real.db),
+        Some("export_import"),
+        true,
+        std::time::Duration::from_secs(120),
+        Path::new(bin()),
+        &[],
+    )
+    .unwrap();
+    assert!(matches!(outcome, RunOutcome::Ok { ran: 1 }));
+    // The scenario asserted `git log` showed the commit; confirm it persisted.
+    let out = Command::new("git")
+        .args(["log", "--oneline"])
+        .current_dir(root.join("repo"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stdout);
+    assert!(log.contains("sandbox-export"), "no commit was made: {log}");
 }
