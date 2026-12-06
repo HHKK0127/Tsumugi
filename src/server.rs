@@ -206,6 +206,10 @@ struct StartTaskArgs {
     /// Why the start is forced (required when `force=true`).
     #[serde(default)]
     reason: Option<String>,
+    /// Optimistic lock: refuse with `VERSION_CONFLICT` when the stored version
+    /// differs (read it from `get_task` / `show` first).
+    #[serde(default)]
+    expected_version: Option<i64>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -293,6 +297,10 @@ struct CompleteTaskArgs {
     /// Why the work is complete (recorded in the activity log).
     #[serde(default)]
     reason: Option<String>,
+    /// Optimistic lock: refuse with `VERSION_CONFLICT` when the stored version
+    /// differs. Only valid with a single id.
+    #[serde(default)]
+    expected_version: Option<i64>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -919,10 +927,13 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
-        match self
-            .store
-            .start_task(project_id, &id, args.force, args.reason.as_deref())
-        {
+        match self.store.start_task_versioned(
+            project_id,
+            &id,
+            args.force,
+            args.reason.as_deref(),
+            args.expected_version,
+        ) {
             Ok(StartOutcome::Started(task)) => text_result(format!(
                 "Started task #{id}.\n\n{}",
                 formatting::render_task_detail(&task)
@@ -959,6 +970,12 @@ impl TodoServer {
                     json!({ "task_id": id, "status": status }),
                 )
             }
+            Ok(StartOutcome::VersionConflict { expected, actual }) => error_result_details(
+                "VERSION_CONFLICT",
+                &format!("#{id} changed: expected version {expected}, found {actual}"),
+                Some("re-read the task and retry with the new version"),
+                json!({ "task_id": id, "expected": expected, "actual": actual }),
+            ),
             Err(err) => error_result(format!("Error: {err}")),
         }
     }
@@ -975,6 +992,47 @@ impl TodoServer {
             return error_result("error: reason required");
         }
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if let Some(expected) = args.expected_version {
+            // A version identifies one row, so the lock is only meaningful for
+            // a single id.
+            if ids.len() != 1 {
+                return error_result_details(
+                    "VALIDATION",
+                    "expected_version requires exactly one task id",
+                    Some("pass a single task_id, or omit expected_version"),
+                    json!({ "task_ids": ids }),
+                );
+            }
+            let id = &ids[0];
+            return match self.store.complete_task_versioned(
+                project_id,
+                id,
+                args.with_subtasks,
+                reason,
+                Some(expected),
+            ) {
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
+                    text_result(format!("Completed {affected} task(s)."))
+                }
+                Ok(crate::store::CompleteOutcome::VersionConflict {
+                    task_id,
+                    expected,
+                    actual,
+                }) => error_result_details(
+                    "VERSION_CONFLICT",
+                    &format!("#{task_id} changed: expected version {expected}, found {actual}"),
+                    Some("re-read the task and retry with the new version"),
+                    json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                ),
+                Ok(crate::store::CompleteOutcome::NotFound { task_id }) => error_result_details(
+                    "NOT_FOUND",
+                    &format!("task {task_id:?} not found"),
+                    None,
+                    json!({ "task_id": task_id }),
+                ),
+                Err(err) => error_result(format!("Error: {err}")),
+            };
+        }
         let affected = self
             .store
             .complete_tasks(project_id, &ids, args.with_subtasks, reason)

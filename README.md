@@ -119,10 +119,16 @@ tsumugi show 18
 
 # ai-todo のIDから tsumugi のIDを引く（first note の `ai-todo:#N` を逆引き）
 tsumugi resolve 239   # -> 1
+
+# クリックからの状態遷移（`show` で読んだ version を楽観ロックとして渡す）
+tsumugi start_task 18 --expected-version 7 --json
+tsumugi complete_task 18 --expected-version 8 --json
+tsumugi start_task 18 --expected-version 7 --dry-run --json   # 何も書かない
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
-- 更新は `show` で読んだ `version` を `update_task` の `expected_version` に渡します。`CONFLICT`（`VERSION_CONFLICT`）が返ったら `show` で読み直して再描画し、もう一度適用してください。
+- 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら `show` で読み直して再描画し、もう一度適用してください。
+- `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
 - `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 

@@ -96,6 +96,50 @@ pub enum StartOutcome {
     ForceOnTerminal {
         status: String,
     },
+    /// The optimistic lock (`expected_version`) did not match.
+    VersionConflict {
+        expected: i64,
+        actual: i64,
+    },
+}
+
+/// Read-only verdict for a `start_task` request (the dry-run/plan input).
+#[derive(Debug)]
+pub enum StartCheck {
+    Ready {
+        from_status: String,
+        /// The reasons the force is overriding (empty when not forced).
+        why: Vec<WhyReason>,
+    },
+    NotFound,
+    AlreadyInProgress,
+    NotReady {
+        why: Vec<WhyReason>,
+    },
+    ForceReasonRequired,
+    ForceOnTerminal {
+        status: String,
+    },
+    VersionConflict {
+        expected: i64,
+        actual: i64,
+    },
+}
+
+/// Result of an [`Store::complete_task_versioned`] call.
+#[derive(Debug)]
+pub enum CompleteOutcome {
+    Completed {
+        affected: usize,
+    },
+    VersionConflict {
+        task_id: String,
+        expected: i64,
+        actual: i64,
+    },
+    NotFound {
+        task_id: String,
+    },
 }
 
 /// Aggregated counts returned by [`Store::stats`].
@@ -820,57 +864,77 @@ impl Store {
         force: bool,
         reason: Option<&str>,
     ) -> Result<StartOutcome> {
+        self.start_task_versioned(project_id, task_id, force, reason, None)
+    }
+
+    /// [`Store::start_task`] with an optional optimistic lock.
+    ///
+    /// When `expected_version` is set and the stored `version` differs, nothing
+    /// is written and [`StartOutcome::VersionConflict`] is returned. The read
+    /// and the write share one `IMMEDIATE` transaction, so the check cannot be
+    /// raced by another writer.
+    pub fn start_task_versioned(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        force: bool,
+        reason: Option<&str>,
+        expected_version: Option<i64>,
+    ) -> Result<StartOutcome> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let status: Option<String> = tx
-            .query_row(
-                "SELECT status FROM tasks WHERE project_id = ?1 AND id = ?2",
-                params![project_id, task_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(status) = status else {
-            return Ok(StartOutcome::NotFound);
-        };
         let ts = now_iso();
-        if force {
-            let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) else {
-                return Ok(StartOutcome::ForceReasonRequired);
-            };
-            if matches!(status.as_str(), "done" | "archived" | "merged") {
-                return Ok(StartOutcome::ForceOnTerminal { status });
+        match start_verdict(
+            &tx,
+            project_id,
+            task_id,
+            force,
+            reason,
+            expected_version,
+            &ts,
+        )? {
+            StartCheck::Ready { why, .. } => {
+                if force {
+                    let reason = reason
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                        .ok_or_else(|| anyhow!("force reason vanished after check"))?;
+                    // Snapshot the reasons being overridden, then force. A
+                    // second force is allowed: it overwrites the reason and
+                    // re-snapshots.
+                    let why_json = serde_json::to_string(&why)?;
+                    tx.execute(
+                        "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
+                            version = version + 1, forced_at = ?2, forced_reason = ?3, forced_why = ?4
+                          WHERE project_id = ?5 AND id = ?6",
+                        params![
+                            Status::InProgress.as_str(),
+                            ts,
+                            reason,
+                            why_json,
+                            project_id,
+                            task_id
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
+                            version = version + 1
+                          WHERE project_id = ?3 AND id = ?4",
+                        params![Status::InProgress.as_str(), ts, project_id, task_id],
+                    )?;
+                }
             }
-            // Snapshot the reasons being overridden, then force. A second force
-            // is allowed: it overwrites the reason and re-snapshots.
-            let why = why_reasons(&tx, project_id, task_id, &ts)?;
-            let why_json = serde_json::to_string(&why)?;
-            tx.execute(
-                "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
-                    version = version + 1, forced_at = ?2, forced_reason = ?3, forced_why = ?4
-                  WHERE project_id = ?5 AND id = ?6",
-                params![
-                    Status::InProgress.as_str(),
-                    ts,
-                    reason,
-                    why_json,
-                    project_id,
-                    task_id
-                ],
-            )?;
-        } else {
-            if status == Status::InProgress.as_str() {
-                return Ok(StartOutcome::AlreadyInProgress);
+            StartCheck::NotFound => return Ok(StartOutcome::NotFound),
+            StartCheck::AlreadyInProgress => return Ok(StartOutcome::AlreadyInProgress),
+            StartCheck::NotReady { why } => return Ok(StartOutcome::NotReady { why }),
+            StartCheck::ForceReasonRequired => return Ok(StartOutcome::ForceReasonRequired),
+            StartCheck::ForceOnTerminal { status } => {
+                return Ok(StartOutcome::ForceOnTerminal { status })
             }
-            let why = why_reasons(&tx, project_id, task_id, &ts)?;
-            if !why.is_empty() {
-                return Ok(StartOutcome::NotReady { why });
+            StartCheck::VersionConflict { expected, actual } => {
+                return Ok(StartOutcome::VersionConflict { expected, actual })
             }
-            tx.execute(
-                "UPDATE tasks SET status = ?1, completed_at = NULL, updated_at = ?2,
-                    version = version + 1
-                  WHERE project_id = ?3 AND id = ?4",
-                params![Status::InProgress.as_str(), ts, project_id, task_id],
-            )?;
         }
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
@@ -879,6 +943,31 @@ impl Store {
             self.get_task(project_id, task_id)?
                 .ok_or_else(|| anyhow!("task vanished after start"))?,
         ))
+    }
+
+    /// Read-only verdict for a `start_task` request.
+    ///
+    /// This is the dry-run path: it never writes, and it is the same check the
+    /// write path performs, so the two cannot disagree.
+    pub fn check_start(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        force: bool,
+        reason: Option<&str>,
+        expected_version: Option<i64>,
+    ) -> Result<StartCheck> {
+        let conn = self.lock();
+        let ts = now_iso();
+        start_verdict(
+            &conn,
+            project_id,
+            task_id,
+            force,
+            reason,
+            expected_version,
+            &ts,
+        )
     }
 
     /// The recorded force info of a task, if it was ever force-started.
@@ -933,6 +1022,63 @@ impl Store {
         self.complete_tasks(project_id, &[task_id.to_string()], with_subtasks, reason)
     }
 
+    /// [`Store::complete_task`] with an optional optimistic lock.
+    ///
+    /// The existence check, the version check, and the write share one
+    /// `IMMEDIATE` transaction. `expected_version = None` still requires the
+    /// task to exist (so the CLI can report `NOT_FOUND` instead of "0 tasks").
+    pub fn complete_task_versioned(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        with_subtasks: bool,
+        reason: Option<&str>,
+        expected_version: Option<i64>,
+    ) -> Result<CompleteOutcome> {
+        self.complete_tasks_inner(
+            project_id,
+            &[task_id.to_string()],
+            with_subtasks,
+            reason,
+            Some((task_id, expected_version)),
+        )
+    }
+
+    /// Read-only verdict for [`Store::complete_task_versioned`] (the dry run).
+    ///
+    /// `Completed { affected: 0 }` means "the request would succeed"; the
+    /// caller reads the current version separately when it needs to show it.
+    pub fn check_complete(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        expected_version: Option<i64>,
+    ) -> Result<CompleteOutcome> {
+        let conn = self.lock();
+        let actual: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(actual) = actual else {
+            return Ok(CompleteOutcome::NotFound {
+                task_id: task_id.to_string(),
+            });
+        };
+        if let Some(expected) = expected_version {
+            if expected != actual {
+                return Ok(CompleteOutcome::VersionConflict {
+                    task_id: task_id.to_string(),
+                    expected,
+                    actual,
+                });
+            }
+        }
+        Ok(CompleteOutcome::Completed { affected: 0 })
+    }
+
     /// Complete every id in a single transaction (all-or-nothing).
     ///
     /// The MCP `complete_task` tool passes all requested ids here, so a failure
@@ -945,9 +1091,57 @@ impl Store {
         with_subtasks: bool,
         reason: Option<&str>,
     ) -> Result<usize> {
+        match self.complete_tasks_inner(project_id, task_ids, with_subtasks, reason, None)? {
+            CompleteOutcome::Completed { affected } => Ok(affected),
+            // `checked = None` never produces these variants.
+            CompleteOutcome::NotFound { task_id } => {
+                bail!("task {task_id:?} not found")
+            }
+            CompleteOutcome::VersionConflict { task_id, .. } => {
+                bail!("task {task_id:?} changed concurrently")
+            }
+        }
+    }
+
+    /// Shared body of [`Store::complete_tasks`] and
+    /// [`Store::complete_task_versioned`].
+    ///
+    /// `checked = Some((id, expected_version))` adds an existence/version gate
+    /// on *id* inside the transaction; `None` keeps the legacy behaviour.
+    fn complete_tasks_inner(
+        &self,
+        project_id: i64,
+        task_ids: &[String],
+        with_subtasks: bool,
+        reason: Option<&str>,
+        checked: Option<(&str, Option<i64>)>,
+    ) -> Result<CompleteOutcome> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let ts = now_iso();
+        if let Some((task_id, expected_version)) = checked {
+            let actual: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(actual) = actual else {
+                return Ok(CompleteOutcome::NotFound {
+                    task_id: task_id.to_string(),
+                });
+            };
+            if let Some(expected) = expected_version {
+                if expected != actual {
+                    return Ok(CompleteOutcome::VersionConflict {
+                        task_id: task_id.to_string(),
+                        expected,
+                        actual,
+                    });
+                }
+            }
+        }
         let mut affected = 0usize;
         let mut seeds: Vec<String> = Vec::new();
         for task_id in task_ids {
@@ -982,7 +1176,7 @@ impl Store {
         self.note_recompute(&outcome);
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
-        Ok(affected)
+        Ok(CompleteOutcome::Completed { affected })
     }
 
     /// Move *task_id* (and optionally its descendants) to an arbitrary status.
@@ -5121,6 +5315,64 @@ pub(crate) fn tier_key(
         priority: tier_priority_rank(&priority),
         id_sort,
     })
+}
+
+/// The single source of truth for [`Store::start_task_versioned`] and
+/// [`Store::check_start`].
+///
+/// It is read-only, so the dry run and the write path cannot drift apart.
+fn start_verdict(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    force: bool,
+    reason: Option<&str>,
+    expected_version: Option<i64>,
+    now: &str,
+) -> Result<StartCheck> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT status, version FROM tasks WHERE project_id = ?1 AND id = ?2",
+            params![project_id, task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((status, version)) = row else {
+        return Ok(StartCheck::NotFound);
+    };
+    if let Some(expected) = expected_version {
+        if expected != version {
+            return Ok(StartCheck::VersionConflict {
+                expected,
+                actual: version,
+            });
+        }
+    }
+    if force {
+        if reason.map(str::trim).filter(|r| !r.is_empty()).is_none() {
+            return Ok(StartCheck::ForceReasonRequired);
+        }
+        if matches!(status.as_str(), "done" | "archived" | "merged") {
+            return Ok(StartCheck::ForceOnTerminal { status });
+        }
+        let why = why_reasons(conn, project_id, task_id, now)?;
+        Ok(StartCheck::Ready {
+            from_status: status,
+            why,
+        })
+    } else {
+        if status == Status::InProgress.as_str() {
+            return Ok(StartCheck::AlreadyInProgress);
+        }
+        let why = why_reasons(conn, project_id, task_id, now)?;
+        if !why.is_empty() {
+            return Ok(StartCheck::NotReady { why });
+        }
+        Ok(StartCheck::Ready {
+            from_status: status,
+            why,
+        })
+    }
 }
 
 /// The reasons a task is not ready (B6-2), ordered by the tier key of the

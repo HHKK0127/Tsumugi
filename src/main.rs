@@ -126,6 +126,45 @@ enum Command {
         /// ai-todo id (`239`, `#239` or `ai-todo:#239`).
         id: String,
     },
+    /// Start a task with an optimistic lock (the sidebar's write path).
+    #[command(name = "start_task")]
+    StartTask {
+        /// Task id (a leading `t#` or `#` is allowed).
+        id: String,
+        /// The version you read; a mismatch exits 2 without writing.
+        #[arg(long)]
+        expected_version: i64,
+        /// Start even if the task is not ready; requires `--reason`.
+        #[arg(long)]
+        force: bool,
+        /// Why the start is forced (required with `--force`).
+        #[arg(long)]
+        reason: Option<String>,
+        /// Report the verdict without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object (also on failure) and exit 2.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Complete a task with an optional optimistic lock (the sidebar's write path).
+    #[command(name = "complete_task")]
+    CompleteTask {
+        /// Task id (a leading `t#` or `#` is allowed).
+        id: String,
+        /// The version you read; a mismatch exits 2 without writing.
+        #[arg(long)]
+        expected_version: Option<i64>,
+        /// Why the work is complete (recorded in the activity log).
+        #[arg(long)]
+        reason: Option<String>,
+        /// Report the verdict without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object (also on failure) and exit 2.
+        #[arg(long)]
+        json: bool,
+    },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
     Migrate,
@@ -667,6 +706,140 @@ fn run_command(
                 }
             }
         }
+        Command::StartTask {
+            id,
+            expected_version,
+            force,
+            reason,
+            dry_run,
+            json,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run {
+                let verdict = store.check_start(
+                    project_id,
+                    &id,
+                    force,
+                    reason.as_deref(),
+                    Some(expected_version),
+                )?;
+                match verdict {
+                    tsumugi::store::StartCheck::Ready { from_status, why } => {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "dry_run": true,
+                                    "id": id,
+                                    "would": "in_progress",
+                                    "from_status": from_status,
+                                    "force": force,
+                                    "why": why,
+                                })
+                            );
+                        } else {
+                            println!(
+                                "dry-run: would start #{id} ({from_status} -> in_progress, version {expected_version})"
+                            );
+                            for w in &why {
+                                println!("  overriding: {}", w.code);
+                            }
+                        }
+                    }
+                    other => start_check_failure(&id, other, json),
+                }
+            } else {
+                match store.start_task_versioned(
+                    project_id,
+                    &id,
+                    force,
+                    reason.as_deref(),
+                    Some(expected_version),
+                )? {
+                    tsumugi::store::StartOutcome::Started(task) => {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "id": task.id,
+                                    "status": task.status,
+                                    "version": task.version,
+                                })
+                            );
+                        } else {
+                            println!(
+                                "Started task #{} (status {}, version {}).",
+                                task.id, task.status, task.version
+                            );
+                        }
+                    }
+                    other => start_outcome_failure(&id, other, json),
+                }
+            }
+        }
+        Command::CompleteTask {
+            id,
+            expected_version,
+            reason,
+            dry_run,
+            json,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run {
+                match store.check_complete(project_id, &id, expected_version)? {
+                    tsumugi::store::CompleteOutcome::Completed { .. } => {
+                        let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "dry_run": true,
+                                    "id": id,
+                                    "would": "done",
+                                    "version": version,
+                                })
+                            );
+                        } else {
+                            println!("dry-run: would complete #{id} (now done)");
+                        }
+                    }
+                    other => complete_failure(other, json),
+                }
+            } else {
+                match store.complete_task_versioned(
+                    project_id,
+                    &id,
+                    false,
+                    reason.as_deref(),
+                    expected_version,
+                )? {
+                    tsumugi::store::CompleteOutcome::Completed { affected } => {
+                        let task = store.get_task(project_id, &id)?;
+                        let (status, version) = task
+                            .map(|t| (t.status, t.version))
+                            .unwrap_or_else(|| ("done".to_string(), 0));
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "id": id,
+                                    "status": status,
+                                    "version": version,
+                                    "affected": affected,
+                                })
+                            );
+                        } else {
+                            println!(
+                                "Completed {affected} task(s) (#{id} now {status}, version {version})."
+                            );
+                        }
+                    }
+                    other => complete_failure(other, json),
+                }
+            }
+        }
         Command::Migrate => {
             // ensure_current already ran at startup.
         }
@@ -1019,6 +1192,127 @@ fn emit_output_error(json_like: bool, code: &str, message: &str, hint: Option<&s
         eprintln!("error: {code}: {message}");
     }
     std::process::exit(1);
+}
+
+/// Print a failed `start_task` / `complete_task` and exit 2.
+///
+/// With `json`, the object goes to stdout so the sidebar can parse one stream
+/// (`{"error": {"code", "message", "details"}}`); otherwise it goes to stderr.
+fn fail_action(json: bool, code: &str, message: &str, details: serde_json::Value) -> ! {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"error": {"code": code, "message": message, "details": details}})
+        );
+    } else {
+        eprintln!("error: {code}: {message}");
+    }
+    std::process::exit(2);
+}
+
+fn start_check_failure(id: &str, check: tsumugi::store::StartCheck, json: bool) -> ! {
+    use tsumugi::store::StartCheck;
+    match check {
+        StartCheck::Ready { .. } => unreachable!("check_start returned Ready on the failure path"),
+        StartCheck::NotFound => fail_action(
+            json,
+            "NOT_FOUND",
+            &format!("task {id:?} not found"),
+            serde_json::json!({ "task_id": id }),
+        ),
+        StartCheck::AlreadyInProgress => fail_action(
+            json,
+            "ALREADY_IN_PROGRESS",
+            &format!("#{id} is already in progress"),
+            serde_json::json!({ "task_id": id }),
+        ),
+        StartCheck::NotReady { why } => {
+            let codes = why.iter().map(|w| w.code).collect::<Vec<_>>().join(", ");
+            fail_action(
+                json,
+                "NOT_READY",
+                &format!("#{id} is not ready to start ({codes})"),
+                serde_json::json!({ "task_id": id, "why": why }),
+            );
+        }
+        StartCheck::ForceReasonRequired => fail_action(
+            json,
+            "FORCE_REASON_REQUIRED",
+            &format!("force on #{id} requires a non-empty reason"),
+            serde_json::json!({ "task_id": id }),
+        ),
+        StartCheck::ForceOnTerminal { status } => {
+            let code = if status == "done" {
+                "FORCE_ON_DONE"
+            } else {
+                "FORCE_ON_ARCHIVED"
+            };
+            fail_action(
+                json,
+                code,
+                &format!("cannot force #{id}: its status is {status}"),
+                serde_json::json!({ "task_id": id, "status": status }),
+            );
+        }
+        StartCheck::VersionConflict { expected, actual } => fail_action(
+            json,
+            "VERSION_CONFLICT",
+            &format!("#{id} changed: expected version {expected}, found {actual}"),
+            serde_json::json!({ "task_id": id, "expected": expected, "actual": actual }),
+        ),
+    }
+}
+
+fn start_outcome_failure(id: &str, outcome: tsumugi::store::StartOutcome, json: bool) -> ! {
+    use tsumugi::store::StartOutcome;
+    match outcome {
+        StartOutcome::Started(_) => unreachable!("Started is handled before this point"),
+        StartOutcome::NotFound => {
+            start_check_failure(id, tsumugi::store::StartCheck::NotFound, json)
+        }
+        StartOutcome::AlreadyInProgress => {
+            start_check_failure(id, tsumugi::store::StartCheck::AlreadyInProgress, json)
+        }
+        StartOutcome::NotReady { why } => {
+            start_check_failure(id, tsumugi::store::StartCheck::NotReady { why }, json)
+        }
+        StartOutcome::ForceReasonRequired => {
+            start_check_failure(id, tsumugi::store::StartCheck::ForceReasonRequired, json)
+        }
+        StartOutcome::ForceOnTerminal { status } => start_check_failure(
+            id,
+            tsumugi::store::StartCheck::ForceOnTerminal { status },
+            json,
+        ),
+        StartOutcome::VersionConflict { expected, actual } => start_check_failure(
+            id,
+            tsumugi::store::StartCheck::VersionConflict { expected, actual },
+            json,
+        ),
+    }
+}
+
+fn complete_failure(outcome: tsumugi::store::CompleteOutcome, json: bool) -> ! {
+    use tsumugi::store::CompleteOutcome;
+    match outcome {
+        CompleteOutcome::Completed { .. } => unreachable!("Completed is handled before this point"),
+        CompleteOutcome::VersionConflict {
+            task_id,
+            expected,
+            actual,
+        } => fail_action(
+            json,
+            "VERSION_CONFLICT",
+            &format!("#{task_id} changed: expected version {expected}, found {actual}"),
+            serde_json::json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+        ),
+        CompleteOutcome::NotFound { task_id } => fail_action(
+            json,
+            "NOT_FOUND",
+            &format!("task {task_id:?} not found"),
+            serde_json::json!({ "task_id": task_id }),
+        ),
+    }
 }
 
 /// Doctor output for `triage export`, run in-process (never a subprocess).
