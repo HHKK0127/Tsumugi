@@ -2226,13 +2226,24 @@ impl Store {
         Ok(())
     }
 
-    fn load_sim_inputs(&self, project_id: i64) -> Result<Vec<(String, SimInput)>> {
+    fn load_sim_inputs(
+        &self,
+        project_id: i64,
+        include_archived: bool,
+    ) -> Result<Vec<(String, SimInput)>> {
         let conn = self.lock();
+        // Archived tasks are compared by default (completed work is often
+        // repeated); `include_archived = false` restores the live-only
+        // behaviour. Merged and soft-deleted tasks are never candidates.
+        let sql = if include_archived {
+            "SELECT id, title FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged')"
+        } else {
+            "SELECT id, title FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged','archived')"
+        };
         let rows: Vec<(String, String)> = {
-            let mut stmt = conn.prepare(
-                "SELECT id, title FROM tasks
-                  WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged','archived')",
-            )?;
+            let mut stmt = conn.prepare(sql)?;
             let collected = stmt
                 .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2264,14 +2275,17 @@ impl Store {
 
     /// Score every task pair and return those at or above *threshold*,
     /// highest score first, capped at *limit*.
+    ///
+    /// `include_archived = false` restricts the comparison to live tasks.
     pub fn find_duplicates(
         &self,
         project_id: i64,
         cfg: &SimConfig,
         threshold: f64,
         limit: usize,
+        include_archived: bool,
     ) -> Result<Vec<DuplicatePair>> {
-        let inputs = self.load_sim_inputs(project_id)?;
+        let inputs = self.load_sim_inputs(project_id, include_archived)?;
         let mut pairs = Vec::new();
         for i in 0..inputs.len() {
             for j in (i + 1)..inputs.len() {

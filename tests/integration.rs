@@ -744,7 +744,7 @@ fn find_duplicates_is_sorted_and_capped() {
         .unwrap();
 
     let cfg = tsumugi::similarity::SimConfig::default();
-    let pairs = store.find_duplicates(pid, &cfg, 0.0, 100).unwrap();
+    let pairs = store.find_duplicates(pid, &cfg, 0.0, 100, true).unwrap();
     assert!(!pairs.is_empty());
     for window in pairs.windows(2) {
         assert!(
@@ -752,8 +752,57 @@ fn find_duplicates_is_sorted_and_capped() {
             "must be score-descending"
         );
     }
-    let capped = store.find_duplicates(pid, &cfg, 0.0, 1).unwrap();
+    let capped = store.find_duplicates(pid, &cfg, 0.0, 1, true).unwrap();
     assert_eq!(capped.len(), 1);
+}
+
+#[test]
+fn find_duplicates_includes_archived_unless_live_only() {
+    let store = store();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = store
+        .add_task(
+            pid,
+            "the network client needs a retry",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let b = store
+        .add_task(
+            pid,
+            "the network client should retry",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    // Archive both: only the archived-inclusion path can see this pair.
+    store.set_status(pid, &a.id, Status::Archived, false).unwrap();
+    store.set_status(pid, &b.id, Status::Archived, false).unwrap();
+
+    let cfg = tsumugi::similarity::SimConfig::default();
+    let with_archived = store.find_duplicates(pid, &cfg, 0.0, 100, true).unwrap();
+    assert!(
+        !with_archived.is_empty(),
+        "archived duplicates must be candidates by default"
+    );
+
+    let live_only = store.find_duplicates(pid, &cfg, 0.0, 100, false).unwrap();
+    assert!(live_only.is_empty(), "live-only must skip archived tasks");
 }
 
 // ---------------------------------------------------------------------- //

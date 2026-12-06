@@ -78,6 +78,16 @@ enum Command {
     /// Print where the export is written.
     #[command(name = "export-path")]
     ExportPath,
+    /// List candidate duplicate task pairs (archived included by default).
+    #[command(name = "duplicates")]
+    Duplicates {
+        /// Only compare live (non-archived) tasks.
+        #[arg(long)]
+        live_only: bool,
+        /// Maximum pairs to print (default 50).
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
     Migrate,
@@ -428,6 +438,25 @@ fn run_command(
         Command::ExportPath => {
             let (_store, config, root, _project_id) = open(root_override, db_path)?;
             println!("{}", ops::export_path(Path::new(&root), &config).display());
+        }
+        Command::Duplicates { live_only, limit } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let cfg = tsumugi::similarity::SimConfig::default();
+            let pairs = store.find_duplicates(
+                project_id,
+                &cfg,
+                cfg.suggest_threshold,
+                limit.unwrap_or(50),
+                !live_only,
+            )?;
+            if pairs.is_empty() {
+                println!("No duplicate candidates.");
+            } else {
+                for p in &pairs {
+                    println!("{:.2}  #{} <-> #{}", p.score, p.a, p.b);
+                }
+                println!("{} pairs", pairs.len());
+            }
         }
         Command::Migrate => {
             // ensure_current already ran at startup.

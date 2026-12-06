@@ -421,6 +421,9 @@ struct FindDuplicatesArgs {
     /// Maximum pairs to return (default 50).
     #[serde(default)]
     limit: Option<usize>,
+    /// Only compare live (non-archived) tasks (default: include archived).
+    #[serde(default)]
+    live_only: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -1464,10 +1467,11 @@ impl TodoServer {
         let cfg = SimConfig::default();
         let threshold = args.threshold.unwrap_or(cfg.suggest_threshold);
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT);
+        let include_archived = !args.live_only;
         if args.json {
             let pairs = self
                 .store
-                .find_duplicates(project_id, &cfg, threshold, usize::MAX)
+                .find_duplicates(project_id, &cfg, threshold, usize::MAX, include_archived)
                 .map_err(internal)?;
             let records: Vec<crate::output::Record> = pairs
                 .iter()
@@ -1492,7 +1496,7 @@ impl TodoServer {
         }
         let pairs = self
             .store
-            .find_duplicates(project_id, &cfg, threshold, limit)
+            .find_duplicates(project_id, &cfg, threshold, limit, include_archived)
             .map_err(internal)?;
         if pairs.is_empty() {
             return text_result("No duplicate candidates.");
