@@ -1,0 +1,11 @@
+# cargo-about configuration (https://embarkstudios.github.io/cargo-about/).
+# Mirrors deny.toml: only these licenses may appear in the attributions.
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+]

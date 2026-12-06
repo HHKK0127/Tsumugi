@@ -15,14 +15,14 @@ crates.io には publish しない（`publish = false`）。配布は git のタ
 1. 変更をコミットし、CI（`test` / `msrv` / `sandbox`）を緑にする。
 2. **そのコミットに** `vX.Y.Z` タグを打って push する（後続コミットに打たない。タグが指すツリーが配布物になる）。
 3. 空ディレクトリで `cargo install --git https://github.com/HHKK0127/Tsumugi --tag vX.Y.Z --locked` が成功することを確認する（**GitHub Release の前**。ここを省くと Release で案内するコマンドが動かない可能性を残す）。
-4. GitHub Release を作成する。本文は `CHANGELOG.md` の該当節をそのまま使い、Breaking を先頭にする。
+4. GitHub Release を作成する。本文は `CHANGELOG.md` の該当節をそのまま使い、Breaking を先頭にする。**アセットに `LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点が揃っていることを確認する**（`release` ワークフローが自動添付する。手動で作る場合は必須）。
 5. **`README.md` のインストール手順の `--tag` を新バージョンへ更新する**（忘れると README が古い版を入れ続ける）。
 6. 破壊的な名前空間変更を伴う版のみ、クライアント設定（`~/.config/opencode/opencode.jsonc`）の旧キーを削除する。
 
 ### ライセンス配布（2026-12-06 着手）
 
 1. **SPDX ヘッダ＋`deny.toml`＋CI 検査** ✅ — 全 `.rs` の1行目に `// SPDX-License-Identifier: MIT OR Apache-2.0`。`tests/spdx.rs` が自己検証（`ignore` で `src/`・`tests/` を走査、`build.rs` も対象）。CI の `test` ジョブに `cargo deny check licenses`（`EmbarkStudios/cargo-deny-action`）。許可外ライセンスが出たら**リストを広げず報告**する。
-2. **リリース成果物への同梱** — `about.toml` ＋ `THIRD-PARTY-LICENSES.md`、Release アセットに `LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点。
+2. **リリース成果物への同梱** ✅ — `about.toml`（`deny.toml` と同じ許可リスト）＋ 既定テンプレート `about.hbs`。新規 `.github/workflows/release.yml`（既存のリリースWFは無かった）が `v*` タグで `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md` を実行し、`LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点を Release アセットに添付（`workflow_dispatch` はドラフトでドライラン）。バイナリ等の既存アセットは無いため tarball 同梱は不要。
 3. **README の `--tag` を機械的に担保** — `tests/readme_tag.rs` が `--tag vX.Y.Z` == `CARGO_PKG_VERSION` を検証。
 4. **crates.io 公開** — `publish = false` を外し、`[lib]` 明示・`exclude` 追加・README を `cargo install tsumugi` 主に。`cargo publish --dry-run` まで。
 

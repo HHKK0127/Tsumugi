@@ -1,0 +1,43 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Dry run: tag to attach the assets to (a draft release is created)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with rust-toolchain.toml.
+          toolchain: "1.94.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-about
+        uses: taiki-e/install-action@cargo-about
+      - name: Generate the third-party attributions
+        run: cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md
+      - name: Attach the license files to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          # A manual run is a dry run: it creates a draft release.
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          files: |
+            LICENSE-MIT
+            LICENSE-APACHE
+            THIRD-PARTY-LICENSES.md

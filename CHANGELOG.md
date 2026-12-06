@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Every Rust source carries an `SPDX-License-Identifier` header; CI runs
   `cargo deny check licenses` against `deny.toml`.
+- The `release` workflow generates `THIRD-PARTY-LICENSES.md` (cargo-about) and
+  attaches it plus `LICENSE-MIT` / `LICENSE-APACHE` to the GitHub Release.
 
 - `doctor` now creates the export parent directory (`docs/`) when it is missing
   (idempotent) instead of warning forever on a fresh project.
