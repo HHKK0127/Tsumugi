@@ -63,7 +63,10 @@ release (no compatibility alias); client configs keep only `tsumugi`.
 Bare `#NNN` is the ai-todo id space; a tsumugi task is written `t#NNN`
 (`show` / `update_task` / `list` accept it and strip the prefix). Legacy
 documents (`tmp/re`, the memory ledger) keep bare `#NNN` — never bulk-rewrite
-them.
+them. A bare `#N` may also be a **non-task** number (e.g. a golden-image `#1`),
+so `resolve 1` succeeding does not mean that `#1` was a task. `id::clean`
+strips leading zeros per dotted segment, so the zero-padded form the export
+shows (`#001`) resolves to the same task as `1`.
 
 ## Invariants
 

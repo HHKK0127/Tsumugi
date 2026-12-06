@@ -5,20 +5,47 @@
 //! (see AGENTS.md / README). Both spellings, plus a bare `NNN`, normalise to
 //! the same tsumugi id here, so a reader can always paste what a document
 //! shows.
+//!
+//! The canonical spelling has **no leading zeros** (`1`, not `001`). The
+//! export pads ids for column alignment (`#001`), and the sidebar shows the
+//! same padded form, so a copy-pasted id must round-trip: `clean` strips the
+//! zero padding of every dotted segment.
 
 /// Normalise a user-supplied task id.
 ///
-/// `t#87`, `T#87`, `#87` and `87` all become `87`. The `t#` prefix is the
-/// documented spelling for a tsumugi id; it is stripped **before** any other
-/// resolution, and a bare `#87` keeps resolving to the tsumugi task (it is not
-/// reinterpreted as an ai-todo id).
+/// `t#87`, `T#87`, `#87`, `87`, `t#087` and `#087` all become `87`. The `t#`
+/// prefix is the documented spelling for a tsumugi id; it is stripped **before**
+/// any other resolution, and a bare `#87` keeps resolving to the tsumugi task
+/// (it is not reinterpreted as an ai-todo id).
+///
+/// Every `.`-separated segment loses its leading zeros (`t#002.01` -> `2.1`),
+/// so the padded form the export and the sidebar display round-trips through
+/// `show`. A segment that is not all digits is left untouched.
 pub fn clean(value: &str) -> String {
     let trimmed = value.trim();
     let rest = trimmed
         .strip_prefix("t#")
         .or_else(|| trimmed.strip_prefix("T#"))
         .unwrap_or(trimmed);
-    rest.trim_start_matches('#').to_string()
+    let rest = rest.trim_start_matches('#');
+    rest.split('.')
+        .map(normalize_segment)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Strip the leading zeros of one dotted segment (`001` -> `1`, `000` -> `0`).
+fn normalize_segment(segment: &str) -> String {
+    if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
+        let trimmed = segment.trim_start_matches('0');
+        if trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        segment.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -32,5 +59,25 @@ mod tests {
         assert_eq!(clean("#87"), "87");
         assert_eq!(clean("87"), "87");
         assert_eq!(clean("  t#87  "), "87");
+    }
+
+    #[test]
+    fn leading_zeros_are_stripped() {
+        assert_eq!(clean("001"), "1");
+        assert_eq!(clean("#001"), "1");
+        assert_eq!(clean("t#001"), "1");
+        assert_eq!(clean("T#001"), "1");
+        assert_eq!(clean("018"), "18");
+        assert_eq!(clean("#018"), "18");
+        // Each dotted segment, so the padded width form is safe.
+        assert_eq!(clean("t#002.1"), "2.1");
+        assert_eq!(clean("t#002.01"), "2.1");
+        assert_eq!(clean("2.001"), "2.1");
+        // All-zero segments collapse to a single `0`.
+        assert_eq!(clean("0"), "0");
+        assert_eq!(clean("000"), "0");
+        assert_eq!(clean("1.000"), "1.0");
+        // Non-numeric segments are untouched.
+        assert_eq!(clean("t#abc"), "abc");
     }
 }

@@ -697,8 +697,10 @@ fn run_command(
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let raw = id.trim();
             let raw = raw.strip_prefix("ai-todo:").unwrap_or(raw);
-            let raw = raw.trim_start_matches('#');
-            match store.resolve_ai_todo(project_id, raw)? {
+            // The same normalisation as `show`, so `resolve 0239` and
+            // `resolve 239` agree.
+            let raw = tsumugi::id::clean(raw);
+            match store.resolve_ai_todo(project_id, &raw)? {
                 Some(task_id) => println!("{task_id}"),
                 None => {
                     eprintln!("error: NOT_FOUND: ai-todo id {raw:?}");
