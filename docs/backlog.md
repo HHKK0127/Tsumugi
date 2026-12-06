@@ -83,6 +83,7 @@ MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.na
 - **`json` 経路の `total`**: 全件を実体化して件数を数えている。同じ WHERE で `SELECT COUNT(*)` を別に打てば行を作らずに済む（`list_tasks` が数千件のときに効く）。性能最適化として保留。
 - **B1（マイグレーション8）**: `tasks` 再構築は `sqlite_master` の前後 diff（`'superseded'` 追加のみ）・インデックス/トリガ再作成・行数一致・`foreign_key_check` 空・`integrity_check` ok・`backup/v8-*.db` 生成で検証する。
 - **スキーマ変更の版**: v8 は未リリースのため中身を差し替えた（`task_relations` 4列化など）。v9 で `blocked_manual` を追加済み。**次にスキーマを変えるときは v10 に切ること** — 既存の版を書き換えると、その版の環境が取り残される。
+- **`restore --dry-run` が無い（穴）**: DB レベルの `restore <FILE>` は `--force` のみで、破壊操作なのに「何件戻るか（live/archived/deleted の内訳）」を事前に確認できない。`--dry-run` を足す。※ `restore_task` 側の `count_live`/`count_restorable`（`plan.rs`）はタスク単位の復元で、DB 全体の `restore` とは別物。
 
 ## 拡張バックログ v1（別紙）
 
