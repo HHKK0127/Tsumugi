@@ -314,8 +314,8 @@ impl Logger {
         }
     }
 
-    /// Drop old records: keep the newest [`MAX_RECORDS`] that are within
-    /// [`MAX_AGE_DAYS`] of the newest record. Rewritten via temp + rename, so a
+    /// Drop old records: keep the newest `MAX_RECORDS` that are within
+    /// `MAX_AGE_DAYS` of the newest record. Rewritten via temp + rename, so a
     /// failure leaves the original intact.
     pub fn retain(&self) -> Result<()> {
         let text = match fs::read_to_string(&self.path) {

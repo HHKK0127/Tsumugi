@@ -13,6 +13,10 @@ keywords = ["todo", "task", "mcp", "tsumugi", "sqlite"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
 
+[package.metadata.docs.rs]
+# The `dev` feature pulls in the sandbox tooling; docs.rs must not build it.
+no-default-features = true
+
 [[bin]]
 name = "tsumugi"
 path = "src/main.rs"

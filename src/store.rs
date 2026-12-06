@@ -317,7 +317,7 @@ impl Store {
         )
     }
 
-    /// Like [`add_task`], but declares initial `blocks` in the same transaction.
+    /// Like `add_task`, but declares initial `blocks` in the same transaction.
     ///
     /// The new task's id is only known after the insert, so a `blocks` entry
     /// that names the task being created is rejected (`cannot block the task
@@ -1901,7 +1901,7 @@ impl Store {
     /// by a full scan (which updates every source it saw, capped or not).
     ///
     /// `last_seen` is only rewritten when it is stale (older than
-    /// [`LAST_SEEN_REFRESH_SECS`]) or the source was missing; writing the same
+    /// `LAST_SEEN_REFRESH_SECS`) or the source was missing; writing the same
     /// value every run is pointless. `missing_since` is always cleared.
     pub fn refresh_seen_sources(
         &self,
