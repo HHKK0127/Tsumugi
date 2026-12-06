@@ -22,7 +22,8 @@ fn healthy() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("proj");
     std::fs::create_dir_all(&root).unwrap();
-    // The default export directory, so EXPORT_PARENT_MISSING does not fire.
+    // Pre-create the default export directory (doctor also creates it when
+    // missing, but the fixture keeps the tree explicit).
     std::fs::create_dir_all(root.join("docs")).unwrap();
     let db = dir.path().join("t.db");
     let store = Store::new(db::connect(&db).unwrap());
@@ -77,6 +78,30 @@ fn healthy_is_ok() {
     assert!(text.contains("ok OK"), "{text}");
     assert!(text.contains("0 error, 0 warn"), "{text}");
     assert!(!doctor::has_error(&diagnostics));
+}
+
+// doctor creates the export parent when missing instead of warning forever.
+#[test]
+fn export_parent_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    // Deliberately no `docs/` here.
+    let db = dir.path().join("t.db");
+    let store = Store::new(db::connect(&db).unwrap());
+    store.ensure_project(root.to_str().unwrap(), None).unwrap();
+    let ledger = dir.path().join("errors.signatures.json");
+    let logger = Logger::with_path(dir.path().join("errors.log"));
+    let diagnostics = doctor::run(&db, &root, &Config::default(), &logger, &ledger, false).unwrap();
+    assert!(
+        !codes(&diagnostics).contains(&"EXPORT_PARENT_MISSING"),
+        "{:?}",
+        codes(&diagnostics)
+    );
+    assert!(
+        root.join("docs").is_dir(),
+        "doctor should create the export parent"
+    );
 }
 
 // M4-1: each error code is detected (one broken database per code).

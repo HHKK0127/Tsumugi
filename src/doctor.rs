@@ -1,8 +1,11 @@
 //! M4 `doctor`: read-only diagnostics, with an opt-in, minimal `--fix`.
 //!
-//! Diagnostics are a plain vector (not a `Plan`): the checks are read-only and
-//! running all of them is the point, so a `Plan` (which predicts one change)
-//! would be the wrong shape. `--fix` performs only the four safe repairs.
+//! Diagnostics are a plain vector (not a `Plan`): the checks only read, with a
+//! single idempotent exception — `check_export_parent` creates the export
+//! parent directory when missing (the tool's own output location), so a fresh
+//! project does not emit a permanent warning. Running all checks is the point,
+//! so a `Plan` (which predicts one change) would be the wrong shape. `--fix`
+//! performs only the four safe repairs.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -440,15 +443,25 @@ fn check_project_is_home(root: &Path, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// The export target's parent is the tool's own output directory. Create it
+/// when missing (idempotent), so a fresh project does not emit a permanent
+/// warning; warn only when it cannot be created (e.g. permissions).
 fn check_export_parent(root: &Path, config: &Config, out: &mut Vec<Diagnostic>) {
     let export = crate::ops::export_path(root, config);
-    if let Some(parent) = export.parent() {
-        if !parent.exists() {
-            out.push(Diagnostic::warn(
-                "EXPORT_PARENT_MISSING",
-                format!("export directory does not exist: {}", parent.display()),
-            ));
-        }
+    let Some(parent) = export.parent() else {
+        return;
+    };
+    if parent.exists() {
+        return;
+    }
+    if let Err(error) = fs::create_dir_all(parent) {
+        out.push(Diagnostic::warn(
+            "EXPORT_PARENT_MISSING",
+            format!(
+                "export directory cannot be created: {} ({error})",
+                parent.display()
+            ),
+        ));
     }
 }
 

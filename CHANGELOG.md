@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - Unreleased
+
+- `doctor` now creates the export parent directory (`docs/`) when it is missing
+  (idempotent) instead of warning forever on a fresh project.
+  `EXPORT_PARENT_MISSING` fires only when the directory cannot be created (e.g.
+  permissions).
+- Publish rustdoc to GitHub Pages (`https://hhkk0127.github.io/Tsumugi/`).
+- CI: verify `cargo package` again (it still works with `publish = false`); the
+  docs workflow also tracks `Cargo.lock`.
+- README: mark the Warp client example as unverified.
+
 ## [0.2.0] - 2026-12-06
 
 The first public release (tagged `v0.2.0`). Everything below is new relative to
