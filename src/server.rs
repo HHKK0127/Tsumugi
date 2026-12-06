@@ -517,6 +517,10 @@ struct ExportMarkdownArgs {
     /// Shrink id columns to the current width.
     #[serde(default)]
     reflow: bool,
+    /// How much of each task's notes to write: `full` (default), `first`, or
+    /// `none`. `first` keeps the head note and any `ai-todo:#N` marker.
+    #[serde(default)]
+    notes: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -1471,13 +1475,18 @@ impl TodoServer {
         if let Some(dest) = &args.dest {
             config.export_path = Some(dest.clone());
         }
-        match crate::export::export_markdown(
+        let notes = match crate::export::NotesMode::parse(args.notes.as_deref()) {
+            Ok(mode) => mode,
+            Err(message) => return error_result(format!("error: VALIDATION: {message}")),
+        };
+        match crate::export::export_markdown_with(
             &self.store,
             project_id,
             std::path::Path::new(&root),
             &config,
             args.check,
             args.reflow,
+            notes,
         ) {
             Ok(outcome) => text_result(format!(
                 "{} {}{}",

@@ -131,6 +131,24 @@ fn without_flock_block_is_unserialized() {
     assert!(content.contains("sync --apply --staged"));
 }
 
+// The hook exports with `--notes first`, so `docs/todo.md` stays small (the
+// full note text made it ~1.6 MB and the hook `git add`s it on every commit).
+#[test]
+fn hook_exports_with_notes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, db, hook) = fixture(dir.path());
+    let _ = (root, db);
+    let content = std::fs::read_to_string(&hook).unwrap();
+    assert!(
+        content.contains("export --notes first"),
+        "hook must export with --notes first:\n{content}"
+    );
+    assert!(
+        !content.contains("export || true"),
+        "the bare `export` must be replaced:\n{content}"
+    );
+}
+
 // M2-6: installing twice leaves one block.
 #[test]
 fn install_is_idempotent() {

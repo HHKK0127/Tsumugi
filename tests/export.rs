@@ -456,6 +456,79 @@ fn gid_capped_output_is_stable() {
     assert!(!second.changed, "capped output must be stable");
 }
 
+// `--notes` trims the note lines; `first` keeps the head note and the marker.
+#[test]
+fn notes_mode_controls_the_note_section() {
+    let (store, _d, root, pid) = setup();
+    let cfg = Config::default();
+    // A task whose marker lives in a later note, to prove `first` keeps it.
+    let id = add(&store, pid, "with notes");
+    store
+        .add_note(pid, &id, "ai-todo:#777 marker note")
+        .unwrap();
+    for i in 0..6 {
+        store
+            .add_note(pid, &id, &format!("filler note {i} {}", "x".repeat(400)))
+            .unwrap();
+    }
+
+    let path = export_path(&root, &cfg);
+    let render = |mode| {
+        export::export_markdown_with(&store, pid, &root, &cfg, false, false, mode).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+
+    let full = render(export::NotesMode::Full);
+    let first = render(export::NotesMode::First);
+    let none = render(export::NotesMode::None);
+
+    assert!(full.contains("filler note 5"), "full keeps every note");
+    assert!(
+        first.contains("ai-todo:#777"),
+        "first must keep the marker:\n{first}"
+    );
+    assert!(
+        !first.contains("filler note 5"),
+        "first drops the tail notes:\n{first}"
+    );
+    assert!(
+        !none.contains("ai-todo:#777"),
+        "none drops the note section"
+    );
+    assert!(
+        none.contains("with notes"),
+        "none still writes the task line"
+    );
+    assert!(
+        first.len() < full.len(),
+        "first must be smaller than full: {} vs {}",
+        first.len(),
+        full.len()
+    );
+    assert!(none.len() < first.len(), "none must be smaller than first");
+}
+
+#[test]
+fn notes_mode_parse_rejects_unknown() {
+    assert_eq!(
+        export::NotesMode::parse(None).unwrap(),
+        export::NotesMode::Full
+    );
+    assert_eq!(
+        export::NotesMode::parse(Some("FULL")).unwrap(),
+        export::NotesMode::Full
+    );
+    assert_eq!(
+        export::NotesMode::parse(Some(" first ")).unwrap(),
+        export::NotesMode::First
+    );
+    assert_eq!(
+        export::NotesMode::parse(Some("none")).unwrap(),
+        export::NotesMode::None
+    );
+    assert!(export::NotesMode::parse(Some("some")).is_err());
+}
+
 // The gid/idw header values are monotonic non-decreasing across re-exports
 // (they only shrink under `--reflow`). This keeps the "ids never get narrower"
 // property that used to be implied by the schema-level id invariants.

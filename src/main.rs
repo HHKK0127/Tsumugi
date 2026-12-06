@@ -74,6 +74,10 @@ enum Command {
         /// Shrink id columns to the current width (reserved for format 2).
         #[arg(long)]
         reflow: bool,
+        /// How much of each task's notes to write: `full` (default), `first`
+        /// (the head note, keeping any `ai-todo:#N` marker), or `none`.
+        #[arg(long)]
+        notes: Option<String>,
     },
     /// Print where the export is written.
     #[command(name = "export-path")]
@@ -484,10 +488,21 @@ fn run_command(
             let rendered = ops::auto_archive(&store, project_id, &config, dry_run)?;
             println!("{rendered}");
         }
-        Command::Export { check, reflow } => {
+        Command::Export {
+            check,
+            reflow,
+            notes,
+        } => {
             let (store, config, root, project_id) = open(root_override, db_path)?;
-            let outcome = tsumugi::export::export_markdown(
-                &store, project_id, &root, &config, check, reflow,
+            let notes = match tsumugi::export::NotesMode::parse(notes.as_deref()) {
+                Ok(mode) => mode,
+                Err(message) => {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            };
+            let outcome = tsumugi::export::export_markdown_with(
+                &store, project_id, &root, &config, check, reflow, notes,
             )?;
             if check {
                 if outcome.changed {

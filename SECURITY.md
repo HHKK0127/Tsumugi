@@ -34,9 +34,11 @@ exactly what it touches so you can decide whether to trust it.
     of your hook**.
   - If a known hook manager (husky, lefthook, pre-commit) is detected, it does
     **not** write anything; it returns the block for you to add by hand.
-  - The block runs `tsumugi sync --apply`, `auto_archive`, `export`, and
-    `git add` on the export path, wrapped in an advisory `flock` so concurrent
-    agent writes cannot make it fail.
+  - The block runs `tsumugi sync --apply`, `auto_archive`,
+    `export --notes first`, and `git add` on the export path, wrapped in an
+    advisory `flock` so concurrent agent writes cannot make it fail.
+    (`--notes first` keeps `docs/todo.md` small: the full note text made it
+    ~1.6 MB and the hook `git add`s it on every commit.)
 - To remove it, delete the `# tsumugi` … `# tsumugi end` block from
   `.git/hooks/pre-commit`.
 

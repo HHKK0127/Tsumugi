@@ -54,7 +54,11 @@ pub fn hook_block(exe: &Path, db: &Path, use_lock: bool) -> String {
          printf '%s\\n' \"$out\"\n\
          case \"$out\" in *\"{marker}\"*) {q} sync --full --apply || true ;; esac\n\
          {q} auto_archive --apply || true\n\
-         {q} export || true\n\
+         # `--notes first` keeps docs/todo.md small: the full notes made the\n\
+         # file ~1.6 MB and this hook `git add`s it on every commit. The head\n\
+         # note (and any ai-todo:#N marker) is enough for an index; the real\n\
+         # fix is note compaction (backlog A11).\n\
+         {q} export --notes first || true\n\
          p=\"$({q} export-path)\" && [ -n \"$p\" ] && git add \"$p\" || true\n\
          {END}\n"
     )
