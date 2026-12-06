@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use rusqlite::Connection;
 use tsumugi::db;
 use tsumugi::invariants;
 use tsumugi::store::Store;
@@ -115,14 +116,47 @@ fn terminal_is_passed_through() {
     assert_eq!(cp.length, 2);
 }
 
-// B8-5-4: a 20-chain truncates.
+// B8-5-4: a chain past CRITICAL_PATH_MAX_DEPTH (64) truncates.
 #[test]
 fn deep_chain_truncates() {
     let (store, _db, _dir) = setup();
     let pid = store.ensure_project("/p", None).unwrap();
-    chain(&store, pid, 20);
+    chain(&store, pid, 70);
     let cp = store.critical_path(pid).unwrap();
-    assert!(cp.truncated, "a 20-chain must truncate");
+    assert!(cp.truncated, "a 70-chain must truncate");
+}
+
+// Point 2: `length` is always the node count, including SINGLE.
+// Point 3: a cycle is reported as CYCLE, not silently dropped.
+#[test]
+fn single_length_and_cycle_reason() {
+    let (store, db_path, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let c = add(&store, pid, "c");
+    let lone = add(&store, pid, "lone"); // acyclic, no edges
+
+    // SINGLE only when the whole graph has no edge.
+    let cp = store.critical_path(pid).unwrap();
+    assert_eq!(cp.length, cp.path.len());
+
+    // Build a 3-cycle among a,b,c (add_blockers rejects cycles, so insert raw).
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        for (t, bl) in [(&b, &a), (&c, &b), (&a, &c)] {
+            conn.execute(
+                "INSERT INTO task_blockers(project_id, task_id, blocker_id) VALUES(?1, ?2, ?3)",
+                rusqlite::params![pid, t, bl],
+            )
+            .unwrap();
+        }
+    }
+    let cp = store.critical_path(pid).unwrap();
+    assert_eq!(cp.reason, Some("CYCLE"), "{:?}", cp.path);
+    assert!(cp.truncated);
+    assert_eq!(cp.length, cp.path.len());
+    assert!(cp.path.iter().any(|t| t.id == lone), "acyclic node is kept");
 }
 
 // B8-5-5: an empty project is EMPTY; a single task is SINGLE.
@@ -136,7 +170,8 @@ fn empty_and_single() {
 
     add(&store, pid, "only");
     let cp = store.critical_path(pid).unwrap();
-    assert_eq!(cp.length, 0);
+    assert_eq!(cp.length, 1, "SINGLE length is the node count");
+    assert_eq!(cp.path.len(), 1);
     assert_eq!(cp.reason, Some("SINGLE"));
 }
 
@@ -238,6 +273,34 @@ fn mcp_json_matches_structured_and_invariants_hold() {
             .iter()
             .any(|v| v.check == "CRITICAL_PATH_DANGLING"
                 || v.check == "CRITICAL_PATH_DISCONNECTED"),
+        "{violations:?}"
+    );
+}
+
+// Point 6: with a done task in the middle, the `a -> c` edge must exist in the
+// closure so CRITICAL_PATH_DISCONNECTED does not misfire.
+#[test]
+fn invariant_accepts_passthrough_edge() {
+    let (store, db_path, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let c = add(&store, pid, "c");
+    store
+        .add_blockers(pid, &b, std::slice::from_ref(&a))
+        .unwrap();
+    store
+        .add_blockers(pid, &c, std::slice::from_ref(&b))
+        .unwrap();
+    store.complete_task(pid, &b, false, None).unwrap();
+    drop(store);
+
+    let violations = invariants::run_all(&Connection::open(&db_path).unwrap()).unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.check == "CRITICAL_PATH_DISCONNECTED"
+                || v.check == "CRITICAL_PATH_DANGLING"),
         "{violations:?}"
     );
 }

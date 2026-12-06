@@ -3051,9 +3051,10 @@ impl Store {
     pub fn effective_blockers(&self, project_id: i64) -> Result<Vec<(String, String, bool)>> {
         let conn = self.lock();
         let sql = format!(
-            "{EFFECTIVE_CTE}
+            "{}
              SELECT task_id, blocker_id, MIN(inherited)
-               FROM effective GROUP BY task_id, blocker_id"
+               FROM effective GROUP BY task_id, blocker_id",
+            effective_cte(crate::closure::RECOMPUTE_MAX_DEPTH)
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
@@ -4288,7 +4289,9 @@ pub(crate) fn effective_manual_block(
 ///
 /// Both recursions use `UNION`, so a corrupted blocker or parent cycle cannot
 /// make them grow without bound. Placeholder `?1` is the project id.
-pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
+pub(crate) fn effective_cte(depth: u8) -> String {
+    format!(
+        "WITH RECURSIVE
      anc(task_id, ancestor_id, depth) AS (
          SELECT id, parent_id, 0
            FROM tasks WHERE project_id = ?1 AND parent_id IS NOT NULL
@@ -4296,7 +4299,7 @@ pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
          SELECT a.task_id, t.parent_id, a.depth + 1
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
-          WHERE a.depth < 16 AND t.parent_id IS NOT NULL
+          WHERE a.depth < {depth} AND t.parent_id IS NOT NULL
      ),
      own_blocker(task_id, blocker_id, inherited, depth) AS (
          SELECT task_id, blocker_id, 0, 0
@@ -4305,7 +4308,7 @@ pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
          SELECT ob.task_id, b.blocker_id, 1, ob.depth + 1
            FROM own_blocker ob
            JOIN task_blockers b ON b.project_id = ?1 AND b.task_id = ob.blocker_id
-          WHERE ob.depth < 16
+          WHERE ob.depth < {depth}
      ),
      effective(task_id, blocker_id, inherited) AS MATERIALIZED (
          SELECT task_id, blocker_id, inherited FROM own_blocker
@@ -4320,7 +4323,9 @@ pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
            JOIN tasks bt ON bt.project_id = ?1 AND bt.id = e.blocker_id
           WHERE bt.deleted_at IS NULL
             AND bt.status NOT IN ('done','archived','merged')
-     )";
+     )"
+    )
+}
 
 /// The `ready` CTE list: effective blockers (`open_blocker`), effective manual
 /// blocks (`manual_block`), the explicit-order rank (`dep_rank`, the longest
@@ -4328,7 +4333,7 @@ pub(crate) const EFFECTIVE_CTE: &str = "WITH RECURSIVE
 /// task's own and its ancestors' `defer_until`) and the ancestor-deferred set.
 fn ready_cte() -> String {
     format!(
-        "{EFFECTIVE_CTE},
+        "{},
      manual_block AS MATERIALIZED (
          SELECT t.id AS tid
            FROM tasks t
@@ -4339,17 +4344,17 @@ fn ready_cte() -> String {
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
           WHERE t.blocked_manual = 1
      ),
-     dep_rank AS MATERIALIZED (
+     dep_rank AS NOT MATERIALIZED (
          SELECT task_id, MAX(depth) AS depth FROM own_blocker GROUP BY task_id
      ),
-     eff_defer(task_id, defer_until) AS MATERIALIZED (
+     eff_defer(task_id, defer_until) AS NOT MATERIALIZED (
          SELECT id, defer_until FROM tasks WHERE project_id = ?1
          UNION
          SELECT a.task_id, t.defer_until
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
      ),
-     eff AS MATERIALIZED (
+     eff AS NOT MATERIALIZED (
          SELECT task_id, MAX(defer_until) AS eff_defer FROM eff_defer GROUP BY task_id
      ),
      ancestor_deferred AS MATERIALIZED (
@@ -4357,7 +4362,8 @@ fn ready_cte() -> String {
            FROM anc a
            JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
           WHERE t.defer_until IS NOT NULL AND t.defer_until > ?2
-     )"
+     )",
+        effective_cte(crate::closure::RECOMPUTE_MAX_DEPTH)
     )
 }
 
@@ -4442,7 +4448,7 @@ fn unresolved_blockers_conn(
     task_id: &str,
 ) -> Result<Vec<(String, bool)>> {
     let sql = format!(
-        "{EFFECTIVE_CTE}
+        "{}
          SELECT e.blocker_id, MIN(e.inherited)
            FROM effective e
            JOIN tasks bt ON bt.project_id = ?1 AND bt.id = e.blocker_id
@@ -4450,7 +4456,8 @@ fn unresolved_blockers_conn(
             AND bt.deleted_at IS NULL
             AND bt.status NOT IN ('done','archived','merged')
           GROUP BY e.blocker_id
-          ORDER BY e.blocker_id"
+          ORDER BY e.blocker_id",
+        effective_cte(crate::closure::RECOMPUTE_MAX_DEPTH)
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
@@ -5033,6 +5040,11 @@ pub(crate) fn ready_ids_at(
 /// Upper bound on the number of nodes considered by `critical_path`.
 pub const CRITICAL_PATH_MAX_NODES: usize = 5000;
 
+/// Depth limit for `critical_path`'s edge closure. Deliberately separate from
+/// `closure::RECOMPUTE_MAX_DEPTH` (a write-path constant): a read-only analysis
+/// wants a longer chain, and the two must be free to change independently.
+pub const CRITICAL_PATH_MAX_DEPTH: u8 = 64;
+
 /// The longest dependency chain in a project (B8).
 #[derive(Debug)]
 pub struct CriticalPath {
@@ -5040,16 +5052,19 @@ pub struct CriticalPath {
     pub path: Vec<Task>,
     pub length: usize,
     pub truncated: bool,
-    /// `Some("EMPTY")` / `Some("SINGLE")` when `length` is 0.
+    /// `Some("EMPTY")` (no nodes), `Some("SINGLE")` (a lone node), or
+    /// `Some("CYCLE")` (nodes on a cycle were skipped). `length` always equals
+    /// `path.len()`.
     pub reason: Option<&'static str>,
 }
 
 /// Effective-blocker edges as `(blocker_id, task_id)`.
 fn effective_edges_conn(conn: &Connection, project_id: i64) -> Result<Vec<(String, String)>> {
     let sql = format!(
-        "{EFFECTIVE_CTE}
+        "{}
          SELECT blocker_id, task_id FROM effective
-          GROUP BY blocker_id, task_id"
+          GROUP BY blocker_id, task_id",
+        effective_cte(CRITICAL_PATH_MAX_DEPTH)
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
@@ -5137,9 +5152,9 @@ pub(crate) fn critical_path(conn: &Connection, project_id: i64) -> Result<Critic
         roots.sort_by_key(|id| sort_of.get(id).cloned().unwrap_or_default());
         roots.into()
     };
-    let mut processed = 0usize;
+    let mut processed_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some(node) = queue.pop_front() {
-        processed += 1;
+        processed_ids.insert(node.clone());
         let base = best
             .get(&node)
             .cloned()
@@ -5163,37 +5178,36 @@ pub(crate) fn critical_path(conn: &Connection, project_id: i64) -> Result<Critic
 
     let mut best_path: Vec<String> = Vec::new();
     for (id, path) in &best {
-        let _ = id;
-        if better(path, &best_path) {
+        // Only acyclic (processed) nodes contribute to the chain.
+        if processed_ids.contains(id) && better(path, &best_path) {
             best_path = path.clone();
         }
     }
+    // Kahn only processes acyclic nodes; any remainder is on a cycle.
+    let cyclic = processed_ids.len() < node_count;
     let best_len = best_path.len();
-    // A path of >RECOMPUTE_MAX_DEPTH nodes sits on the closure's cap.
-    let truncated = truncated_nodes
-        || processed < node_count
-        || best_len > usize::from(crate::closure::RECOMPUTE_MAX_DEPTH);
-    if best_len <= 1 {
-        return Ok(CriticalPath {
-            project_id,
-            path: Vec::new(),
-            length: 0,
-            truncated,
-            reason: Some("SINGLE"),
-        });
-    }
+    let truncated = truncated_nodes || cyclic || best_len > usize::from(CRITICAL_PATH_MAX_DEPTH);
 
-    let mut path = Vec::with_capacity(best_path.len());
+    let mut path = Vec::with_capacity(best_len);
     for id in &best_path {
         if let Some(task) = task_opt(conn, project_id, id)? {
             path.push(task);
         }
     }
+    // `length` is always the number of nodes in `path`.
+    let length = path.len();
+    let reason = if cyclic {
+        Some("CYCLE")
+    } else if length <= 1 {
+        Some("SINGLE")
+    } else {
+        None
+    };
     Ok(CriticalPath {
         project_id,
-        length: best_len,
         path,
+        length,
         truncated,
-        reason: None,
+        reason,
     })
 }

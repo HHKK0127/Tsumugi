@@ -684,7 +684,7 @@ fn check_critical_path(conn: &Connection, out: &mut Vec<Violation>) -> Result<()
             let connected: i64 = conn.query_row(
                 &format!(
                     "{} SELECT COUNT(*) FROM effective WHERE blocker_id = ?2 AND task_id = ?3",
-                    crate::store::EFFECTIVE_CTE
+                    crate::store::effective_cte(crate::closure::RECOMPUTE_MAX_DEPTH)
                 ),
                 rusqlite::params![pid, from, to],
                 |r| r.get(0),
