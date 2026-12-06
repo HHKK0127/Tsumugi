@@ -81,7 +81,8 @@ enum Command {
     /// List candidate duplicate task pairs (archived included by default).
     #[command(name = "duplicates")]
     Duplicates {
-        /// Only compare live (non-archived) tasks.
+        /// Only compare live (non-archived) tasks. Default: archived is
+        /// included; `--live-only` compares open tasks only.
         #[arg(long)]
         live_only: bool,
         /// Maximum pairs to print (default: all).

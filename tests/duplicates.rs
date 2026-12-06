@@ -119,3 +119,82 @@ fn duplicates_cli_reports_the_total() {
         "{limited}"
     );
 }
+
+// The MCP default must match the CLI: archived tasks are compared unless
+// `live_only=true` is passed explicitly.
+#[test]
+fn find_duplicates_mcp_default_includes_archived() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use tsumugi::models::Status;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let root = dir.path().to_str().unwrap().to_string();
+    let (a, b);
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        a = add(&store, pid, "alpha beta gamma delta");
+        b = add(&store, pid, "alpha beta gamma epsilon");
+        store.set_status(pid, &b, Status::Archived, false).unwrap();
+    }
+
+    let call = |args: serde_json::Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+            .env("TSUMUGI_DB", &db)
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                          "clientInfo":{"name":"t","version":"1"}}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"find_duplicates","arguments":args}})
+        )
+        .unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v.get("id").and_then(|x| x.as_i64()) == Some(2) {
+                    return v["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    let default = call(serde_json::json!({"json": true}));
+    assert!(
+        default.contains(&a) && default.contains(&b),
+        "the default must include the archived member: {default}"
+    );
+
+    let live = call(serde_json::json!({"json": true, "live_only": true}));
+    assert!(
+        !(live.contains(&a) && live.contains(&b)),
+        "live_only=true must exclude the archived pair: {live}"
+    );
+}

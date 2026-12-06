@@ -421,7 +421,8 @@ struct FindDuplicatesArgs {
     /// Maximum pairs to return (default 50).
     #[serde(default)]
     limit: Option<usize>,
-    /// Only compare live (non-archived) tasks (default: include archived).
+    /// Only compare live (non-archived) tasks. Default: archived is included;
+    /// set `live_only=true` to compare open tasks only.
     #[serde(default)]
     live_only: bool,
     #[serde(default)]

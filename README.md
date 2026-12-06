@@ -124,6 +124,7 @@ tsumugi resolve 239   # -> 1
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` の `expected_version` に渡します。`CONFLICT`（`VERSION_CONFLICT`）が返ったら `show` で読み直して再描画し、もう一度適用してください。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
+- `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 
 > **IDの書き方**: 裸の `#NNN` は ai-todo のID空間です。tsumugi のタスクは `t#NNN` と書きます（`show t#87` / `update_task` も受理し、先頭の `t#` を剥がして解決します）。`tmp/re` や ledger など移行前の文書は裸 `#NNN` のまま残します（一括置換しない）。
 

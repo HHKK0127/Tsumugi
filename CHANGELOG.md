@@ -21,6 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A leading `t#` is accepted wherever a task id is taken (`show`, `update_task`,
   …) and stripped before normal resolution; a bare `#87` still resolves to the
   tsumugi task.
+- `find_duplicates` (MCP): the default stays `live_only=false` (archived
+  included), matching the CLI `duplicates`; `tests/duplicates.rs` pins both.
+  The README/backlog now note that title-only similarity false-positives on
+  shared boilerplate.
 
 ## [0.2.1] - 2026-12-06
 

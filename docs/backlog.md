@@ -91,6 +91,7 @@ MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.na
 - **`restore --dry-run` が無い（穴）**: DB レベルの `restore <FILE>` は `--force` のみで、破壊操作なのに「何件戻るか（live/archived/deleted の内訳）」を事前に確認できない。`--dry-run` を足す。※ `restore_task` 側の `count_live`/`count_restorable`（`plan.rs`）はタスク単位の復元で、DB 全体の `restore` とは別物。
 - **A11（古い完了タスクの圧縮）— 優先度を上げる**: ai-todo 移行で done/archived が 176 件増え、実DBが 831KB → 約1MB に膨らんだ（長文ノートが効いている）。古い done/archived の本文/ノートを圧縮（切り詰め、または別テーブルへ退避）して DB の肥大を抑える。
 - **`import_markdown` が CLI に無い（穴）**: MCP ツールのみで、CLI から「`export` → 手編集 → `import_markdown`」の MD ワークフローが使えない。CLI にも `import_markdown`（`--replace`/`--allow-lossy` 付き）を出す。
+- **`duplicates` が定型文で誤検知する**: `load_sim_inputs` がタイトルのみを見ているため、「残点束」「次束」のような共通テンプレートで高い類似度になる（実例: `#99<->#100` 0.83）。定型文の除去か本文比較を検討する。当面は結果を目安として扱い、`docs/todo.md` の vNNN 束が同じかを目視で確認する。
 - **ai-todo importer は `parent_id` を張らない（意図的）**: `scripts/import-ai-todo.py` は `add_task` のみで親子を張らない（元データに階層がほぼ無いため。Oblivion の 223 件でドット付きIDは `#99.1` の1件だけ）。ドット付きIDが現れたら手当てする。実例として `#99.1` は手作業で親（`#99`）を設定した。
 - **`add_task` の重複ガードは正規化タイトルのみ（意図的）**: 同一タイトルは `force=true` で通す（既定で弾くのは意図的）。本文まで比較するには `task_aliases` が正規化タイトルをキーにしているため、スキーマか判定ロジックの作り直しが要る。今回の移行では変えない。
 - **`update_task` に `parent_id` が無い（再親付け不可・穴）**: 既存タスクの親を付け替える手段が無い（`UpdateTaskArgs`／`plan::UpdateRequest` に `parent_id` が無い）。Oblivion の `#99.1` は DB 直接 UPDATE で対応した。`update_task` に `parent_id` を三状態（省略=無変更／`null`=親解除／値=付け替え）で足す。
