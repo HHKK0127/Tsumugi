@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B4-16..18: the reverse dependency closure and dry-run/apply parity.
 
 use std::path::PathBuf;

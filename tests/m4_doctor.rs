@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M4: `doctor` diagnostics, `--fix`, and the M11 doctor integration.
 
 use std::path::{Path, PathBuf};

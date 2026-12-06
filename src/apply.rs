@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Apply a [`crate::plan::Plan`] to the store.
 //!
 //! This lives apart from `plan.rs` on purpose: the planning module stays pure

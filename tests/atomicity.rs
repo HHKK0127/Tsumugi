@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! 段1: multi-id mutations are all-or-nothing (one transaction).
 //!
 //! A mid-batch failure must leave the database and the activity log untouched.

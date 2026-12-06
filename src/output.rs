@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M5 output contract: `--json` / `--jsonl` / `--porcelain`, `--fields`,
 //! `--limit` / `--offset`.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Dry-run plans (M6).
 //!
 //! Every mutating operation is expressed as a `Plan`: a read-only snapshot of

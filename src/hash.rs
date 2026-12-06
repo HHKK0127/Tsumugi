@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A tiny, dependency-free SHA-1 implementation.
 //!
 //! The spec requires `sha1(...)` for source-comment hashes but also forbids new

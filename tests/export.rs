@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Export/import acceptance tests (spec 3.7, conditions 19-39).
 
 use std::path::{Path, PathBuf};

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Duplicate detection: title normalisation and similarity scoring (spec 3.1).
 
 use std::collections::HashSet;

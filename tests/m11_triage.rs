@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M11: signature aggregation, the ledger, triage, and replay.
 
 use std::path::Path;

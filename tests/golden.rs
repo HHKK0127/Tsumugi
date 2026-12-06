@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-43: golden outputs for the eight plan-ified tools.
 //!
 //! Outputs are normalised (timestamps -> `<ts>`, project root -> `<root>`) so

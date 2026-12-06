@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server: this is what OpenCode connects to.
 //!
 //! Every tool returns a Markdown string so the agent can pass the result

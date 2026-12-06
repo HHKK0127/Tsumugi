@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Markdown export in **format 2** and the `import_markdown` bootstrap reader
 //! (spec 3.7). The Markdown file is an output; SQLite is the source of truth.
 

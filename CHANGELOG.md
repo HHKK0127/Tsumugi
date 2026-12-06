@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.1] - Unreleased
 
+- Every Rust source carries an `SPDX-License-Identifier` header; CI runs
+  `cargo deny check licenses` against `deny.toml`.
+
 - `doctor` now creates the export parent directory (`docs/`) when it is missing
   (idempotent) instead of warning forever on a fresh project.
   `EXPORT_PARENT_MISSING` fires only when the directory cannot be created (e.g.

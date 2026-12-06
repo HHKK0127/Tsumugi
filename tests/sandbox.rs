@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! F27: the developer sandbox. Runs only with `--features dev` (a separate CI
 //! job), never in the default `cargo test`.
 #![cfg(feature = "dev")]

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B3: effective (inherited) blockers.
 
 use std::collections::HashMap;

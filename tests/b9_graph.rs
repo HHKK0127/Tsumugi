@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B9: graph rendering, `critical_path --all-projects`, and `TSUMUGI_TOOLS`.
 
 use std::io::Write;

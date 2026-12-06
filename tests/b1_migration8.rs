@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B1: migration 8 rebuilds `tasks` without losing anything.
 
 use std::path::Path;

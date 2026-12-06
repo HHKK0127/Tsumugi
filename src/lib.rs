@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `tsumugi` — a SQLite-backed TODO tracker exposed as an MCP server.
 //!
 //! The crate is organised in small layers:

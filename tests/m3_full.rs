@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M3: `sync --full` as a plan (scan all, cap only new, scope by paths).
 
 use std::path::Path;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B7: force points and their error codes.
 
 use std::io::Write;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The reverse dependency closure used by the blocked/todo recompute.
 //!
 //! A change to a task's status or blocker edges can affect two groups:

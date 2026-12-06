@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M5: the MCP `json: true` output contract.
 
 use std::io::Write;

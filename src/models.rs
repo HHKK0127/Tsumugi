@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Domain types shared across the storage and server layers.
 
 use chrono::{SecondsFormat, Utc};

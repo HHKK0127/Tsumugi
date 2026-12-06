@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B4-18-2: `commit` must apply the plan's closure and never re-derive it.
 //!
 //! **This file must contain exactly one `#[test]`.** It relies on a

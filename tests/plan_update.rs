@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-2 / M6-7: `restore_task` and `update_task` as plans.
 
 use tsumugi::db;

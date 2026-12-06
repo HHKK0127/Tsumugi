@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B4: automatic `blocked`/`todo` transitions.
 //!
 //! Manual blocking (`blocked_manual = 1`) is never auto-cleared; only the

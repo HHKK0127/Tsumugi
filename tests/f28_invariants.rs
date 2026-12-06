@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! F28: database invariants, shared by `doctor --deep` and `sandbox`.
 
 use std::path::{Path, PathBuf};

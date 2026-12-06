@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M5: the output contract (json / jsonl / porcelain, fields, paging).
 
 use serde_json::Value;

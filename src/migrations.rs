@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Schema migrations driven by SQLite's `PRAGMA user_version`.
 //!
 //! Each migration runs in its own `BEGIN IMMEDIATE` transaction. Most are plain

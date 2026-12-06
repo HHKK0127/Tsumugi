@@ -61,6 +61,11 @@ jobs:
           done < /tmp/tracked.z
           [ "$found" -eq 0 ] || exit 1
           echo "repository hygiene ok"
+      - name: Licenses
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          command-arguments: licenses
 
   # F27: the developer sandbox, kept out of the main test job so its runtime
   # stays predictable. Short scenario set on every PR.

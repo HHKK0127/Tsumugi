@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6 gate: dry-run purity, plan/render source invariants, and supplements.
 
 use std::path::Path;

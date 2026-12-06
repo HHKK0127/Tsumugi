@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! SQLite connection management.
 //!
 //! A single database stores every project, separated by `project_id`, so each

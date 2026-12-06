@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Minimal ULID generator (no extra dependency).
 //!
 //! 26 Crockford-base32 characters: a 48-bit millisecond timestamp followed by

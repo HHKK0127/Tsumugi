@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scan source files for `TODO`/`FIXME`-style comment tags.
 //!
 //! Existing comments become first-class tasks. The scanner is deliberately

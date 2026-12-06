@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-12..M6-17: `sync_comments` as a plan, and its dry-run behaviour.
 
 use std::path::Path;

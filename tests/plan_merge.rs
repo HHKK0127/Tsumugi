@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-35..M6-40: `import_comments` and `merge_tasks` as plans.
 
 use std::path::Path;

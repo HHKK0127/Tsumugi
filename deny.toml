@@ -1,0 +1,11 @@
+# cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/).
+#
+# `cargo deny check licenses` must fail on any dependency license outside this
+# list. If a dependency is flagged, report it rather than widening the list.
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Similarity thresholds are validated against the fixture corpus (spec 5).
 
 use serde::Deserialize;

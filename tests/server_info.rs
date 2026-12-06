@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A: the MCP `initialize` handshake advertises the product name and version.
 
 use std::io::Write;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! One-time migration from a previous `opencode-todo` installation.
 //!
 //! The database and config paths changed with the rename to `tsumugi`, so the

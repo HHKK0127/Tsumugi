@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Integration tests that exercise the store, migrations and scanner.
 
 use std::path::Path;

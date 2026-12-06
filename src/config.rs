@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Filesystem locations and user configuration.
 //!
 //! Paths honour ``XDG_DATA_HOME`` / ``XDG_CONFIG_HOME`` (and the

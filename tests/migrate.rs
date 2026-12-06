@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M1 acceptance tests: pre-migration snapshot, failure recovery, backup/restore.
 
 use std::path::{Path, PathBuf};

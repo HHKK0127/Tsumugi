@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B6: the four-tier ready order, `why`, defer inheritance and `unblocks`.
 
 use std::io::Write;

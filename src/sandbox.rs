@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! F27 — the developer sandbox (`sandbox run`, `sandbox replay`).
 //!
 //! A sandbox is a throwaway copy of the database plus a set of fixed scenarios

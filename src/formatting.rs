@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Render tasks as Markdown that an agent (and a human) can read at a glance.
 
 use crate::models::Task;

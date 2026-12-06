@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B9: dependency-graph rendering (mermaid / dot).
 //!
 //! The node set and edges are computed in [`crate::store`]; this module is

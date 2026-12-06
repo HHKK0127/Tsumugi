@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `hook_install` (spec 3.2).
 //!
 //! Installs a `pre-commit` hook that keeps `docs/todo.md` in sync. Commands use

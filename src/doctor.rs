@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M4 `doctor`: read-only diagnostics, with an opt-in, minimal `--fix`.
 //!
 //! Diagnostics are a plain vector (not a `Plan`): the checks only read, with a

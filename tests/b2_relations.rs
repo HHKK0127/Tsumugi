@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B2: relations model (`blocks` / `relates` / `supersedes`).
 //!
 //! Per the B2 scope these tests assert relation rows and validation errors

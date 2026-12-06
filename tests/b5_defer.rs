@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! B5: `defer_until`, effective manual blocking in `ready`, `include_deferred`
 //! and `include_parents`.
 

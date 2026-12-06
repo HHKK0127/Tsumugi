@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Entry point: migrate legacy data, then either run the MCP server or a CLI
 //! subcommand (`sync`, `auto_archive`, `export`, `export-path`).
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! All task read/write operations, backed by a shared SQLite connection.
 //!
 //! Writes run inside `BEGIN IMMEDIATE` transactions so that read-modify-write

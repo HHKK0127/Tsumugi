@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pre-migration snapshots, failure recovery, and manual backup/restore (M1).
 //!
 //! A migration that fails must leave the database exactly as it was. Before

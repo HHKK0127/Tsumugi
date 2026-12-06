@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Database invariants (spec F28).
 //!
 //! Each check is read-only and returns the offending rows. `run_all` is shared

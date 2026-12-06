@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-8, M6-23..M6-26: `delete_task` / `purge` as plans.
 
 use tsumugi::db;

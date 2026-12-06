@@ -19,6 +19,15 @@ crates.io には publish しない（`publish = false`）。配布は git のタ
 5. **`README.md` のインストール手順の `--tag` を新バージョンへ更新する**（忘れると README が古い版を入れ続ける）。
 6. 破壊的な名前空間変更を伴う版のみ、クライアント設定（`~/.config/opencode/opencode.jsonc`）の旧キーを削除する。
 
+### ライセンス配布（2026-12-06 着手）
+
+1. **SPDX ヘッダ＋`deny.toml`＋CI 検査** ✅ — 全 `.rs` の1行目に `// SPDX-License-Identifier: MIT OR Apache-2.0`。`tests/spdx.rs` が自己検証（`ignore` で `src/`・`tests/` を走査、`build.rs` も対象）。CI の `test` ジョブに `cargo deny check licenses`（`EmbarkStudios/cargo-deny-action`）。許可外ライセンスが出たら**リストを広げず報告**する。
+2. **リリース成果物への同梱** — `about.toml` ＋ `THIRD-PARTY-LICENSES.md`、Release アセットに `LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点。
+3. **README の `--tag` を機械的に担保** — `tests/readme_tag.rs` が `--tag vX.Y.Z` == `CARGO_PKG_VERSION` を検証。
+4. **crates.io 公開** — `publish = false` を外し、`[lib]` 明示・`exclude` 追加・README を `cargo install tsumugi` 主に。`cargo publish --dry-run` まで。
+
+`rusqlite` を `optional` にするかは公開後に単独で検討する（feature 分岐がツール層に波及するため）。
+
 - M1（移行前バックアップ）✅ / M6（dry-run 統一・8ツール）✅
 - M3（`sync --full`）✅ / M4（`doctor`）✅ / M2（フック flock）✅ / M5（出力契約）✅
 - M10（エラーログ）✅ / M11（トリアージ・再発防止）✅

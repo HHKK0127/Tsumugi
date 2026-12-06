@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Resolve which project the current session belongs to.
 //!
 //! Resolving the project root automatically prevents the "home split": an agent

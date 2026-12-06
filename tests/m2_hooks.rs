@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M2: the pre-commit hook serializes with flock.
 
 use std::path::Path;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared operations used by both the MCP tools and the CLI.
 
 use std::path::{Path, PathBuf};

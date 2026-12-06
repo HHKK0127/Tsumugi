@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `git diff` execution and unified-diff parsing for `sync_comments` (spec 3.2).
 //!
 //! Parsing is deliberately narrow: it only cares about `+`/`-` lines that look

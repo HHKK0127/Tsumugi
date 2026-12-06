@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Persistent error log (M10).
 //!
 //! Failures are recorded to a JSONL file, never to the database: the DB itself

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M10: the persistent error log.
 
 use std::io::Write;

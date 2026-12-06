@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-43 (coverage holes): behaviours that could have shifted in the plan
 //! refactor but had no test. One per tool, per the gate checklist.
 
