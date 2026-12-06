@@ -35,6 +35,11 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --all-targets
+      - name: Package
+        # publish = false disables `cargo publish`, but `cargo package` still
+        # verifies metadata, that README is bundled, and that the packaged tree
+        # builds. Keep that coverage.
+        run: cargo package --locked
       - name: Repository hygiene
         run: |
           set -euo pipefail
