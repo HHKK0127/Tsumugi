@@ -561,6 +561,9 @@ pub struct UpdateRequest {
     pub relates_remove: Vec<String>,
     /// Archive this target as superseded by the task.
     pub supersedes: Option<String>,
+    /// Three-state defer: `None` = leave, `Some(None)` = clear,
+    /// `Some(Some(ts))` = set (UTC `YYYY-MM-DDTHH:MM:SSZ`).
+    pub defer_until: Option<Option<String>>,
     pub expected_version: Option<i64>,
     /// Allow starting a blocked task (same guard as `start_task`).
     pub force: bool,
@@ -728,6 +731,35 @@ pub fn update(
     }
     if effective.assignee == current.assignee {
         effective.assignee = None;
+    }
+    // Three-state defer: validate, then keep only a real change.
+    match &effective.defer_until {
+        Some(Some(value)) => {
+            let value =
+                crate::models::parse_defer_until(value).map_err(|e| anyhow!("error: {e}"))?;
+            if current.defer_until.as_deref() == Some(value.as_str()) {
+                effective.defer_until = None;
+            } else {
+                changes.push(FieldChange {
+                    field: "defer_until".to_string(),
+                    old: current.defer_until.clone(),
+                    new: Some(value.clone()),
+                });
+                effective.defer_until = Some(Some(value));
+            }
+        }
+        Some(None) => {
+            if current.defer_until.is_some() {
+                changes.push(FieldChange {
+                    field: "defer_until".to_string(),
+                    old: current.defer_until.clone(),
+                    new: None,
+                });
+            } else {
+                effective.defer_until = None;
+            }
+        }
+        None => {}
     }
 
     // Superseding an in_progress task is allowed but flagged; blockers of the

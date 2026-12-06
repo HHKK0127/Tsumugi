@@ -843,16 +843,20 @@ fn run_doctor(
             } else {
                 for v in &violations {
                     println!(
-                        "error {} (project {}): {} [repro: {}]",
-                        v.check, v.project_id, v.detail, v.reproduce
+                        "{} {} (project {}): {} [repro: {}]",
+                        v.severity.as_str(),
+                        v.check,
+                        v.project_id,
+                        v.detail,
+                        v.reproduce
                     );
                 }
-                println!("{} invariant violation(s)", violations.len());
+                println!("{} invariant finding(s)", violations.len());
             }
         } else {
             for v in &violations {
                 let record = output::record(vec![
-                    ("level", serde_json::Value::from("error")),
+                    ("level", serde_json::Value::from(v.severity.as_str())),
                     ("code", serde_json::Value::from(v.check)),
                     ("message", serde_json::Value::from(v.detail.clone())),
                     (
@@ -868,7 +872,10 @@ fn run_doctor(
         }
     }
 
-    if tsumugi::doctor::has_error(&diagnostics) || !violations.is_empty() {
+    let invariant_error = violations
+        .iter()
+        .any(|v| v.severity == tsumugi::invariants::Severity::Error);
+    if tsumugi::doctor::has_error(&diagnostics) || invariant_error {
         std::process::exit(1);
     }
     Ok(())

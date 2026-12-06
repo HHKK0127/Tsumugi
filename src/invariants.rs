@@ -26,6 +26,15 @@ pub struct Violation {
     pub detail: String,
     /// A command that reproduces (or repairs) the broken state.
     pub reproduce: &'static str,
+    /// Errors fail `doctor --deep`; warnings are reported but do not.
+    pub severity: Severity,
+}
+
+/// How seriously a violation is treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warn,
 }
 
 impl Violation {
@@ -35,6 +44,23 @@ impl Violation {
             project_id,
             detail,
             reproduce,
+            severity: Severity::Error,
+        }
+    }
+
+    fn warn(check: &'static str, project_id: i64, detail: String, reproduce: &'static str) -> Self {
+        Self {
+            severity: Severity::Warn,
+            ..Self::new(check, project_id, detail, reproduce)
+        }
+    }
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warn => "warn",
         }
     }
 }
@@ -173,6 +199,15 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
         "delete or rename one of the colliding views",
     )?;
     check_saved_views_runnable(conn, &mut out)?;
+    check_defer_format(conn, &mut out)?;
+    collect_warn(
+        conn,
+        &mut out,
+        "DEFER_ON_DELETED",
+        "SELECT project_id, id FROM tasks
+          WHERE deleted_at IS NOT NULL AND defer_until IS NOT NULL",
+        "clear defer_until on the deleted row (it has no effect)",
+    )?;
     collect(
         conn,
         &mut out,
@@ -211,6 +246,28 @@ fn collect(
     sql: &str,
     reproduce: &'static str,
 ) -> Result<()> {
+    collect_with(conn, out, check, sql, reproduce, false)
+}
+
+/// Like [`collect`], but reported as a warning.
+fn collect_warn(
+    conn: &Connection,
+    out: &mut Vec<Violation>,
+    check: &'static str,
+    sql: &str,
+    reproduce: &'static str,
+) -> Result<()> {
+    collect_with(conn, out, check, sql, reproduce, true)
+}
+
+fn collect_with(
+    conn: &Connection,
+    out: &mut Vec<Violation>,
+    check: &'static str,
+    sql: &str,
+    reproduce: &'static str,
+    warn: bool,
+) -> Result<()> {
     let found = rows(conn, sql)?;
     if !found.is_empty() {
         let sample = found
@@ -225,12 +282,38 @@ fn collect(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        out.push(Violation::new(
-            check,
-            found[0].0,
-            format!("{} row(s): {sample}", found.len()),
-            reproduce,
-        ));
+        let detail = format!("{} row(s): {sample}", found.len());
+        out.push(if warn {
+            Violation::warn(check, found[0].0, detail, reproduce)
+        } else {
+            Violation::new(check, found[0].0, detail, reproduce)
+        });
+    }
+    Ok(())
+}
+
+/// `defer_until` values that are not strict UTC `YYYY-MM-DDTHH:MM:SSZ`.
+fn check_defer_format(conn: &Connection, out: &mut Vec<Violation>) -> Result<()> {
+    let mut stmt = conn
+        .prepare("SELECT project_id, id, defer_until FROM tasks WHERE defer_until IS NOT NULL")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (pid, id, value) in rows {
+        if crate::models::parse_defer_until(&value).is_err() {
+            out.push(Violation::new(
+                "DEFER_FORMAT",
+                pid,
+                format!("#{id}: {value:?} is not YYYY-MM-DDTHH:MM:SSZ"),
+                "clear or re-set the defer_until value",
+            ));
+        }
     }
     Ok(())
 }

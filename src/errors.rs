@@ -43,6 +43,7 @@ pub enum ErrorCode {
     NotFound,
     Validation,
     Duplicate,
+    InvalidTimestamp,
     Sql,
     Io,
     Panic,
@@ -58,6 +59,7 @@ impl ErrorCode {
             ErrorCode::NotFound => "NOT_FOUND",
             ErrorCode::Validation => "VALIDATION",
             ErrorCode::Duplicate => "DUPLICATE",
+            ErrorCode::InvalidTimestamp => "INVALID_TIMESTAMP",
             ErrorCode::Sql => "SQL",
             ErrorCode::Io => "IO",
             ErrorCode::Panic => "PANIC",
@@ -74,6 +76,7 @@ impl ErrorCode {
             "NOT_FOUND" => ErrorCode::NotFound,
             "VALIDATION" => ErrorCode::Validation,
             "DUPLICATE" => ErrorCode::Duplicate,
+            "INVALID_TIMESTAMP" => ErrorCode::InvalidTimestamp,
             "SQL" => ErrorCode::Sql,
             "IO" => ErrorCode::Io,
             "PANIC" => ErrorCode::Panic,
@@ -95,6 +98,8 @@ impl ErrorCode {
             ErrorCode::NotFound
         } else if m.contains("already exists") || m.contains("duplicate") {
             ErrorCode::Duplicate
+        } else if m.contains("invalid timestamp") {
+            ErrorCode::InvalidTimestamp
         } else if m.contains("unknown status")
             || m.contains("unknown priority")
             || m.contains("invalid")

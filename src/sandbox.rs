@@ -277,7 +277,12 @@ pub struct DbCheck {
 
 impl DbCheck {
     pub fn is_clean(&self) -> bool {
-        self.integrity.is_empty() && self.foreign_keys.is_empty() && self.violations.is_empty()
+        self.integrity.is_empty()
+            && self.foreign_keys.is_empty()
+            && !self
+                .violations
+                .iter()
+                .any(|v| v.severity == invariants::Severity::Error)
     }
 
     pub fn summary(&self) -> String {
@@ -678,6 +683,23 @@ pub fn scenarios() -> Vec<Scenario> {
                 add("parent"),
                 Step::tool("add_subtask", json!({ "parent_id": "1", "title": "child" })),
                 Step::read("list_tasks", json!({})),
+            ],
+        ),
+        Scenario::new(
+            "defer",
+            true,
+            vec![
+                add("d"),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "1", "defer_until": "9999-12-31T23:59:59Z" }),
+                ),
+                Step::read("ready", json!({})),
+                Step::tool(
+                    "update_task",
+                    json!({ "task_id": "1", "defer_until": null }),
+                ),
+                Step::read("ready", json!({})),
             ],
         ),
     ];

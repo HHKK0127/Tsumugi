@@ -202,12 +202,19 @@ struct StartTaskArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ReadyArgs {
-    /// Maximum tasks to return (default 20).
+    /// Maximum tasks to return (default 20). Applies to the ready body only.
     #[serde(default)]
     limit: Option<usize>,
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
+    /// Include deferred tasks (and mark them with `deferred: true`).
+    #[serde(default)]
+    include_deferred: bool,
+    /// Also return the ancestor chain of the ready tasks as context rows
+    /// (`context_only: true`); context is not counted as ready and not limited.
+    #[serde(default)]
+    include_parents: bool,
     #[serde(default)]
     project: Option<String>,
 }
@@ -291,8 +298,22 @@ struct UpdateTaskArgs {
     /// Archive this task as superseded by the one being updated.
     #[serde(default)]
     supersedes: Option<String>,
+    /// Defer until this UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Omit to leave
+    /// unchanged, pass `null` to clear, or a value to set.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<String>")]
+    defer_until: Option<Option<String>>,
     #[serde(default)]
     project: Option<String>,
+}
+
+/// Deserialize a three-state optional field: absent (default `None`), `null`
+/// (`Some(None)`), or a value (`Some(Some(v))`).
+fn double_option<'de, D>(de: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -899,6 +920,7 @@ impl TodoServer {
             relates_add: args.relates_add.unwrap_or_default(),
             relates_remove: args.relates_remove.unwrap_or_default(),
             supersedes: args.supersedes,
+            defer_until: args.defer_until,
             expected_version: args.expected_version,
             force: args.force.unwrap_or(false),
         };
@@ -1402,31 +1424,92 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(20);
-        // Fetch everything so `total` is the real count; the default path then
-        // takes the first `limit` (identical to before).
+        // Fetch everything so `total` is the real ready count; `limit` then
+        // applies to the ready body only (never to context).
         let all = self
             .store
-            .ready_tasks(project_id, usize::MAX)
+            .ready_rows(project_id, usize::MAX, args.include_deferred)
             .map_err(internal)?;
-        if args.json {
-            let records: Vec<crate::output::Record> = all.iter().map(task_record).collect();
-            let (slice, total, truncated) = crate::output::paginate(records, Some(limit), None);
-            return text_result(crate::output::render(
-                crate::output::Mode::Json,
-                &slice,
-                total,
-                truncated,
-                &[],
-            ));
+        let ready_count = all.len();
+        let truncated = ready_count > limit;
+        let body: Vec<crate::store::ReadyRow> = all.into_iter().take(limit).collect();
+
+        // `--include-parents`: the ancestor chain of the returned body, deduped
+        // and sorted by id_sort. Ancestors are emitted even if blocked.
+        let mut context: Vec<crate::models::Task> = Vec::new();
+        if args.include_parents {
+            use std::collections::HashSet;
+            let body_ids: HashSet<&str> = body.iter().map(|r| r.task.id.as_str()).collect();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut ids: Vec<String> = Vec::new();
+            for row in &body {
+                for aid in self
+                    .store
+                    .ancestor_ids(project_id, &row.task.id)
+                    .map_err(internal)?
+                {
+                    if !body_ids.contains(aid.as_str()) && seen.insert(aid.clone()) {
+                        ids.push(aid);
+                    }
+                }
+            }
+            for id in ids {
+                if let Some(task) = self.store.get_task(project_id, &id).map_err(internal)? {
+                    context.push(task);
+                }
+            }
+            context.sort_by(|a, b| a.id_sort.cmp(&b.id_sort).then_with(|| a.id.cmp(&b.id)));
         }
-        let tasks: Vec<_> = all.into_iter().take(limit).collect();
-        if tasks.is_empty() {
+        let context_count = context.len();
+
+        if args.json {
+            let mut records: Vec<crate::output::Record> = Vec::new();
+            for task in &context {
+                records.push(ready_record(task, true, args.include_deferred, false));
+            }
+            for row in &body {
+                records.push(ready_record(
+                    &row.task,
+                    false,
+                    args.include_deferred,
+                    row.deferred,
+                ));
+            }
+            let mut root_obj = serde_json::Map::new();
+            root_obj.insert(
+                "v".to_string(),
+                serde_json::Value::from(crate::output::VERSION),
+            );
+            root_obj.insert("total".to_string(), serde_json::Value::from(ready_count));
+            root_obj.insert("truncated".to_string(), serde_json::Value::Bool(truncated));
+            if args.include_parents {
+                root_obj.insert(
+                    "context_count".to_string(),
+                    serde_json::Value::from(context_count),
+                );
+            }
+            root_obj.insert(
+                "records".to_string(),
+                serde_json::Value::Array(
+                    records.into_iter().map(serde_json::Value::Object).collect(),
+                ),
+            );
+            return text_result(serde_json::Value::Object(root_obj).to_string());
+        }
+
+        if body.is_empty() && context.is_empty() {
             return text_result(format!("Nothing ready in `{root}`."));
         }
-        text_result(format!(
-            "## Ready in `{root}`\n\n{}",
-            formatting::render_tree(&tasks, None)
-        ))
+        let mut out = format!("## Ready in `{root}`\n\n");
+        for task in &context {
+            out.push_str(&format!("- context: `#{}` {}\n", task.id, task.title));
+        }
+        if !context.is_empty() {
+            out.push('\n');
+        }
+        let tasks: Vec<crate::models::Task> = body.into_iter().map(|row| row.task).collect();
+        out.push_str(&formatting::render_tree(&tasks, None));
+        text_result(out)
     }
 
     #[tool(description = "Show task counts by status, priority and tag.")]
@@ -1733,6 +1816,25 @@ fn task_record(task: &crate::models::Task) -> crate::output::Record {
         ),
         ("version", Value::from(task.version)),
     ])
+}
+
+/// A `ready` row: the task record plus optional `deferred` / `context_only`
+/// markers. Without the markers it is byte-identical to `task_record`.
+fn ready_record(
+    task: &crate::models::Task,
+    context_only: bool,
+    with_deferred: bool,
+    deferred: bool,
+) -> crate::output::Record {
+    use serde_json::Value;
+    let mut record = task_record(task);
+    if with_deferred {
+        record.insert("deferred".to_string(), Value::from(deferred));
+    }
+    if context_only {
+        record.insert("context_only".to_string(), Value::from(true));
+    }
+    record
 }
 
 /// A `stats` row: one `(dimension, key, count)`.

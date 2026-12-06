@@ -18,6 +18,29 @@ pub fn utc_now() -> chrono::DateTime<Utc> {
     Utc::now()
 }
 
+/// Validate a `defer_until` value: strict UTC `YYYY-MM-DDTHH:MM:SSZ` (no
+/// offsets, no local time, year ≤ 9999) and a real calendar date. Returns the
+/// normalised string or a message for the `INVALID_TIMESTAMP` error.
+pub fn parse_defer_until(value: &str) -> Result<String, String> {
+    let v = value.trim();
+    let shaped = v.len() == 20
+        && v.ends_with('Z')
+        && v.as_bytes()[4] == b'-'
+        && v.as_bytes()[7] == b'-'
+        && v.as_bytes()[10] == b'T'
+        && v.as_bytes()[13] == b':'
+        && v.as_bytes()[16] == b':'
+        && v.as_bytes()[..4].iter().all(u8::is_ascii_digit);
+    if !shaped {
+        return Err(format!(
+            "invalid timestamp: {value:?} (expected UTC YYYY-MM-DDTHH:MM:SSZ)"
+        ));
+    }
+    chrono::NaiveDateTime::parse_from_str(v, "%Y-%m-%dT%H:%M:%SZ")
+        .map_err(|_| format!("invalid timestamp: {value:?} (not a real UTC date/time)"))?;
+    Ok(v.to_string())
+}
+
 /// Lifecycle state of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -168,6 +191,9 @@ pub struct Task {
     /// Why an archived task was archived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_reason: Option<String>,
+    /// When the task becomes ready again (UTC `YYYY-MM-DDTHH:MM:SSZ`), if set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defer_until: Option<String>,
     /// Soft-delete marker; `None` means the task is live.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<String>,

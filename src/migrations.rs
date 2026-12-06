@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
 
 /// The schema version this build expects after migration.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// v1 — the initial schema. Every statement is `IF NOT EXISTS`, so this is
 /// idempotent on databases created before `user_version` was tracked.
@@ -174,6 +174,15 @@ ALTER TABLE tasks ADD COLUMN blocked_manual INTEGER NOT NULL DEFAULT 0;
 UPDATE tasks SET blocked_manual = 1 WHERE status = 'blocked';
 "#;
 
+/// v10 — make `idx_tasks_defer` partial on live rows so `ready`'s
+/// `defer_until <= :now` branch can use it (the old predicate only said
+/// `defer_until IS NOT NULL`, which the query cannot imply).
+const V10: &str = r#"
+DROP INDEX IF EXISTS idx_tasks_defer;
+CREATE INDEX IF NOT EXISTS idx_tasks_defer ON tasks(project_id, defer_until)
+    WHERE defer_until IS NOT NULL AND deleted_at IS NULL;
+"#;
+
 /// A single migration step.
 pub enum Migration {
     /// One or more `;`-separated statements, run in a transaction.
@@ -193,6 +202,7 @@ pub const MIGRATIONS: &[(u32, Migration)] = &[
     (7, Migration::Sql(V7)),
     (8, Migration::Rebuild(migrate_v8)),
     (9, Migration::Sql(V9)),
+    (10, Migration::Sql(V10)),
 ];
 
 /// Zero-pad every `.`-separated segment of *id* to six digits.
