@@ -2316,6 +2316,78 @@ impl Store {
         Ok(pairs)
     }
 
+    /// Open tasks (or the given statuses) with the `ready` four-tier order and
+    /// the effective `blocked` flag (own + ancestor-inherited blockers/manual).
+    pub fn list_rows(
+        &self,
+        project_id: i64,
+        statuses: &[String],
+        now: &str,
+    ) -> Result<Vec<ListRow>> {
+        let conn = self.lock();
+        let sql = list_sql(statuses.len());
+        let mut bound: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(project_id), Box::new(now.to_string())];
+        for status in statuses {
+            bound.push(Box::new(status.clone()));
+        }
+        let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
+        let mut out = {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(refs.as_slice(), |r| {
+                Ok(ListRow {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    status: r.get(2)?,
+                    priority: r.get(3)?,
+                    version: r.get(4)?,
+                    blocked: r.get::<_, i64>(5)? != 0,
+                    tags: Vec::new(),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for row in out.iter_mut() {
+            row.tags = fetch_tags(&conn, project_id, &row.id)?;
+        }
+        Ok(out)
+    }
+
+    /// The `ai-todo:#<id>` marker in a task's first note, if any (for
+    /// `list --with-source-ref`).
+    pub fn source_ref(&self, project_id: i64, task_id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        let body: Option<String> = conn
+            .query_row(
+                "SELECT body FROM notes WHERE project_id = ?1 AND task_id = ?2 ORDER BY id LIMIT 1",
+                params![project_id, task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(body.as_deref().and_then(extract_source_ref))
+    }
+
+    /// `EXPLAIN QUERY PLAN` for the `list` query (proves index use).
+    pub fn list_query_plan(
+        &self,
+        project_id: i64,
+        statuses: &[String],
+        now: &str,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", list_sql(statuses.len())))?;
+        let mut bound: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(project_id), Box::new(now.to_string())];
+        for status in statuses {
+            bound.push(Box::new(status.clone()));
+        }
+        let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
+        let rows = stmt
+            .query_map(refs.as_slice(), |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Read-only: validate a merge and capture everything `commit` will need.
     ///
     /// Capturing `merged_from_*` here (not at commit) prevents saving `'merged'`
@@ -3380,6 +3452,59 @@ fn collect_counts(
         out.insert(key, count);
     }
     Ok(out)
+}
+
+/// The `list` query (the `ready` four-tier order over a status filter, with
+/// the effective `blocked` flag).
+fn list_sql(status_count: usize) -> String {
+    let placeholders = (0..status_count)
+        .map(|i| format!("?{}", i + 3))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{cte}
+         SELECT t.id, t.title, t.status, t.priority, t.version,
+                (EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = t.id)
+                 OR EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = t.id)) AS blocked
+           FROM tasks t
+           LEFT JOIN dep_rank r ON r.task_id = t.id
+           LEFT JOIN eff e ON e.task_id = t.id
+          WHERE t.project_id = ?1 AND t.deleted_at IS NULL
+            AND t.status IN ({placeholders})
+          ORDER BY COALESCE(r.depth, -1),
+                   (e.eff_defer IS NULL),
+                   e.eff_defer,
+                   CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                                   WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,
+                   t.id_sort",
+        cte = ready_cte()
+    )
+}
+
+/// One row of the `list` output.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListRow {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub tags: Vec<String>,
+    pub blocked: bool,
+    pub version: i64,
+}
+
+/// Pull `ai-todo:#<id>` from the head of a note body.
+fn extract_source_ref(body: &str) -> Option<String> {
+    let rest = body.trim_start().strip_prefix("ai-todo:#")?;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if id.is_empty() {
+        None
+    } else {
+        Some(format!("ai-todo:#{id}"))
+    }
 }
 
 fn fetch_tags(conn: &Connection, project_id: i64, task_id: &str) -> Result<Vec<String>> {

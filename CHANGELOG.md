@@ -10,6 +10,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   printed rows); the output ends with the exact total, `N pairs (all)` or
   `N pairs (limited from M)`. The threshold comparison is pinned as inclusive
   (`>=`) by `tests/duplicates.rs`.
+- `list` (CLI): a read-only JSON snapshot of open tasks (`--all`, `--status`)
+  with the effective `blocked` flag, the `ready` four-tier order, `--max-title`,
+  `--with-source-ref`, `--format plain`, and a deterministic `--etag`.
 
 ## [0.2.1] - 2026-12-06
 

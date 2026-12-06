@@ -88,6 +88,28 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// List open tasks as a JSON snapshot (read-only; for plugins/polling).
+    #[command(name = "list")]
+    List {
+        /// Include every status (done/archived too).
+        #[arg(long)]
+        all: bool,
+        /// Comma-separated statuses (default: todo,in_progress).
+        #[arg(long)]
+        status: Option<String>,
+        /// Truncate titles to this many characters (default 120; 0 = unlimited).
+        #[arg(long)]
+        max_title: Option<usize>,
+        /// Output format: "json" (default) or "plain" (`#id<TAB>status<TAB>title`).
+        #[arg(long)]
+        format: Option<String>,
+        /// Print {"unchanged":true} when the snapshot matches this etag.
+        #[arg(long)]
+        etag: Option<String>,
+        /// Add source_ref (the `ai-todo:#<id>` marker) from each first note.
+        #[arg(long)]
+        with_source_ref: bool,
+    },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
     Migrate,
@@ -465,6 +487,107 @@ fn run_command(
                     println!("{total} pairs (all)");
                 }
             }
+        }
+        Command::List {
+            all,
+            status,
+            max_title,
+            format,
+            etag,
+            with_source_ref,
+        } => {
+            let (store, _config, root, project_id) = open(root_override, db_path)?;
+            let format = format.as_deref().unwrap_or("json");
+            if format != "json" && format != "plain" {
+                eprintln!("error: VALIDATION: unknown format {format:?} (use json or plain)");
+                std::process::exit(2);
+            }
+            let statuses: Vec<String> = if all {
+                ["todo", "in_progress", "blocked", "done", "archived"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            } else if let Some(spec) = &status {
+                let mut out = Vec::new();
+                for part in spec.split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    match tsumugi::models::Status::parse(part) {
+                        Ok(s) => out.push(s.as_str().to_string()),
+                        Err(_) => {
+                            eprintln!("error: INVALID_STATUS: {part:?}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                out
+            } else {
+                vec!["todo".to_string(), "in_progress".to_string()]
+            };
+
+            let now = tsumugi::models::now_iso();
+            let rows = store.list_rows(project_id, &statuses, &now)?;
+
+            // Deterministic etag: project + filter + the full rows (no time,
+            // no randomness, no process state). `--max-title` is display-only.
+            let canonical = format!(
+                "{}\u{1f}{}\u{1f}{}",
+                root.display(),
+                statuses.join(","),
+                serde_json::to_string(&rows).unwrap_or_default()
+            );
+            let computed = tsumugi::hash::sha256_hex(canonical.as_bytes());
+            if etag.as_deref() == Some(computed.as_str()) {
+                println!("{{\"unchanged\":true}}");
+                return Ok(());
+            }
+
+            let max = max_title.unwrap_or(120);
+            let truncate = |t: &str| -> String {
+                if max == 0 || t.chars().count() <= max {
+                    t.to_string()
+                } else {
+                    t.chars().take(max).collect()
+                }
+            };
+
+            if format == "plain" {
+                for r in &rows {
+                    let title = truncate(&r.title).replace(['\t', '\n', '\r'], " ");
+                    println!("#{}\t{}\t{}", r.id, r.status, title);
+                }
+                return Ok(());
+            }
+
+            let tasks: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
+                    let mut obj = serde_json::json!({
+                        "id": r.id,
+                        "title": truncate(&r.title),
+                        "status": r.status,
+                        "priority": r.priority,
+                        "tags": r.tags,
+                        "blocked": r.blocked,
+                        "version": r.version,
+                    });
+                    if with_source_ref {
+                        if let Ok(Some(source_ref)) = store.source_ref(project_id, &r.id) {
+                            obj["source_ref"] = serde_json::Value::from(source_ref);
+                        }
+                    }
+                    obj
+                })
+                .collect();
+            let envelope = serde_json::json!({
+                "project": root.display().to_string(),
+                "total": tasks.len(),
+                "etag": computed,
+                "tasks": tasks,
+            });
+            println!("{}", serde_json::to_string(&envelope)?);
         }
         Command::Migrate => {
             // ensure_current already ran at startup.
