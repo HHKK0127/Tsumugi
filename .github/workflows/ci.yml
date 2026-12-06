@@ -35,8 +35,27 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --all-targets
-      - name: Publish dry-run
-        run: cargo publish --locked --dry-run
+      - name: Repository hygiene
+        run: |
+          set -euo pipefail
+          # Distribution is `cargo install --git` (a full clone), not a crate
+          # upload, so guard the tracked tree instead of the package list:
+          # no databases/logs, and nothing over 1 MiB.
+          if git ls-files | grep -Eq '\.(db|db-wal|db-shm|log)$'; then
+            echo "tracked database/log files:"
+            git ls-files | grep -E '\.(db|db-wal|db-shm|log)$'
+            exit 1
+          fi
+          git ls-files -z > /tmp/tracked.z
+          found=0
+          while IFS= read -r -d '' f; do
+            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1048576 ]; then
+              echo "over 1 MiB: $f ($(stat -c%s "$f") bytes)"
+              found=1
+            fi
+          done < /tmp/tracked.z
+          [ "$found" -eq 0 ] || exit 1
+          echo "repository hygiene ok"
 
   # F27: the developer sandbox, kept out of the main test job so its runtime
   # stays predictable. Short scenario set on every PR.
