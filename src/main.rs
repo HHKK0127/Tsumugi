@@ -686,6 +686,15 @@ fn run_command(
                 eprintln!("error: VALIDATION: unknown format {format:?} (use json or plain)");
                 std::process::exit(2);
             }
+            // `--all` already means every status; combining it with `--status`
+            // silently dropped the explicit filter before. Refuse instead.
+            if all && status.is_some() {
+                eprintln!(
+                    "error: OUTPUT_MODE_CONFLICT: --all and --status cannot be combined; \
+                     remove --all or remove --status (--all を外すか --status を外してください)"
+                );
+                std::process::exit(2);
+            }
             let statuses: Vec<String> = if all {
                 ["todo", "in_progress", "blocked", "done", "archived"]
                     .iter()
