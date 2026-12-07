@@ -6,6 +6,7 @@
 
 Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 の閉包完全化を含む）、F27/F28 まで実装済み。名前空間は `tsumugi`（旧 `todo` は 0.2.0 で廃止）。
 
+- **0.2.2 リリース済み（2026-12-07）**: crates.io 公開（`tsumugi 0.2.2`、max_stable）・`v0.2.2` タグ（`6474a96`）・GitHub Release。内容は `list` / `show` / `resolve` / `start_task` / `complete_task` / `archive_task` / `unarchive_task` / `add_task` / `add_note` の CLI、`list --ready` / `--tag`、`export --notes`、`display_id`、`t#` 接頭辞とゼロ埋めIDの受理、Broken pipe の正常終了。**`get_active_tasks` のタイトルが既定120文字に切り詰め**（`title_truncated`、`max_title:0` で無制限）。`archive_task` / `unarchive_task` の MCP にも additive な `expected_version`。サイドバーは長押しで archive（examples 同梱）。
 - **0.2.0 リリース済み（2026-12-06）**: 名前空間移行（`tools["tsumugi"]` で解決、`tools["todo"]` は `tool not found`、`serverInfo.name == "tsumugi"`）を含む。`v0.2.0` タグ（`4062c97`）と GitHub Release（https://github.com/HHKK0127/Tsumugi/releases/tag/v0.2.0）を作成済み。**クライアント設定 `~/.config/opencode/opencode.jsonc` の二重登録から旧キー `todo` を削除した**（`tsumugi` のみ。両方生かすと毎セッションでツール62本が文脈に載る）。0.2.0 時点は crates.io 未公開（`publish = false`、git タグ配布）だったが、**0.2.1 で crates.io 公開へ切り替える**（下記「ライセンス配布」の 4）。
 
 ### リリース手順（0.2.0 以降）
