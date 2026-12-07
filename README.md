@@ -38,6 +38,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 エージェントに書かせる前提で、壊さない・戻せることを優先しています。
 
 - **dry-run が既定**: 変更系ツールは `dry_run`（または `apply=false`）で「何が起きるか」だけを返す。`apply` を持つツールは `apply` を維持し、`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
+- **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違い・旧名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します
 - **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`restore_task` で復元、`purge` は明示したときだけ物理削除（`force` なしでは論理削除済みのみ）
 - **マイグレーション前バックアップ**: スキーマ更新前に `VACUUM INTO` で退避。失敗時は自動で復元（`migrate` は終了コード2で停止）
@@ -82,7 +83,7 @@ ai-todo（前身の MCP サーバー）からの呼び出し対応:
 # crates.io から（公開後）
 cargo install tsumugi
 # リポジトリのタグを固定して（--locked 必須）
-cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.3 --locked
+cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.4 --locked
 # クローン済みのリポジトリ内なら
 cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 ```
@@ -235,6 +236,9 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
 - **Paging & formats**: `limit` / `offset` / `format:"json"` on `list_tasks`,
   `get_active_tasks`, `stats`.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.
+- **Strict arguments**: tool arguments are strict (`deny_unknown_fields`); a
+  misspelled or retired key is `INVALID_PARAMS` (-32602) and the message lists
+  the accepted names.
 
 ### Migrating from `opencode-todo`
 
@@ -258,7 +262,7 @@ Call mapping from ai-todo (the predecessor MCP server):
 # From crates.io (after publication)
 cargo install tsumugi
 # From the repository (pinned tag; --locked is required)
-cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.3 --locked
+cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.4 --locked
 # Inside a clone
 cargo install --path . --root ~/.local --force   # installs ~/.local/bin/tsumugi
 ```

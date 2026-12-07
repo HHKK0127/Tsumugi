@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-07
+
+### Fixed
+
+- **Unknown MCP arguments are rejected.** Every tool argument struct now uses
+  `deny_unknown_fields`, and a misspelled/retired key returns JSON-RPC
+  `INVALID_PARAMS` (-32602) instead of being silently ignored. The message
+  lists the accepted names (serde's `unknown field ... expected ...`), so the
+  caller can fix the call without guessing.
+- **`dry_run` is available on every write tool.** `add_task`, `add_subtask`,
+  `start_task`, `complete_task`, `archive_task`, `unarchive_task`, `add_note`,
+  `hook_install`, `views`, `export_markdown`, `import_markdown`, `unmerge` and
+  `use_project` now take `dry_run` (default `false`). A dry run returns the
+  same preview shape as the CLI `--dry-run` and writes nothing. This closes the
+  incident where `archive_task` silently dropped `dry_run` and archived 18
+  tasks.
+- **`list --all --status ...` is a conflict.** The two flags used to be
+  combined with `--all` silently winning; it now exits 2 with
+  `OUTPUT_MODE_CONFLICT` and asks you to remove one. `--all` alone and
+  `--status` alone are unchanged.
+- `replay --apply` only injects the flag a tool actually accepts (`apply` for
+  the comment/auto-archive tools, `dry_run` elsewhere), so strict arguments do
+  not break the built-in replay client.
+
 ## [0.2.3] - 2026-12-07
 
 ### Fixed
