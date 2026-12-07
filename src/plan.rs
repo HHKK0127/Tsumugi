@@ -85,6 +85,19 @@ pub struct Sync {
     pub stale_days: u32,
 }
 
+/// A read-only preview for a write tool that has no commit plan of its own
+/// (add_task, status transitions, notes, hooks, views, export/import, ...).
+///
+/// The lines are already rendered in the CLI's `--dry-run` shape; `commit`
+/// never writes a preview. This keeps every write tool on the same
+/// plan-then-commit path instead of accepting `dry_run` and ignoring it.
+#[derive(Debug)]
+pub struct Preview {
+    pub project_id: i64,
+    pub dry_run: bool,
+    pub lines: Vec<String>,
+}
+
 /// A dry-run plan for one tool.
 #[derive(Debug)]
 pub enum Plan {
@@ -96,6 +109,7 @@ pub enum Plan {
     Update(Update),
     Import(Import),
     Merge(Merge),
+    Preview(Preview),
 }
 
 /// What a committed plan actually changed.
@@ -149,8 +163,18 @@ impl Plan {
             Plan::Update(plan) => plan.dry_run,
             Plan::Import(plan) => plan.dry_run,
             Plan::Merge(plan) => plan.dry_run,
+            Plan::Preview(plan) => plan.dry_run,
         }
     }
+}
+
+/// Build a read-only preview plan (always a dry run).
+pub fn preview(project_id: i64, lines: Vec<String>) -> Plan {
+    Plan::Preview(Preview {
+        project_id,
+        dry_run: true,
+        lines,
+    })
 }
 
 /// Number of targets a plan proposes to touch.
@@ -164,6 +188,8 @@ pub fn target_count(plan: &Plan) -> usize {
         Plan::Update(_) => 1,
         Plan::Import(plan) => plan.comments.len(),
         Plan::Merge(plan) => plan.materials.merge_ids.len(),
+        // A preview describes no rows; `render` is the result.
+        Plan::Preview(_) => 0,
     }
 }
 
@@ -1262,6 +1288,7 @@ pub fn render(plan: &Plan) -> String {
             }
             out.trim_end().to_string()
         }
+        Plan::Preview(plan) => plan.lines.join("\n"),
     }
 }
 

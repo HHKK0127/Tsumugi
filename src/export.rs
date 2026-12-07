@@ -363,6 +363,28 @@ fn flatten(tasks: Vec<Task>, out: &mut Vec<Task>) {
 // ---------------------------------------------------------------------- //
 // import (bootstrap only)
 // ---------------------------------------------------------------------- //
+/// What a dry-run import would do (read-only; no writes).
+#[derive(Debug, Clone)]
+pub struct ImportPreview {
+    pub count: usize,
+    pub has_notes: bool,
+}
+
+/// Validate and parse an import without touching the database.
+pub fn preview_import(
+    store: &Store,
+    project_id: i64,
+    path: &Path,
+    allow_lossy: bool,
+    replace: bool,
+) -> Result<ImportPreview> {
+    let (tasks, has_notes) = parse_import(store, project_id, path, allow_lossy, replace)?;
+    Ok(ImportPreview {
+        count: tasks.len(),
+        has_notes,
+    })
+}
+
 /// Import a Markdown file. Intended for an empty project or `replace = true`.
 pub fn import_markdown(
     store: &Store,
@@ -371,6 +393,22 @@ pub fn import_markdown(
     allow_lossy: bool,
     replace: bool,
 ) -> Result<String> {
+    let (parsed_tasks, _has_notes) = parse_import(store, project_id, path, allow_lossy, replace)?;
+    let count = parsed_tasks.len();
+    store.apply_import(project_id, replace, &parsed_tasks)?;
+    Ok(format!(
+        "imported {count} task(s). lossy: notes, activity, blockers, merge targets, merge history"
+    ))
+}
+
+/// Read, validate, and parse the file (shared by the preview and the write).
+fn parse_import(
+    store: &Store,
+    project_id: i64,
+    path: &Path,
+    allow_lossy: bool,
+    replace: bool,
+) -> Result<(Vec<ImportedTask>, bool)> {
     let raw = std::fs::read_to_string(path)?;
     let content = normalize_newlines(&raw);
     let (_header, format) = parse_header(&content)?;
@@ -434,11 +472,7 @@ pub fn import_markdown(
         }
     }
 
-    let count = parsed_tasks.len();
-    store.apply_import(project_id, replace, &parsed_tasks)?;
-    Ok(format!(
-        "imported {count} task(s). lossy: notes, activity, blockers, merge targets, merge history"
-    ))
+    Ok((parsed_tasks, has_notes))
 }
 
 /// Strip leading zeros from each id segment: `02.01` -> `2.1`.

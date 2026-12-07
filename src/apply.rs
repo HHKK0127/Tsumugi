@@ -224,6 +224,10 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 truncated: plan.truncated,
             })
         }
+        // A preview is always a dry run, so the early return above handles it.
+        // Kept as an explicit no-op rather than `unreachable!` so a future
+        // caller that ignores `dry_run()` still cannot write.
+        Plan::Preview(_) => Ok(CommitOutcome::None),
         Plan::Merge(plan) => {
             let moved_sources = store.merge_apply(&plan.materials)?;
             Ok(CommitOutcome::Merge { moved_sources })

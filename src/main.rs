@@ -1565,15 +1565,47 @@ fn run_replay(sig: &str, apply: bool, db_path: Option<PathBuf>) -> anyhow::Resul
     if latest.args_truncated {
         eprintln!("warn: args truncated; not an exact replay");
     }
+    // Tools take either `apply` or `dry_run`; a tool that takes neither is
+    // read-only and must not receive an unknown key (`deny_unknown_fields`).
+    const APPLY_TOOLS: &[&str] = &["import_comments", "sync_comments", "auto_archive"];
+    const DRY_RUN_TOOLS: &[&str] = &[
+        "import_comments",
+        "sync_comments",
+        "auto_archive",
+        "restore_task",
+        "purge_task",
+        "update_task",
+        "delete_task",
+        "merge_tasks",
+        "add_task",
+        "add_subtask",
+        "start_task",
+        "complete_task",
+        "archive_task",
+        "unarchive_task",
+        "add_note",
+        "hook_install",
+        "views",
+        "export_markdown",
+        "import_markdown",
+        "unmerge",
+        "use_project",
+    ];
     if let Some(map) = args.as_object_mut() {
         if apply {
-            // Let the tool write: drop any recorded dry-run and ask to apply.
+            // Let the tool write: drop any recorded dry-run and, for the tools
+            // that use `apply`, ask to apply.
             map.remove("dry_run");
-            map.insert("apply".to_string(), serde_json::Value::Bool(true));
+            map.remove("apply");
+            if APPLY_TOOLS.contains(&latest.tool.as_str()) {
+                map.insert("apply".to_string(), serde_json::Value::Bool(true));
+            }
         } else {
             // Force a dry run regardless of what was recorded.
             map.remove("apply");
-            map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+            if DRY_RUN_TOOLS.contains(&latest.tool.as_str()) {
+                map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+            }
         }
     }
     let bin = std::env::current_exe()?;

@@ -9,13 +9,42 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result as AnyResult;
+use rmcp::handler::server::common::FromContextPart;
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::wrapper::Parameters;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
+
+// The `#[tool]` macro looks up a type literally named `Parameters` in the
+// signature, so shadowing it here keeps the macro working while routing every
+// deserialisation failure through `INVALID_PARAMS` (JSON-RPC -32602). The
+// upstream wrapper turns the same failure into a plain `isError` tool result,
+// which loses the error code. serde's `deny_unknown_fields` message already
+// lists the accepted field names.
+struct Parameters<T>(T);
+
+impl<T: JsonSchema> JsonSchema for Parameters<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        T::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        T::json_schema(generator)
+    }
+}
+
+impl<S, T: DeserializeOwned> FromContextPart<ToolCallContext<'_, S>> for Parameters<T> {
+    fn from_context_part(context: &mut ToolCallContext<S>) -> Result<Self, McpError> {
+        let arguments = context.arguments.take().unwrap_or_default();
+        serde_json::from_value(serde_json::Value::Object(arguments))
+            .map(Parameters)
+            .map_err(|error| McpError::invalid_params(format!("INVALID_PARAMS: {error}"), None))
+    }
+}
 
 use crate::config::{self, Config};
 use crate::db;
@@ -29,6 +58,7 @@ use crate::store::{DuePolicy, PriorityPolicy, StartOutcome, Stats, Store};
 // Tool argument structs
 // --------------------------------------------------------------------------- //
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AddTaskArgs {
     /// Short, action-oriented summary of the task.
     title: String,
@@ -62,12 +92,16 @@ struct AddTaskArgs {
     /// Bypass the duplicate-title guard.
     #[serde(default)]
     force: bool,
+    /// Report what would be created without writing.
+    #[serde(default)]
+    dry_run: bool,
     /// Override the auto-detected project root.
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ListTasksArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -106,6 +140,7 @@ struct ListTasksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ProjectArg {
     /// Override the auto-detected project root.
     #[serde(default)]
@@ -113,6 +148,7 @@ struct ProjectArg {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ActiveTasksArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -141,6 +177,7 @@ struct ActiveTasksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct StatsArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -155,6 +192,7 @@ struct StatsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ArchiveArgs {
     /// Ids to archive (moved to the 'archived' status).
     task_ids: Vec<String>,
@@ -168,11 +206,15 @@ struct ArchiveArgs {
     /// Recorded in the activity log.
     #[serde(default)]
     reason: Option<String>,
+    /// Report what would be archived without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UnarchiveArgs {
     /// Ids to move back to the 'todo' status.
     task_ids: Vec<String>,
@@ -180,11 +222,15 @@ struct UnarchiveArgs {
     /// differs. Only valid with a single id.
     #[serde(default)]
     expected_version: Option<i64>,
+    /// Report what would be restored to 'todo' without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RestoreArgs {
     /// Ids of soft-deleted / archived tasks to bring back.
     task_ids: Vec<String>,
@@ -199,6 +245,7 @@ struct RestoreArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PurgeArgs {
     /// Ids of tasks to remove permanently (cannot be undone).
     task_ids: Vec<String>,
@@ -213,6 +260,7 @@ struct PurgeArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct StartTaskArgs {
     /// Task id (e.g. "12" or "12.3").
     task_id: String,
@@ -226,11 +274,15 @@ struct StartTaskArgs {
     /// differs (read it from `get_task` / `show` first).
     #[serde(default)]
     expected_version: Option<i64>,
+    /// Report the verdict without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ReadyArgs {
     /// Maximum tasks to return (default 20). Applies to the ready body only.
     #[serde(default)]
@@ -260,6 +312,7 @@ struct ReadyArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UnblocksArgs {
     /// The task whose completion is being considered.
     task_id: String,
@@ -271,6 +324,7 @@ struct UnblocksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CriticalPathArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -283,6 +337,7 @@ struct CriticalPathArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct GraphArgs {
     /// "mermaid" (default) or "dot".
     #[serde(default)]
@@ -304,6 +359,7 @@ struct GraphArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CompleteTaskArgs {
     /// Ids to complete (e.g. ["12", "13.1"]).
     task_ids: Vec<String>,
@@ -317,11 +373,15 @@ struct CompleteTaskArgs {
     /// differs. Only valid with a single id.
     #[serde(default)]
     expected_version: Option<i64>,
+    /// Report what would be completed without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct DeleteTaskArgs {
     /// Ids to delete.
     task_ids: Vec<String>,
@@ -342,6 +402,7 @@ struct DeleteTaskArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UpdateTaskArgs {
     task_id: String,
     #[serde(default)]
@@ -405,15 +466,20 @@ where
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct NoteArgs {
     task_id: String,
     /// Note body.
     note: String,
+    /// Report the note that would be added without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ImportCommentsArgs {
     /// Files, directories or globs to scan (default: the project root).
     #[serde(default)]
@@ -435,6 +501,7 @@ struct ImportCommentsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct FindDuplicatesArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -454,6 +521,7 @@ struct FindDuplicatesArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct MergeTasksArgs {
     /// Task id to keep.
     keep_id: String,
@@ -473,14 +541,19 @@ struct MergeTasksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UnmergeArgs {
     /// Id of the merged task to unmerge.
     task_id: String,
+    /// Report the restore without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SyncCommentsArgs {
     /// Diff source: "staged" (index vs HEAD) or "HEAD" (previous commit vs HEAD).
     #[serde(default)]
@@ -502,6 +575,7 @@ struct SyncCommentsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ErrorsArgs {
     /// Only show records newer than this (`30m`, `24h`, `7d`, or RFC3339).
     #[serde(default)]
@@ -518,11 +592,16 @@ struct ErrorsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HookInstallArgs {
+    /// Report the hook path without writing it.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ExportMarkdownArgs {
     /// Override the export destination.
     #[serde(default)]
@@ -537,11 +616,15 @@ struct ExportMarkdownArgs {
     /// `none`. `first` keeps the head note and any `ai-todo:#N` marker.
     #[serde(default)]
     notes: Option<String>,
+    /// Report the destination and note mode without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ImportMarkdownArgs {
     /// Path to the Markdown file to import.
     path: String,
@@ -551,11 +634,15 @@ struct ImportMarkdownArgs {
     /// Replace an existing non-empty project.
     #[serde(default)]
     replace: bool,
+    /// Parse and report the import without writing.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AutoArchiveArgs {
     /// Write changes (default false = dry run).
     #[serde(default)]
@@ -568,6 +655,7 @@ struct AutoArchiveArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ViewsArgs {
     /// One of: save, list, delete.
     action: String,
@@ -578,11 +666,15 @@ struct ViewsArgs {
     /// Return the M5 output contract (single JSON object); only for `list`.
     #[serde(default)]
     json: bool,
+    /// Report the save/delete without writing (`list` is already read-only).
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ActivityArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
@@ -601,10 +693,18 @@ struct ActivityArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UseProjectArgs {
     /// Absolute path of the project to make the default.
     root: String,
+    /// Report the new default without saving the config.
+    #[serde(default)]
+    dry_run: bool,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListProjectsArgs {}
 
 fn default_true() -> bool {
     true
@@ -720,6 +820,14 @@ impl TodoServer {
         Parameters(args): Parameters<AddTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        if args.title.trim().is_empty() {
+            return error_result_details(
+                "VALIDATION",
+                "title must not be empty",
+                None,
+                json!({ "title": args.title }),
+            );
+        }
         if !args.force {
             if let Some(existing) = self
                 .store
@@ -734,8 +842,19 @@ impl TodoServer {
                 );
             }
         }
-        let tags = args.tags.unwrap_or_default();
-        let blocks = args.blocks.unwrap_or_default();
+        let tags = args.tags.clone().unwrap_or_default();
+        let blocks = args.blocks.clone().unwrap_or_default();
+        if args.dry_run {
+            let lines = vec![format!(
+                "dry-run: would add {:?} (priority {}, tags {:?})",
+                args.title,
+                args.priority.as_deref().unwrap_or("medium"),
+                tags
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         let task = self
             .store
             .add_task_with_blockers(
@@ -767,8 +886,29 @@ impl TodoServer {
         if args.parent_id.is_none() {
             return error_result("Error: parent_id is required for add_subtask");
         }
+        if args.title.trim().is_empty() {
+            return error_result_details(
+                "VALIDATION",
+                "title must not be empty",
+                None,
+                json!({ "title": args.title }),
+            );
+        }
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let tags = args.tags.unwrap_or_default();
+        let tags = args.tags.clone().unwrap_or_default();
+        if args.dry_run {
+            let parent = args.parent_id.as_deref().unwrap_or_default();
+            let lines = vec![format!(
+                "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
+                args.title,
+                clean_id(parent),
+                args.priority.as_deref().unwrap_or("medium"),
+                tags
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         let task = self
             .store
             .add_task(
@@ -982,6 +1122,80 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
+        if args.dry_run {
+            let verdict = self
+                .store
+                .check_start(
+                    project_id,
+                    &id,
+                    args.force,
+                    args.reason.as_deref(),
+                    args.expected_version,
+                )
+                .map_err(internal)?;
+            return match verdict {
+                crate::store::StartCheck::Ready { from_status, why } => {
+                    let version = args
+                        .expected_version
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "none".to_string());
+                    let mut lines = vec![format!(
+                        "dry-run: would start #{id} ({from_status} -> in_progress, version {version})"
+                    )];
+                    for reason in &why {
+                        lines.push(format!("  overriding: {}", reason.code));
+                    }
+                    text_result(crate::plan::render(&crate::plan::preview(
+                        project_id, lines,
+                    )))
+                }
+                crate::store::StartCheck::NotFound => error_result_details(
+                    "NOT_FOUND",
+                    &format!("task {id:?} not found"),
+                    None,
+                    json!({ "task_id": id }),
+                ),
+                crate::store::StartCheck::AlreadyInProgress => error_result_details(
+                    "ALREADY_IN_PROGRESS",
+                    &format!("#{id} is already in progress"),
+                    None,
+                    json!({ "task_id": id }),
+                ),
+                crate::store::StartCheck::NotReady { why } => error_result_details(
+                    "NOT_READY",
+                    &format!("#{id} is not ready to start"),
+                    Some("inspect details.why, or pass force=true with a reason"),
+                    json!({ "task_id": id, "why": why }),
+                ),
+                crate::store::StartCheck::ForceReasonRequired => error_result_details(
+                    "FORCE_REASON_REQUIRED",
+                    &format!("force=true on #{id} requires a non-empty reason"),
+                    Some("pass reason=\"...\""),
+                    json!({ "task_id": id }),
+                ),
+                crate::store::StartCheck::ForceOnTerminal { status } => {
+                    let code = if status == "done" {
+                        "FORCE_ON_DONE"
+                    } else {
+                        "FORCE_ON_ARCHIVED"
+                    };
+                    error_result_details(
+                        code,
+                        &format!("cannot force #{id}: its status is {status}"),
+                        None,
+                        json!({ "task_id": id, "status": status }),
+                    )
+                }
+                crate::store::StartCheck::VersionConflict { expected, actual } => {
+                    error_result_details(
+                        "VERSION_CONFLICT",
+                        &format!("#{id} changed: expected version {expected}, found {actual}"),
+                        Some("re-read the task and retry with the new version"),
+                        json!({ "task_id": id, "expected": expected, "actual": actual }),
+                    )
+                }
+            };
+        }
         match self.store.start_task_versioned(
             project_id,
             &id,
@@ -1047,6 +1261,53 @@ impl TodoServer {
             return error_result("error: reason required");
         }
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if args.dry_run {
+            if let Some(expected) = args.expected_version {
+                if ids.len() != 1 {
+                    return error_result_details(
+                        "VALIDATION",
+                        "expected_version requires exactly one task id",
+                        Some("pass a single task_id, or omit expected_version"),
+                        json!({ "task_ids": ids }),
+                    );
+                }
+                let id = &ids[0];
+                return match self
+                    .store
+                    .check_complete(project_id, id, Some(expected))
+                    .map_err(internal)?
+                {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        let lines = vec![format!("dry-run: would complete #{id} (now done)")];
+                        text_result(crate::plan::render(&crate::plan::preview(
+                            project_id, lines,
+                        )))
+                    }
+                    other => complete_error(other),
+                };
+            }
+            let mut targets = Vec::new();
+            for id in &ids {
+                if let Some(task) = self.store.get_task(project_id, id).map_err(internal)? {
+                    targets.push(format!("#{} {}", task.id, task.title));
+                }
+            }
+            let mut lines = vec![format!(
+                "dry-run: would complete {} task(s){}",
+                targets.len(),
+                if args.with_subtasks {
+                    " (and their subtasks)"
+                } else {
+                    ""
+                }
+            )];
+            for target in &targets {
+                lines.push(format!("- {target}"));
+            }
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         if let Some(expected) = args.expected_version {
             // A version identifies one row, so the lock is only meaningful for
             // a single id.
@@ -1102,6 +1363,55 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if args.dry_run {
+            if let Some(expected) = args.expected_version {
+                if ids.len() != 1 {
+                    return error_result_details(
+                        "VALIDATION",
+                        "expected_version requires exactly one task id",
+                        Some("pass a single task_id, or omit expected_version"),
+                        json!({ "task_ids": ids }),
+                    );
+                }
+                let id = &ids[0];
+                return match self
+                    .store
+                    .check_complete(project_id, id, Some(expected))
+                    .map_err(internal)?
+                {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        let lines = vec![format!("dry-run: would archive #{id} (now archived)")];
+                        text_result(crate::plan::render(&crate::plan::preview(
+                            project_id, lines,
+                        )))
+                    }
+                    other => complete_error(other),
+                };
+            }
+            let mut targets = Vec::new();
+            for id in &ids {
+                if let Some((title, status, _, _)) =
+                    self.store.task_state(project_id, id).map_err(internal)?
+                {
+                    targets.push(format!("#{id} {title} ({status})"));
+                }
+            }
+            let mut lines = vec![format!(
+                "dry-run: would archive {} task(s){}",
+                targets.len(),
+                if args.with_subtasks {
+                    " (and their subtasks)"
+                } else {
+                    ""
+                }
+            )];
+            for target in &targets {
+                lines.push(format!("- {target}"));
+            }
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         if let Some(expected) = args.expected_version {
             if ids.len() != 1 {
                 return error_result_details(
@@ -1155,6 +1465,50 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if args.dry_run {
+            if let Some(expected) = args.expected_version {
+                if ids.len() != 1 {
+                    return error_result_details(
+                        "VALIDATION",
+                        "expected_version requires exactly one task id",
+                        Some("pass a single task_id, or omit expected_version"),
+                        json!({ "task_ids": ids }),
+                    );
+                }
+                let id = &ids[0];
+                return match self
+                    .store
+                    .check_complete(project_id, id, Some(expected))
+                    .map_err(internal)?
+                {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        let lines = vec![format!("dry-run: would unarchive #{id} (now todo)")];
+                        text_result(crate::plan::render(&crate::plan::preview(
+                            project_id, lines,
+                        )))
+                    }
+                    other => complete_error(other),
+                };
+            }
+            let mut targets = Vec::new();
+            for id in &ids {
+                if let Some((title, status, _, _)) =
+                    self.store.task_state(project_id, id).map_err(internal)?
+                {
+                    targets.push(format!("#{id} {title} ({status})"));
+                }
+            }
+            let mut lines = vec![format!(
+                "dry-run: would move {} task(s) to todo",
+                targets.len()
+            )];
+            for target in &targets {
+                lines.push(format!("- {target}"));
+            }
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         if let Some(expected) = args.expected_version {
             if ids.len() != 1 {
                 return error_result_details(
@@ -1334,6 +1688,29 @@ impl TodoServer {
                 json!({ "task_id": id }),
             );
         }
+        if self
+            .store
+            .get_task(project_id, &id)
+            .map_err(internal)?
+            .is_none()
+        {
+            return error_result_details(
+                "NOT_FOUND",
+                &format!("task {id:?} not found"),
+                None,
+                json!({ "task_id": id }),
+            );
+        }
+        if args.dry_run {
+            let lines = vec![format!(
+                "dry-run: would add a {}-char note to #{}",
+                args.note.chars().count(),
+                id
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         match self
             .store
             .add_note(project_id, &id, &args.note)
@@ -1420,6 +1797,18 @@ impl TodoServer {
             Ok(path) => path,
             Err(err) => return error_result(format!("error: {err}")),
         };
+        if args.dry_run {
+            let path = std::path::Path::new(&root).join(".git/hooks/pre-commit");
+            let lines = vec![format!(
+                "dry-run: would install the tsumugi block in {} (binary {})",
+                path.display(),
+                exe.display()
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                _project_id,
+                lines,
+            )));
+        }
         match crate::hooks::hook_install(
             std::path::Path::new(&root),
             &exe,
@@ -1557,6 +1946,12 @@ impl TodoServer {
                 else {
                     return error_result("error: save requires name and query");
                 };
+                if args.dry_run {
+                    let lines = vec![format!("dry-run: would save view `{name}` = `{query}`")];
+                    return text_result(crate::plan::render(&crate::plan::preview(
+                        project_id, lines,
+                    )));
+                }
                 self.store
                     .view_save(project_id, name, query)
                     .map_err(internal)?;
@@ -1603,6 +1998,21 @@ impl TodoServer {
                         json!({ "action": "delete" }),
                     );
                 };
+                if args.dry_run {
+                    let count = self
+                        .store
+                        .view_list(project_id)
+                        .map_err(internal)?
+                        .iter()
+                        .filter(|(saved, _)| saved == name)
+                        .count();
+                    let lines = vec![format!(
+                        "dry-run: would delete {count} view(s) named `{name}`"
+                    )];
+                    return text_result(crate::plan::render(&crate::plan::preview(
+                        project_id, lines,
+                    )));
+                }
                 let deleted = self.store.view_delete(project_id, name).map_err(internal)?;
                 text_result(format!("Deleted {deleted} view(s)."))
             }
@@ -1636,6 +2046,18 @@ impl TodoServer {
                 )
             }
         };
+        if args.dry_run {
+            let path = crate::ops::export_path(std::path::Path::new(&root), &config);
+            let lines = vec![format!(
+                "dry-run: would export to {} (notes {}{})",
+                path.display(),
+                args.notes.as_deref().unwrap_or("full"),
+                if args.check { " (check only)" } else { "" }
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         match crate::export::export_markdown_with(
             &self.store,
             project_id,
@@ -1669,6 +2091,32 @@ impl TodoServer {
         Parameters(args): Parameters<ImportMarkdownArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        if args.dry_run {
+            return match crate::export::preview_import(
+                &self.store,
+                project_id,
+                std::path::Path::new(&args.path),
+                args.allow_lossy,
+                args.replace,
+            ) {
+                Ok(preview) => {
+                    let lines = vec![format!(
+                        "dry-run: would import {} task(s) from {} (lossy notes: {})",
+                        preview.count,
+                        args.path,
+                        if preview.has_notes {
+                            "accepted"
+                        } else {
+                            "none"
+                        }
+                    )];
+                    text_result(crate::plan::render(&crate::plan::preview(
+                        project_id, lines,
+                    )))
+                }
+                Err(err) => error_result(format!("error: {err}")),
+            };
+        }
         match crate::export::import_markdown(
             &self.store,
             project_id,
@@ -1781,6 +2229,30 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
+        if args.dry_run {
+            let Some(task) = self.store.get_task(project_id, &id).map_err(internal)? else {
+                return error_result_details(
+                    "VALIDATION",
+                    &format!("#{id} is not merged"),
+                    None,
+                    json!({ "task_id": id }),
+                );
+            };
+            let Some(target) = task.merged_into.as_deref() else {
+                return error_result_details(
+                    "VALIDATION",
+                    &format!("#{id} is not merged"),
+                    None,
+                    json!({ "task_id": id }),
+                );
+            };
+            let lines = vec![format!(
+                "dry-run: would unmerge #{id} (merged into #{target})"
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
+        }
         match self.store.unmerge(project_id, &id) {
             Ok(true) => text_result(format!("Unmerged #{id}.")),
             Ok(false) => error_result_details(
@@ -2125,7 +2597,10 @@ impl TodoServer {
     }
 
     #[tool(description = "List every project that has tasks recorded.")]
-    async fn list_projects(&self) -> Result<CallToolResult, McpError> {
+    async fn list_projects(
+        &self,
+        Parameters(_args): Parameters<ListProjectsArgs>,
+    ) -> Result<CallToolResult, McpError> {
         let projects = self.store.list_projects().map_err(internal)?;
         if projects.is_empty() {
             return text_result("No projects recorded yet.");
@@ -2145,6 +2620,13 @@ impl TodoServer {
         &self,
         Parameters(args): Parameters<UseProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
+        if args.dry_run {
+            let lines = vec![format!(
+                "dry-run: would set the default project to `{}`",
+                args.root
+            )];
+            return text_result(crate::plan::render(&crate::plan::preview(0, lines)));
+        }
         {
             let mut config = lock_config(&self.config);
             config.default_project = Some(args.root.clone());
@@ -2396,6 +2878,32 @@ fn error_result_details(
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
     result.structured_content = Some(serde_json::Value::Object(root));
     Ok(result)
+}
+
+/// Map a non-`Completed` [`crate::store::CompleteOutcome`] to the structured
+/// error a dry-run must return (the same codes the real write would use).
+fn complete_error(outcome: crate::store::CompleteOutcome) -> Result<CallToolResult, McpError> {
+    match outcome {
+        crate::store::CompleteOutcome::VersionConflict {
+            task_id,
+            expected,
+            actual,
+        } => error_result_details(
+            "VERSION_CONFLICT",
+            &format!("#{task_id} changed: expected version {expected}, found {actual}"),
+            Some("re-read the task and retry with the new version"),
+            json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+        ),
+        crate::store::CompleteOutcome::NotFound { task_id } => error_result_details(
+            "NOT_FOUND",
+            &format!("task {task_id:?} not found"),
+            None,
+            json!({ "task_id": task_id }),
+        ),
+        crate::store::CompleteOutcome::Completed { .. } => {
+            error_result_details("INTERNAL", "unexpected completed outcome", None, json!({}))
+        }
+    }
 }
 
 /// A task as an ordered M5 output record (used by the `json` modes).
