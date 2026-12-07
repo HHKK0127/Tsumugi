@@ -39,6 +39,9 @@ every mutation. It is CLI-only, never an MCP tool, and never mixed into
 - The depth limit is the constant `closure::RECOMPUTE_MAX_DEPTH`. No literal.
 - Adding an MCP tool needs approval. `sandbox` and `recompute` are CLI-only and
   must stay out of the tool list.
+- Tool-argument errors are JSON-RPC `-32602` (**protocol** error), not an
+  `isError` tool result. A client that only inspects `isError` misses unknown
+  arguments; check the JSON-RPC error code too.
 
 ## Acceptance numbering
 
