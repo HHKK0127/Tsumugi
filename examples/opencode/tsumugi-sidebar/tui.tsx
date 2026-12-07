@@ -43,6 +43,9 @@ const MAX_TITLE = 60
 const TIMEOUT_MS = 10_000
 const NOTICE_MS = 3_000
 const DOUBLE_CLICK_MS = 400
+// Held at least this long = a long press (archive). Shorter = a short press
+// (start / complete). Measured from `onMouseDown` to `onMouseUp`.
+const LONG_PRESS_MS = 500
 
 type Row = {
   id: string
@@ -212,7 +215,7 @@ function fetchShow(id: string): { kind: "ok"; shown: Shown } | { kind: "error"; 
 }
 
 function runAction(
-  verb: "start_task" | "complete_task",
+  verb: "start_task" | "complete_task" | "archive_task",
   id: string,
   version: number,
 ): ActionResult {
@@ -275,14 +278,20 @@ function View(props: {
   theme: any
   doc: Accessor<Doc>
   busyId: Accessor<string | undefined>
+  pressedId: Accessor<string | undefined>
   notice: Accessor<Notice | undefined>
-  onActivate: (row: Row) => void
+  onPress: (row: Row) => void
+  onRelease: (row: Row) => void
+  onLeave: (row: Row) => void
   onHover: (row: Row) => void
 }) {
   const text = () => props.theme?.text ?? {}
   const feedback = () => props.theme?.feedback ?? {}
   const blockedCount = () => props.doc().tasks.filter((task) => task.blocked).length
+  // While the button is held the row shows `▣`, so a long press is visible.
+  const rowMarker = (row: Row) => (props.pressedId() === row.id ? "▣" : marker(row))
   const markerColor = (row: Row) => {
+    if (props.pressedId() === row.id) return feedback()?.warning?.base ?? text().base
     if (row.status === "in_progress") return feedback()?.success?.base ?? text().muted
     if (row.blocked) return feedback()?.warning?.base ?? feedback()?.error?.base ?? text().muted
     return text().muted
@@ -292,10 +301,6 @@ function View(props: {
     if (notice.variant === "success") return feedback()?.success?.base ?? text().muted
     if (notice.variant === "warning") return feedback()?.warning?.base ?? text().muted
     return text().muted
-  }
-  const activate = (row: Row) => {
-    if (props.busyId()) return
-    props.onActivate(row)
   }
   return (
     <box>
@@ -333,14 +338,16 @@ function View(props: {
             height={1}
             flexShrink={0}
             onMouseOver={() => props.onHover(row)}
+            onMouseOut={() => props.onLeave(row)}
+            onMouseDown={() => props.onPress(row)}
             onMouseUp={(event: any) => {
               if (event?.button !== 0) return
               event?.stopPropagation?.()
-              activate(row)
+              props.onRelease(row)
             }}
           >
             <text wrapMode="none" selectable={false}>
-              <span style={{ fg: markerColor(row) }}>{marker(row) + " "}</span>
+              <span style={{ fg: markerColor(row) }}>{rowMarker(row) + " "}</span>
               <span style={{ fg: text().faint }}>
                 {`${label(row)}${row.source_ref ? ` (${row.source_ref})` : ""}`}
               </span>
@@ -362,6 +369,7 @@ export default {
     const okPollMs = Math.max(2_000, config.pollMs ?? OK_POLL_MS)
     const [doc, setDoc] = createSignal<Doc>({ tasks: [] })
     const [busyId, setBusyId] = createSignal<string | undefined>()
+    const [pressedId, setPressedId] = createSignal<string | undefined>()
     const [notice, setNotice] = createSignal<Notice | undefined>()
 
     let stopped = false
@@ -377,6 +385,10 @@ export default {
     // Diagnostic: log the first hover per id, so a click test can tell "the
     // slot receives no mouse events" from "only onMouseUp is not delivered".
     let lastHover = ""
+    // Short/long press: `onMouseDown` records the time, `onMouseUp` measures it.
+    // `consumed` guards against a renderer that also emits a click event.
+    let pressed: { id: string; at: number } | undefined
+    let consumed = false
 
     const onHover = (row: Row) => {
       if (lastHover === row.id) return
@@ -384,13 +396,42 @@ export default {
       mark(`hover ${row.id}`)
     }
 
+    const onPress = (row: Row) => {
+      if (busyId() !== undefined) return
+      pressed = { id: row.id, at: Date.now() }
+      consumed = false
+      setPressedId(row.id)
+    }
+
+    const onLeave = (row: Row) => {
+      if (pressed?.id !== row.id) return
+      pressed = undefined
+      setPressedId(undefined)
+    }
+
+    const onRelease = (row: Row) => {
+      const press = pressed
+      pressed = undefined
+      setPressedId(undefined)
+      if (!press || press.id !== row.id || consumed) return
+      consumed = true
+      if (Date.now() - press.at >= LONG_PRESS_MS) {
+        void runArchive(row)
+      } else {
+        void runShort(row)
+      }
+    }
+
     const render = () => (
       <View
         theme={context.theme}
         doc={doc}
         busyId={busyId}
+        pressedId={pressedId}
         notice={notice}
-        onActivate={activate}
+        onPress={onPress}
+        onRelease={onRelease}
+        onLeave={onLeave}
         onHover={onHover}
       />
     )
@@ -416,44 +457,73 @@ export default {
       if (!running) schedule(0)
     }
 
-    const activate = (row: Row) => {
+    // Short press: `□` starts, `■` completes (the version is read fresh).
+    const runShort = async (row: Row) => {
       const now = Date.now()
       if (busyId() !== undefined) return
       if (lastClick.id === row.id && now - lastClick.at < DOUBLE_CLICK_MS) return
       lastClick = { id: row.id, at: now }
+      const shown = fetchShow(row.id)
+      if (shown.kind === "error") {
+        announce(shown.message, "error")
+        mark(`click ${row.id} show-error ${shown.message}`)
+        return
+      }
+      const verb = shown.shown.status === "in_progress" ? "complete_task" : "start_task"
+      await perform(row, verb, "short", shown.shown.version)
+    }
 
+    // Long press: archive.
+    const runArchive = async (row: Row) => {
+      if (busyId() !== undefined) return
+      const shown = fetchShow(row.id)
+      if (shown.kind === "error") {
+        announce(shown.message, "error")
+        mark(`click ${row.id} show-error ${shown.message}`)
+        return
+      }
+      await perform(row, "archive_task", "long", shown.shown.version)
+    }
+
+    // The shared action: read the version, run the verb, then surface the
+    // result. `kind` is `short` or `long` (the log records which).
+    const perform = async (
+      row: Row,
+      verb: "start_task" | "complete_task" | "archive_task",
+      kind: "short" | "long",
+      version: number,
+    ) => {
       setBusyId(row.id)
+      const verbLabel =
+        verb === "start_task" ? "start" : verb === "complete_task" ? "complete" : "archive"
       try {
-        const shown = fetchShow(row.id)
-        if (shown.kind === "error") {
-          announce(shown.message, "error")
-          mark(`click ${row.id} show-error ${shown.message}`)
-          return
-        }
-        const verb = shown.shown.status === "in_progress" ? "complete_task" : "start_task"
-        const result = runAction(verb, row.id, shown.shown.version)
+        const result = runAction(verb, row.id, version)
         if (result.kind === "ok") {
-          announce(
-            verb === "start_task" ? `#${row.id} を開始しました` : `#${row.id} を完了しました`,
-            "success",
-          )
-          mark(`click ${row.id} ${verb} ok v${shown.shown.version} -> v${result.version}`)
+          if (verb === "archive_task") {
+            announce(`archived ${label(row)}`, "success")
+          } else {
+            announce(
+              verb === "start_task" ? `#${row.id} を開始しました` : `#${row.id} を完了しました`,
+              "success",
+            )
+          }
+          mark(`click ${row.id} ${verbLabel} ${kind} ok v${version} -> v${result.version}`)
           refreshNow()
         } else if (result.kind === "refused") {
           if (result.code === "VERSION_CONFLICT") {
             announce("更新が競合しました", "warning")
-            mark(`click ${row.id} ${verb} conflict v${shown.shown.version}`)
+            mark(`click ${row.id} ${verbLabel} ${kind} conflict v${version}`)
             refreshNow()
           } else if (result.code === "NOT_READY") {
             announce(result.why ?? "NOT_READY", "warning")
-            mark(`click ${row.id} ${verb} not-ready ${result.why ?? "?"}`)
+            mark(`click ${row.id} ${verbLabel} ${kind} not-ready ${result.why ?? "?"}`)
           } else {
             announce(`${result.code}: ${result.message}`, "warning")
-            mark(`click ${row.id} ${verb} refused ${result.code}`)
+            mark(`click ${row.id} ${verbLabel} ${kind} refused ${result.code}`)
           }
         } else {
           announce(result.message, "error")
-          mark(`click ${row.id} ${verb} error ${result.message}`)
+          mark(`click ${row.id} ${verbLabel} ${kind} error ${result.message}`)
         }
       } finally {
         setBusyId(undefined)
