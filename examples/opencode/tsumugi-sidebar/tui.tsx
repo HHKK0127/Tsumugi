@@ -11,12 +11,13 @@ import * as path from "node:path"
 //   tsumugi --root <ROOT> list --format json --with-source-ref --max-title 60
 // 2回目以降は前回の etag を `--etag` で渡し、{"unchanged":true} なら再描画しない。
 //
-// クリックで状態遷移（書き戻し）:
-//   □ / ▪ クリック → show で version を読み、start_task --expected-version
-//   ■ クリック     → show で version を読み、complete_task --expected-version
+// クリックで選択トグル、長押し（500ms 以上）で完了:
+//   □ / ▪ クリック → show で version を読み、start_task --expected-version（選択）
+//   ■ クリック     → show で version を読み、unarchive_task --expected-version（解除）
+//   長押し         → show で version を読み、complete_task --expected-version（完了）
 //   VERSION_CONFLICT → 3秒表示 + etag 破棄して即再取得
 //   NOT_READY        → details.why の先頭コードを3秒表示（force はしない）
-//   実行中の行は淡色、同一行の 400ms 以内の再クリックは無視。
+//   押下中は ▣、実行中の行は淡色、同一行の 400ms 以内の再クリックは無視。
 //
 // V2 TUI プラグイン規約（plugin-sidebar と同一）:
 //   export default { id, setup(context) }  +  context.ui.slot({ append, render })
@@ -215,7 +216,7 @@ function fetchShow(id: string): { kind: "ok"; shown: Shown } | { kind: "error"; 
 }
 
 function runAction(
-  verb: "start_task" | "complete_task" | "archive_task",
+  verb: "start_task" | "complete_task" | "unarchive_task",
   id: string,
   version: number,
 ): ActionResult {
@@ -416,7 +417,7 @@ export default {
       if (!press || press.id !== row.id || consumed) return
       consumed = true
       if (Date.now() - press.at >= LONG_PRESS_MS) {
-        void runArchive(row)
+        void runComplete(row)
       } else {
         void runShort(row)
       }
@@ -457,7 +458,8 @@ export default {
       if (!running) schedule(0)
     }
 
-    // Short press: `□` starts, `■` completes (the version is read fresh).
+    // Short press toggles selection: `□` selects (start), `■` deselects
+    // (unstart). The version is read fresh so the optimistic lock is exact.
     const runShort = async (row: Row) => {
       const now = Date.now()
       if (busyId() !== undefined) return
@@ -469,12 +471,12 @@ export default {
         mark(`click ${row.id} show-error ${shown.message}`)
         return
       }
-      const verb = shown.shown.status === "in_progress" ? "complete_task" : "start_task"
+      const verb = shown.shown.status === "in_progress" ? "unarchive_task" : "start_task"
       await perform(row, verb, "short", shown.shown.version)
     }
 
-    // Long press: archive.
-    const runArchive = async (row: Row) => {
+    // Long press: complete.
+    const runComplete = async (row: Row) => {
       if (busyId() !== undefined) return
       const shown = fetchShow(row.id)
       if (shown.kind === "error") {
@@ -482,31 +484,31 @@ export default {
         mark(`click ${row.id} show-error ${shown.message}`)
         return
       }
-      await perform(row, "archive_task", "long", shown.shown.version)
+      await perform(row, "complete_task", "long", shown.shown.version)
     }
 
     // The shared action: read the version, run the verb, then surface the
     // result. `kind` is `short` or `long` (the log records which).
     const perform = async (
       row: Row,
-      verb: "start_task" | "complete_task" | "archive_task",
+      verb: "start_task" | "complete_task" | "unarchive_task",
       kind: "short" | "long",
       version: number,
     ) => {
       setBusyId(row.id)
       const verbLabel =
-        verb === "start_task" ? "start" : verb === "complete_task" ? "complete" : "archive"
+        verb === "start_task" ? "start" : verb === "complete_task" ? "complete" : "deselect"
       try {
         const result = runAction(verb, row.id, version)
         if (result.kind === "ok") {
-          if (verb === "archive_task") {
-            announce(`archived ${label(row)}`, "success")
-          } else {
-            announce(
-              verb === "start_task" ? `#${row.id} を開始しました` : `#${row.id} を完了しました`,
-              "success",
-            )
-          }
+          announce(
+            verb === "start_task"
+              ? `#${row.id} を選択しました`
+              : verb === "unarchive_task"
+                ? `#${row.id} の選択を解除しました`
+                : `#${row.id} を完了しました`,
+            "success",
+          )
           mark(`click ${row.id} ${verbLabel} ${kind} ok v${version} -> v${result.version}`)
           refreshNow()
         } else if (result.kind === "refused") {

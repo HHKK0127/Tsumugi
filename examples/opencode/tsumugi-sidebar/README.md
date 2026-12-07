@@ -1,12 +1,13 @@
 # tsumugi sidebar for OpenCode
 
 An **external** OpenCode TUI plugin that shows `tsumugi list` in the
-`sidebar.content` slot and lets you start / complete a task by clicking its row.
-It is not part of tsumugi: it is a separate plugin you copy into your OpenCode
-config, so tsumugi itself stays a plain MCP server plus CLI.
+`sidebar.content` slot and lets you **select / deselect a task by clicking its
+row and complete it with a long press**. It is not part of tsumugi: it is a
+separate plugin you copy into your OpenCode config, so tsumugi itself stays a
+plain MCP server plus CLI.
 
 The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
-`complete_task`); it never calls the MCP tools.
+`unarchive_task` / `complete_task`); it never calls the MCP tools.
 
 ## Files
 
@@ -59,8 +60,11 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
   an error). The `--etag` round-trip makes an unchanged poll a no-op.
 - The row label is the server's `display_id` (`#018`); the plugin does not pad
   ids itself.
-- Click a `□` row: reads `show`, then `start_task --expected-version`.
-- Click a `■` row: reads `show`, then `complete_task --expected-version`.
+- Click a `□` row: reads `show`, then `start_task --expected-version` (select).
+- Click a `■` row: reads `show`, then `unarchive_task --expected-version`
+  (deselect, back to `todo`).
+- Long press (500 ms or more): reads `show`, then `complete_task
+  --expected-version` (done). The held row shows `▣`.
 - `VERSION_CONFLICT` (another session wrote first): shows `更新が競合しました`
   and refetches immediately. `NOT_READY`: shows the first `why` code (e.g.
   `BLOCKED_BY`) and never forces. A running row is dimmed and a double click is
@@ -72,11 +76,11 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
 
 # tsumugi サイドバー（OpenCode 用）
 
-`tsumugi list` を `sidebar.content` に表示し、行クリックでタスクを開始／完了する
+`tsumugi list` を `sidebar.content` に表示し、**クリックで選択／解除、長押しで完了**する
 **外部** TUI プラグインです。tsumugi 本体の機能ではなく、OpenCode の設定へ自分で
 コピーして使う別プラグインです（tsumugi は MCP サーバー＋CLI のまま）。
 
-データ源は CLI のみ（`list` / `show` / `start_task` / `complete_task`）。MCP は叩きません。
+データ源は CLI のみ（`list` / `show` / `start_task` / `unarchive_task` / `complete_task`）。MCP は叩きません。
 
 ## ファイル
 
@@ -127,8 +131,10 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
 - `list --format json --with-source-ref --max-title 60` を5秒ごとに取得（エラー後は15秒）。
   `--etag` の往復で、変化のないポーリングは再描画しません。
 - 行ラベルはサーバーの `display_id`（`#018`）。プラグイン側ではゼロ埋めしません。
-- `□` 行クリック: `show` で version を読み、`start_task --expected-version`。
-- `■` 行クリック: `show` で version を読み、`complete_task --expected-version`。
+- `□` 行クリック: `show` で version を読み、`start_task --expected-version`（選択）。
+- `■` 行クリック: `show` で version を読み、`unarchive_task --expected-version`（解除 → todo）。
+- 長押し（500ms 以上）: `show` で version を読み、`complete_task --expected-version`（完了）。
+  押下中は `▣`。
 - `VERSION_CONFLICT`（他セッションが先に書いた）: `更新が競合しました` を表示し即再取得。
   `NOT_READY`: `why` の先頭コード（例 `BLOCKED_BY`）を表示し、**force はしない**。
   実行中の行は淡色、二度押しは無視。
