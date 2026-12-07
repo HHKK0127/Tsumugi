@@ -285,23 +285,21 @@ impl Store {
     /// Return the project id for *root*, creating the row on first use.
     pub fn ensure_project(&self, root: &str, name: Option<&str>) -> Result<i64> {
         let conn = self.lock();
-        if let Some(id) = conn
-            .query_row("SELECT id FROM projects WHERE root = ?1", [root], |r| {
-                r.get::<_, i64>(0)
-            })
-            .optional()?
-        {
-            return Ok(id);
-        }
         let ts = now_iso();
         let name = name
             .map(|s| s.to_string())
             .unwrap_or_else(|| default_project_name(root));
+        // `INSERT OR IGNORE` + `SELECT` is race-safe: two processes inserting
+        // the same root cannot both succeed, and the loser reads the winner's
+        // row instead of failing with `UNIQUE constraint failed: projects.root`.
         conn.execute(
-            "INSERT INTO projects(root, name, created_at, updated_at) VALUES(?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO projects(root, name, created_at, updated_at) VALUES(?1, ?2, ?3, ?4)",
             params![root, name, ts, ts],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.query_row("SELECT id FROM projects WHERE root = ?1", [root], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        Ok(id)
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRow>> {

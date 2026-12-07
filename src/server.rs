@@ -726,9 +726,12 @@ impl TodoServer {
                 .lookup_alias(project_id, &args.title)
                 .map_err(internal)?
             {
-                return error_result(format!(
-                    "duplicate of #{existing} (use force=true to add anyway)"
-                ));
+                return error_result_details(
+                    "DUPLICATE",
+                    &format!("duplicate of #{existing}"),
+                    Some("use force=true to add anyway"),
+                    json!({ "task_id": existing }),
+                );
             }
         }
         let tags = args.tags.unwrap_or_default();
@@ -1323,13 +1326,26 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
+        if args.note.trim().is_empty() {
+            return error_result_details(
+                "VALIDATION",
+                "note body must not be empty",
+                None,
+                json!({ "task_id": id }),
+            );
+        }
         match self
             .store
             .add_note(project_id, &id, &args.note)
             .map_err(internal)?
         {
             Some(_) => text_result(format!("Added note to #{id}.")),
-            None => error_result(format!("Error: task {id:?} not found")),
+            None => error_result_details(
+                "NOT_FOUND",
+                &format!("task {id:?} not found"),
+                None,
+                json!({ "task_id": id }),
+            ),
         }
     }
 
@@ -1580,14 +1596,22 @@ impl TodoServer {
             }
             "delete" => {
                 let Some(name) = args.name.as_deref() else {
-                    return error_result("error: delete requires name");
+                    return error_result_details(
+                        "VALIDATION",
+                        "delete requires name",
+                        None,
+                        json!({ "action": "delete" }),
+                    );
                 };
                 let deleted = self.store.view_delete(project_id, name).map_err(internal)?;
                 text_result(format!("Deleted {deleted} view(s)."))
             }
-            other => error_result(format!(
-                "error: unknown action {other:?} (use save, list, delete)"
-            )),
+            other => error_result_details(
+                "VALIDATION",
+                &format!("unknown action {other:?}"),
+                Some("use save, list, delete"),
+                json!({ "action": other }),
+            ),
         }
     }
 
@@ -1603,7 +1627,14 @@ impl TodoServer {
         }
         let notes = match crate::export::NotesMode::parse(args.notes.as_deref()) {
             Ok(mode) => mode,
-            Err(message) => return error_result(format!("error: VALIDATION: {message}")),
+            Err(message) => {
+                return error_result_details(
+                    "VALIDATION",
+                    &message,
+                    None,
+                    json!({ "notes": args.notes }),
+                )
+            }
         };
         match crate::export::export_markdown_with(
             &self.store,
@@ -1752,7 +1783,12 @@ impl TodoServer {
         let id = clean_id(&args.task_id);
         match self.store.unmerge(project_id, &id) {
             Ok(true) => text_result(format!("Unmerged #{id}.")),
-            Ok(false) => error_result(format!("error: #{id} is not merged")),
+            Ok(false) => error_result_details(
+                "VALIDATION",
+                &format!("#{id} is not merged"),
+                None,
+                json!({ "task_id": id }),
+            ),
             Err(err) => error_result(format!("error: {err}")),
         }
     }

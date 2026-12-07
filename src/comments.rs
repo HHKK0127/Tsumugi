@@ -47,8 +47,10 @@ pub fn build_pattern(kinds: &[String]) -> Result<Regex> {
         .map(|k| regex::escape(k))
         .collect::<Vec<_>>()
         .join("|");
+    // `(?i)`: `TODO`, `Todo`, and `todo` are the same kind (`kind` is
+    // normalised to upper case by the caller).
     Ok(Regex::new(&format!(
-        r"\b(?P<kind>{alternation})\b\s*[:\-]?\s*(?P<text>.*)"
+        r"(?i)\b(?P<kind>{alternation})\b\s*[:\-]?\s*(?P<text>.*)"
     ))?)
 }
 
@@ -125,6 +127,9 @@ pub fn scan_report(
             let ignore = ignore.clone();
             let walker = ignore::WalkBuilder::new(&path)
                 .standard_filters(true)
+                // Scan hidden files/dirs too (e.g. `.github/`), so a TODO there
+                // is not silently missed. `ignore_dirs` still excludes `.git`.
+                .hidden(false)
                 .filter_entry(move |entry| {
                     let name = entry.file_name().to_string_lossy();
                     !ignore.iter().any(|dir| dir.as_str() == name.as_ref())
@@ -170,9 +175,8 @@ pub fn scan_report(
             continue;
         };
         for (idx, line) in text.lines().enumerate() {
-            if !kinds.iter().any(|k| line.contains(k.as_str())) {
-                continue;
-            }
+            // The pattern is case-insensitive (`(?i)`), so a cheap uppercase
+            // pre-filter would wrongly drop `// todo:`; match directly.
             let Some(caps) = pattern.captures(line) else {
                 continue;
             };

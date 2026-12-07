@@ -38,6 +38,10 @@ pub struct DiffParse {
 /// Files larger than this are skipped (mirrors the scanner's guard).
 pub const MAX_FILE_BYTES: u64 = 512 * 1024;
 
+/// Git's well-known empty tree hash, used when `HEAD~1` does not exist (the
+/// first commit) so the diff still yields the initial files.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// Run `git diff` with settings that keep paths intact.
 ///
 /// `from` is `"staged"` (index vs HEAD) or anything else (previous commit vs
@@ -61,13 +65,35 @@ pub fn run_git_diff(root: &Path, from: &str) -> Result<String> {
     let output = cmd
         .output()
         .with_context(|| format!("running git diff in {}", root.display()))?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    // `HEAD~1` does not exist on a repository's first commit (or a shallow
+    // clone). Diff against the empty tree instead, so the initial commit's
+    // comments are imported rather than aborting the sync.
+    if from != "staged" {
+        let mut fallback = Command::new("git");
+        fallback.current_dir(root).args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--find-renames",
+            "-U0",
+            EMPTY_TREE,
+            "HEAD",
+        ]);
+        if let Ok(output) = fallback.output() {
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+            }
+        }
+    }
+    anyhow::bail!(
+        "git diff failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    )
 }
 
 /// Parse a unified diff, extracting added/removed comments and renames.

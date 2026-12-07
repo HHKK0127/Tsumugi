@@ -706,6 +706,12 @@ fn run_command(
                         }
                     }
                 }
+                // `--status ","` (all segments empty) is a user error, not an
+                // empty filter that silently returns every row.
+                if out.is_empty() {
+                    eprintln!("error: INVALID_STATUS: {spec:?} (no status names)");
+                    std::process::exit(2);
+                }
                 out
             } else {
                 vec!["todo".to_string(), "in_progress".to_string()]
@@ -995,6 +1001,10 @@ fn run_command(
             dry_run,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            if title.trim().is_empty() {
+                eprintln!("error: VALIDATION: title must not be empty");
+                std::process::exit(2);
+            }
             if let Some(value) = &priority {
                 if let Err(message) = tsumugi::models::Priority::parse(value) {
                     eprintln!("error: VALIDATION: {message}");
@@ -1066,6 +1076,10 @@ fn run_command(
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
+            if body.trim().is_empty() {
+                eprintln!("error: VALIDATION: note body must not be empty");
+                std::process::exit(2);
+            }
             if store.get_task(project_id, &id)?.is_none() {
                 eprintln!("error: NOT_FOUND: task {id:?}");
                 std::process::exit(2);

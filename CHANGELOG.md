@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-07
+
+### Fixed
+
+- A relative `export_path` now resolves against the **project root**, not the
+  process cwd (`export` / `export-path` both use the resolved path). An
+  absolute `export_path` is unchanged. **The destination moves** if you relied
+  on the cwd.
+- The comment scanner now includes **hidden files/dirs** (e.g. `.github/`), so a
+  `TODO` there is no longer silently missed. `ignore_dirs` still excludes
+  `.git`, and `.gitignore` is still respected.
+- Comment kinds are matched **case-insensitively**: `TODO`, `Todo`, and `todo`
+  are the same kind.
+- `sync` on a repository's **first commit** (or a shallow clone, where `HEAD~1`
+  does not exist) no longer aborts; it falls back to the empty tree.
+- `ensure_project` is **race-safe**: concurrent processes creating the same
+  project read the winner's row instead of failing with
+  `UNIQUE constraint failed: projects.root`.
+- `paginate` reports `truncated` correctly with an `offset`
+  (`offset + len < total`), so a page that reaches the end is not flagged.
+- Validation errors are structured (`error_result_details`): duplicate
+  `add_task`, `views` unknown/delete-without-name, a bad `export_markdown`
+  `--notes`, and `unmerge` on a non-merged task. Internal errors are unchanged.
+- `add_task` with an empty title is `VALIDATION` (exit 2); `add_note` rejects an
+  empty/whitespace body (CLI and MCP); `list --status ','` is `INVALID_STATUS`
+  (exit 2) instead of returning an empty snapshot.
+
 ## [0.2.2] - 2026-12-07
 
 ### Added

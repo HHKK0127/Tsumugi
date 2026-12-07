@@ -91,7 +91,9 @@ pub fn paginate(
     if let Some(limit) = limit {
         slice.truncate(limit);
     }
-    let truncated = slice.len() < total;
+    // `truncated` means "there is more after this page", so it must count the
+    // skipped rows: `offset + slice.len() < total`.
+    let truncated = offset + slice.len() < total;
     (slice, total, truncated)
 }
 
@@ -211,4 +213,43 @@ pub fn render_error(mode: Mode, code: &str, message: &str, hint: Option<&str>) -
     root.insert("v".to_string(), Value::from(VERSION));
     root.insert("error".to_string(), Value::Object(error));
     Some(Value::Object(root).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records(n: usize) -> Vec<Record> {
+        (0..n)
+            .map(|i| {
+                let mut m = Map::new();
+                m.insert("i".to_string(), Value::from(i as u64));
+                m
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paginate_truncated_counts_the_offset() {
+        // offset + slice.len() == total: nothing remains, so not truncated.
+        let (slice, total, truncated) = paginate(records(10), Some(10), Some(5));
+        assert_eq!(total, 10);
+        assert_eq!(slice.len(), 5);
+        assert!(!truncated, "offset 5 + 5 == total, nothing more");
+
+        // A real cut.
+        let (slice, _, truncated) = paginate(records(10), Some(3), Some(5));
+        assert_eq!(slice.len(), 3);
+        assert!(truncated);
+
+        // Offset at the end: empty, not truncated.
+        let (slice, _, truncated) = paginate(records(10), Some(10), Some(10));
+        assert!(slice.is_empty());
+        assert!(!truncated);
+
+        // No limit: never truncated.
+        let (slice, _, truncated) = paginate(records(4), None, Some(1));
+        assert_eq!(slice.len(), 3);
+        assert!(!truncated);
+    }
 }

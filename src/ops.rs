@@ -105,7 +105,17 @@ pub fn auto_archive(
 /// Where the exported Markdown lives.
 pub fn export_path(root: &Path, config: &Config) -> PathBuf {
     match &config.export_path {
-        Some(path) => PathBuf::from(path),
+        Some(path) => {
+            let path = PathBuf::from(path);
+            // A relative `export_path` resolves against the project root, not
+            // the process cwd (which made the destination depend on where
+            // `export` happened to be run from).
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
         None => root.join("docs/todo.md"),
     }
 }
