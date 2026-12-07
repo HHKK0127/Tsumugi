@@ -210,6 +210,39 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Archive a task with an optimistic lock (the sidebar's long-press).
+    #[command(name = "archive_task")]
+    ArchiveTask {
+        /// Task id (a leading `t#` or `#` is allowed; zero padding is ignored).
+        id: String,
+        /// The version you read; a mismatch exits 2 without writing.
+        #[arg(long)]
+        expected_version: i64,
+        /// Recorded in the activity log.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Report the verdict without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object (also on failure) and exit 2.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move an archived task back to the 'todo' status.
+    #[command(name = "unarchive_task")]
+    UnarchiveTask {
+        /// Task id (a leading `t#` or `#` is allowed; zero padding is ignored).
+        id: String,
+        /// The version you read; a mismatch exits 2 without writing.
+        #[arg(long)]
+        expected_version: Option<i64>,
+        /// Report the verdict without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object (also on failure) and exit 2.
+        #[arg(long)]
+        json: bool,
+    },
     /// Bring the database up to the current schema (with a snapshot first).
     #[command(name = "migrate")]
     Migrate,
@@ -782,6 +815,7 @@ fn run_command(
                 "blocked": blocked,
                 "version": task.version,
                 "source_ref": source_ref,
+                "archived_reason": task.archived_reason,
                 "defer_until": task.defer_until,
                 "notes": task
                     .notes
@@ -1082,6 +1116,129 @@ fn run_command(
                 None => {
                     eprintln!("error: NOT_FOUND: task {id:?}");
                     std::process::exit(2);
+                }
+            }
+        }
+        Command::ArchiveTask {
+            id,
+            expected_version,
+            reason,
+            dry_run,
+            json,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run {
+                match store.check_complete(project_id, &id, Some(expected_version))? {
+                    tsumugi::store::CompleteOutcome::Completed { .. } => {
+                        let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                        if json {
+                            outln!(
+                                "{}",
+                                serde_json::json!({
+                                    "dry_run": true,
+                                    "id": id,
+                                    "would": "archived",
+                                    "version": version,
+                                })
+                            );
+                        } else {
+                            outln!("dry-run: would archive #{id} (now archived)");
+                        }
+                    }
+                    other => complete_failure(other, json),
+                }
+            } else {
+                match store.set_status_versioned(
+                    project_id,
+                    &id,
+                    tsumugi::models::Status::Archived,
+                    reason.as_deref(),
+                    Some(expected_version),
+                )? {
+                    tsumugi::store::CompleteOutcome::Completed { .. } => {
+                        let task = store
+                            .get_task(project_id, &id)?
+                            .ok_or_else(|| anyhow::anyhow!("task {id} vanished after archive"))?;
+                        if json {
+                            outln!(
+                                "{}",
+                                serde_json::json!({
+                                    "id": task.id,
+                                    "status": task.status,
+                                    "version": task.version,
+                                })
+                            );
+                        } else {
+                            outln!(
+                                "Archived {} (version {}).",
+                                tsumugi::id::display_id(&task.id),
+                                task.version
+                            );
+                        }
+                    }
+                    other => complete_failure(other, json),
+                }
+            }
+        }
+        Command::UnarchiveTask {
+            id,
+            expected_version,
+            dry_run,
+            json,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run {
+                match store.check_complete(project_id, &id, expected_version)? {
+                    tsumugi::store::CompleteOutcome::Completed { .. } => {
+                        let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                        if json {
+                            outln!(
+                                "{}",
+                                serde_json::json!({
+                                    "dry_run": true,
+                                    "id": id,
+                                    "would": "todo",
+                                    "version": version,
+                                })
+                            );
+                        } else {
+                            outln!("dry-run: would unarchive #{id} (now todo)");
+                        }
+                    }
+                    other => complete_failure(other, json),
+                }
+            } else {
+                match store.set_status_versioned(
+                    project_id,
+                    &id,
+                    tsumugi::models::Status::Todo,
+                    None,
+                    expected_version,
+                )? {
+                    tsumugi::store::CompleteOutcome::Completed { .. } => {
+                        let task = store
+                            .get_task(project_id, &id)?
+                            .ok_or_else(|| anyhow::anyhow!("task {id} vanished after unarchive"))?;
+                        if json {
+                            outln!(
+                                "{}",
+                                serde_json::json!({
+                                    "id": task.id,
+                                    "status": task.status,
+                                    "version": task.version,
+                                })
+                            );
+                        } else {
+                            outln!(
+                                "Unarchived {} (version {}).",
+                                tsumugi::id::display_id(&task.id),
+                                task.version
+                            );
+                        }
+                    }
+                    other => complete_failure(other, json),
                 }
             }
         }

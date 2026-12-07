@@ -1202,9 +1202,79 @@ impl Store {
         status: Status,
         with_subtasks: bool,
     ) -> Result<usize> {
+        match self.set_status_inner(project_id, task_ids, status, with_subtasks, None, None)? {
+            CompleteOutcome::Completed { affected } => Ok(affected),
+            // `checked = None` never produces the other variants.
+            CompleteOutcome::NotFound { task_id } => bail!("task {task_id:?} not found"),
+            CompleteOutcome::VersionConflict { task_id, .. } => {
+                bail!("task {task_id:?} changed concurrently")
+            }
+        }
+    }
+
+    /// [`Store::set_status`] with an optimistic lock and an activity `reason`
+    /// (the CLI `archive_task` / `unarchive_task`).
+    ///
+    /// The existence check, the version check, and the write share one
+    /// `IMMEDIATE` transaction, so a concurrent write cannot slip between them.
+    pub fn set_status_versioned(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        status: Status,
+        reason: Option<&str>,
+        expected_version: Option<i64>,
+    ) -> Result<CompleteOutcome> {
+        self.set_status_inner(
+            project_id,
+            &[task_id.to_string()],
+            status,
+            false,
+            Some((task_id, expected_version)),
+            reason,
+        )
+    }
+
+    /// Shared body of [`Store::set_status_many`] and
+    /// [`Store::set_status_versioned`].
+    ///
+    /// `checked = Some((id, expected_version))` adds an existence/version gate
+    /// on *id* inside the transaction; `None` keeps the legacy behaviour.
+    fn set_status_inner(
+        &self,
+        project_id: i64,
+        task_ids: &[String],
+        status: Status,
+        with_subtasks: bool,
+        checked: Option<(&str, Option<i64>)>,
+        reason: Option<&str>,
+    ) -> Result<CompleteOutcome> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let ts = now_iso();
+        if let Some((task_id, expected_version)) = checked {
+            let actual: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(actual) = actual else {
+                return Ok(CompleteOutcome::NotFound {
+                    task_id: task_id.to_string(),
+                });
+            };
+            if let Some(expected) = expected_version {
+                if expected != actual {
+                    return Ok(CompleteOutcome::VersionConflict {
+                        task_id: task_id.to_string(),
+                        expected,
+                        actual,
+                    });
+                }
+            }
+        }
         let mut affected = 0usize;
         let mut seeds: Vec<String> = Vec::new();
         for task_id in task_ids {
@@ -1243,7 +1313,9 @@ impl Store {
                 "status",
                 None,
                 None,
-                Some(status.as_str()),
+                reason
+                    .filter(|value| !value.trim().is_empty())
+                    .or(Some(status.as_str())),
             )?;
             seeds.extend(ids);
         }
@@ -1251,7 +1323,7 @@ impl Store {
         self.note_recompute(&outcome);
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
-        Ok(affected)
+        Ok(CompleteOutcome::Completed { affected })
     }
 
     /// Soft-delete *task_id* (and optionally its descendants). Returns the

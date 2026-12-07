@@ -161,6 +161,13 @@ struct ArchiveArgs {
     /// Also archive every descendant of each id.
     #[serde(default)]
     with_subtasks: bool,
+    /// Optimistic lock: refuse with `VERSION_CONFLICT` when the stored version
+    /// differs. Only valid with a single id.
+    #[serde(default)]
+    expected_version: Option<i64>,
+    /// Recorded in the activity log.
+    #[serde(default)]
+    reason: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -169,6 +176,10 @@ struct ArchiveArgs {
 struct UnarchiveArgs {
     /// Ids to move back to the 'todo' status.
     task_ids: Vec<String>,
+    /// Optimistic lock: refuse with `VERSION_CONFLICT` when the stored version
+    /// differs. Only valid with a single id.
+    #[serde(default)]
+    expected_version: Option<i64>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -1088,6 +1099,45 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if let Some(expected) = args.expected_version {
+            if ids.len() != 1 {
+                return error_result_details(
+                    "VALIDATION",
+                    "expected_version requires exactly one task id",
+                    Some("pass a single task_id, or omit expected_version"),
+                    json!({ "task_ids": ids }),
+                );
+            }
+            let id = &ids[0];
+            return match self.store.set_status_versioned(
+                project_id,
+                id,
+                Status::Archived,
+                args.reason.as_deref(),
+                Some(expected),
+            ) {
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
+                    text_result(format!("Archived {affected} task(s)."))
+                }
+                Ok(crate::store::CompleteOutcome::VersionConflict {
+                    task_id,
+                    expected,
+                    actual,
+                }) => error_result_details(
+                    "VERSION_CONFLICT",
+                    &format!("#{task_id} changed: expected version {expected}, found {actual}"),
+                    Some("re-read the task and retry with the new version"),
+                    json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                ),
+                Ok(crate::store::CompleteOutcome::NotFound { task_id }) => error_result_details(
+                    "NOT_FOUND",
+                    &format!("task {task_id:?} not found"),
+                    None,
+                    json!({ "task_id": task_id }),
+                ),
+                Err(err) => error_result(format!("Error: {err}")),
+            };
+        }
         let affected = self
             .store
             .set_status_many(project_id, &ids, Status::Archived, args.with_subtasks)
@@ -1102,6 +1152,45 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
+        if let Some(expected) = args.expected_version {
+            if ids.len() != 1 {
+                return error_result_details(
+                    "VALIDATION",
+                    "expected_version requires exactly one task id",
+                    Some("pass a single task_id, or omit expected_version"),
+                    json!({ "task_ids": ids }),
+                );
+            }
+            let id = &ids[0];
+            return match self.store.set_status_versioned(
+                project_id,
+                id,
+                Status::Todo,
+                None,
+                Some(expected),
+            ) {
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
+                    text_result(format!("Unarchived {affected} task(s)."))
+                }
+                Ok(crate::store::CompleteOutcome::VersionConflict {
+                    task_id,
+                    expected,
+                    actual,
+                }) => error_result_details(
+                    "VERSION_CONFLICT",
+                    &format!("#{task_id} changed: expected version {expected}, found {actual}"),
+                    Some("re-read the task and retry with the new version"),
+                    json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                ),
+                Ok(crate::store::CompleteOutcome::NotFound { task_id }) => error_result_details(
+                    "NOT_FOUND",
+                    &format!("task {task_id:?} not found"),
+                    None,
+                    json!({ "task_id": task_id }),
+                ),
+                Err(err) => error_result(format!("Error: {err}")),
+            };
+        }
         let affected = self
             .store
             .set_status_many(project_id, &ids, Status::Todo, false)
