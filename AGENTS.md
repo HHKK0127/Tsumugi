@@ -18,6 +18,10 @@ cargo run --features dev -- sandbox run  # isolated scenarios + invariants
 Do not push until CI is green. The only exception is a CI-repair commit on its
 own.
 
+After replacing the installed server binary (`~/.local/bin/tsumugi`), run
+`opencode reload` — a long-lived MCP session otherwise keeps the old binary and
+silently ignores new arguments such as `dry_run`.
+
 ### Sandbox (feature `dev`)
 
 `sandbox run` copies the database with the SQLite backup API into a throwaway
