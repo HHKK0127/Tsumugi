@@ -277,6 +277,7 @@ function View(props: {
   busyId: Accessor<string | undefined>
   notice: Accessor<Notice | undefined>
   onActivate: (row: Row) => void
+  onHover: (row: Row) => void
 }) {
   const text = () => props.theme?.text ?? {}
   const feedback = () => props.theme?.feedback ?? {}
@@ -323,22 +324,31 @@ function View(props: {
       </Show>
       <For each={props.doc().tasks}>
         {(row) => (
-          <text
-            wrapMode="none"
+          // The mouse handlers go on the row BOX, not the text: OpenCode's
+          // built-in sidebar rows do the same, and a `<text>` does not receive
+          // the click. `width=100%`/`height=1` give the row a hit area.
+          <box
+            flexDirection="row"
+            width="100%"
+            height={1}
+            flexShrink={0}
+            onMouseOver={() => props.onHover(row)}
             onMouseUp={(event: any) => {
               if (event?.button !== 0) return
               event?.stopPropagation?.()
               activate(row)
             }}
           >
-            <span style={{ fg: markerColor(row) }}>{marker(row) + " "}</span>
-            <span style={{ fg: text().faint }}>
-              {`${label(row)}${row.source_ref ? ` (${row.source_ref})` : ""}`}
-            </span>
-            <span style={{ fg: props.busyId() === row.id ? text().faint : text().muted }}>
-              {` ${row.title}`}
-            </span>
-          </text>
+            <text wrapMode="none" selectable={false}>
+              <span style={{ fg: markerColor(row) }}>{marker(row) + " "}</span>
+              <span style={{ fg: text().faint }}>
+                {`${label(row)}${row.source_ref ? ` (${row.source_ref})` : ""}`}
+              </span>
+              <span style={{ fg: props.busyId() === row.id ? text().faint : text().muted }}>
+                {` ${row.title}`}
+              </span>
+            </text>
+          </box>
         )}
       </For>
     </box>
@@ -364,6 +374,15 @@ export default {
     // Bumped by a write so an in-flight poll does not hide it behind its etag.
     let generation = 0
     let lastClick = { id: "", at: 0 }
+    // Diagnostic: log the first hover per id, so a click test can tell "the
+    // slot receives no mouse events" from "only onMouseUp is not delivered".
+    let lastHover = ""
+
+    const onHover = (row: Row) => {
+      if (lastHover === row.id) return
+      lastHover = row.id
+      mark(`hover ${row.id}`)
+    }
 
     const render = () => (
       <View
@@ -372,6 +391,7 @@ export default {
         busyId={busyId}
         notice={notice}
         onActivate={activate}
+        onHover={onHover}
       />
     )
 
