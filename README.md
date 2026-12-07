@@ -82,7 +82,7 @@ ai-todo（前身の MCP サーバー）からの呼び出し対応:
 # crates.io から（公開後）
 cargo install tsumugi
 # リポジトリのタグを固定して（--locked 必須）
-cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.1 --locked
+cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.2 --locked
 # クローン済みのリポジトリ内なら
 cargo install --path . --root ~/.local --force   # ~/.local/bin/tsumugi
 ```
@@ -258,7 +258,7 @@ Call mapping from ai-todo (the predecessor MCP server):
 # From crates.io (after publication)
 cargo install tsumugi
 # From the repository (pinned tag; --locked is required)
-cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.1 --locked
+cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.2 --locked
 # Inside a clone
 cargo install --path . --root ~/.local --force   # installs ~/.local/bin/tsumugi
 ```

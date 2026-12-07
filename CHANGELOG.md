@@ -4,27 +4,64 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.2] - Unreleased
+## [0.2.2] - 2026-12-07
 
-- `duplicates` (CLI): the default `--limit` is now unlimited (it only trims the
-  printed rows); the output ends with the exact total, `N pairs (all)` or
-  `N pairs (limited from M)`. The threshold comparison is pinned as inclusive
-  (`>=`) by `tests/duplicates.rs`.
+### Added
+
 - `list` (CLI): a read-only JSON snapshot of open tasks (`--all`, `--status`)
   with the effective `blocked` flag, the `ready` four-tier order, `--max-title`,
-  `--with-source-ref`, `--format plain`, and a deterministic `--etag`.
+  `--with-source-ref`, `--format plain`, a deterministic `--etag`, and the
+  `--ready` / `--tag` filters (exact tag match, multiple tags AND).
+- `list --ready` (CLI): intersects with the `ready` set; the conditions are
+  shared with `ready`, not copied, and an equivalence test pins them.
 - `show <id> --json` (CLI): the full task (notes, sources, activity, version,
   status, priority, tags, blocked, `source_ref`) for the `update_task`
   pre-step; a missing id is `NOT_FOUND`.
 - `resolve <ai-todo-id>` (CLI): the tsumugi id whose first note carries
   `ai-todo:#<id>`; a missing id is `NOT_FOUND`.
+- `start_task` / `complete_task` (CLI): the sidebar write path, with an
+  optimistic lock (`--expected-version`), `--dry-run`, `--json`, and exit 2 on
+  `VERSION_CONFLICT` / `NOT_READY`.
+- `add_task` / `add_note` (CLI): the write twins of the MCP tools, with the
+  duplicate-title guard, id normalisation, `--json` (`id` / `display_id` /
+  `version`), and `--dry-run`.
+- `archive_task` / `unarchive_task` (CLI): the status change with an optimistic
+  lock (`--expected-version`), `--reason`, `--dry-run`, `--json`, and exit 2 on
+  `VERSION_CONFLICT`. The MCP `archive_task` / `unarchive_task` gain the same
+  optional `expected_version` (additive).
+- `show` now reports `archived_reason` (`manual` / `auto` / `superseded`).
+- `export --notes full|first|none`: `first` (the pre-commit hook's choice)
+  writes the head note plus any `ai-todo:#N` marker.
+- `list` rows carry `display_id` (`#018`), and `--format plain` uses it, so the
+  display form has one owner.
 - A leading `t#` is accepted wherever a task id is taken (`show`, `update_task`,
   …) and stripped before normal resolution; a bare `#87` still resolves to the
   tsumugi task.
+- Zero-padded ids (`#001`, `t#002.1`) are accepted everywhere an id is taken,
+  so the padded form `list` / the export display round-trips through `show`.
+- A closed stdout pipe (`list --format plain | head`) is a clean exit 0
+  instead of a panic.
 - `find_duplicates` (MCP): the default stays `live_only=false` (archived
   included), matching the CLI `duplicates`; `tests/duplicates.rs` pins both.
   The README/backlog now note that title-only similarity false-positives on
   shared boilerplate.
+
+### Changed
+
+- `get_active_tasks` (MCP): titles are truncated to 120 characters by default
+  and the row gains `title_truncated: true`; pass `max_title: 0` for the full
+  title. `list --max-title` behaves the same. **This is a quiet behaviour
+  change for existing consumers** — fetch the full text with `show <id>`.
+- `duplicates` (CLI): the default `--limit` is now unlimited (it only trims the
+  printed rows); the output ends with the exact total, `N pairs (all)` or
+  `N pairs (limited from M)`. The threshold comparison is pinned as inclusive
+  (`>=`) by `tests/duplicates.rs`.
+
+### Fixed
+
+- `show 001` (and `show t#001`, `resolve 0239`) no longer returns `NOT_FOUND`:
+  the leading zeros of each `.`-separated segment are stripped.
+- `list | head` no longer panics with `failed printing to stdout: Broken pipe`.
 
 ## [0.2.1] - 2026-12-06
 

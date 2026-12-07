@@ -1,6 +1,6 @@
 [package]
 name = "tsumugi"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.89"
 description = "Tsumugi — a SQLite-backed TODO tracker exposed as a Model Context Protocol (MCP) server"
@@ -18,6 +18,7 @@ exclude = [
     "docs/",
     ".github/",
     "release/",
+    "scripts/",
     "AGENTS.md",
     "about.hbs",
     "about-md.hbs",
