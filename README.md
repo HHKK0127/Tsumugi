@@ -166,7 +166,7 @@ tsumugi add_note 18 "本文" --json
 
 ### OpenCode サイドバー（外部プラグイン）
 
-OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar) にあります（プラグイン本体 `tui.tsx` と `tui.json` / `cli.json` の登録例）。tsumugi 内蔵の機能ではなく、OpenCode 側へコピーして使う外部プラグインです。
+OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar) にあります（プラグイン本体 `tui.tsx` と `tui.json` / `cli.json` の登録例）。**クリックで選択／解除（todo ⇄ in_progress）、長押し（500ms 以上）で完了**します。tsumugi 内蔵の機能ではなく、OpenCode 側へコピーして使う外部プラグインです。
 
 ## 設定ファイル
 
@@ -185,7 +185,7 @@ OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https:
 
 ## 生成物とドキュメント
 
-- タスクの生成物は **`docs/todo.md`**（`config.export_path` で変更可、`.gitignore` 済み）。**手書きの散文を置かないでください** — 次回 `export` で消えます。
+- タスクの生成物は **`docs/todo.md`**（`config.export_path` で変更可、`.gitignore` 済み）。**相対 `export_path` はプロジェクトルート基準**（0.2.3 以降。以前は cwd 基準）、絶対パスはそのまま使います。`tsumugi export-path` は解決後の絶対パスを表示します。**手書きの散文を置かないでください** — 次回 `export` で消えます。
 - 手書きのメモは `docs/backlog.md` / `docs/schema.md` に置きます。
 - 改行は `.gitattributes`（`* text=auto eol=lf`、`docs/todo.md text eol=lf`）で LF に正規化しています。
 - 既知の制約:
@@ -341,7 +341,9 @@ tsumugi add_note 18 "body" --json
 
 `export --notes full|first|none` (default `full`). **The hook uses `first`**
 (1.6MB -> 190KB) to keep the per-commit diff a practical size. `first` writes the
-head note (and any `ai-todo:#N` marker).
+head note (and any `ai-todo:#N` marker). `config.export_path` may be absolute or
+**project-root-relative** (a relative path is no longer cwd-relative as of
+0.2.3); `export-path` prints the resolved absolute path.
 
 ### pre-commit hook
 
@@ -354,8 +356,10 @@ existing hook** (`hook_install` is idempotent).
 
 An OpenCode sidebar example lives in
 [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar)
-(the plugin `tui.tsx` plus `tui.json` / `cli.json` registration examples). It is
-not built into tsumugi; it is an external plugin you copy into OpenCode.
+(the plugin `tui.tsx` plus `tui.json` / `cli.json` registration examples). **A
+click toggles select / deselect (todo ⇄ in_progress) and a long press (500 ms or
+more) completes.** It is not built into tsumugi; it is an external plugin you
+copy into OpenCode.
 
 ## Layout
 
