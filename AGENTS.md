@@ -42,6 +42,9 @@ every mutation. It is CLI-only, never an MCP tool, and never mixed into
   **once** and carried as data (`auto_archive` does this), never read twice.
 - A recompute closure is resolved in `plan` and carried on the `Plan` as
   material. **`apply` must not re-derive the closure.** See `src/closure.rs`.
+- The plan is **advisory**; the commit is authoritative. `apply`/`commit`
+  re-validates existence and version inside the write transaction, so a
+  plan-to-commit drift is a `VERSION_CONFLICT`, never a silent write.
 - Schema changes ship `user_version` bump + the 12-step ALTER together. Never
   edit an already-released migration in place.
 - The depth limit is the constant `closure::RECOMPUTE_MAX_DEPTH`. No literal.

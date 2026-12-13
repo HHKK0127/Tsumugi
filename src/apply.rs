@@ -180,16 +180,19 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 request.expected_version,
                 &plan.closure,
             )? {
-                crate::store::UpdateOutcome::Updated(_) => {
-                    Ok(CommitOutcome::Update { changed: plan.changes.len() })
-                }
+                crate::store::UpdateOutcome::Updated(_) => Ok(CommitOutcome::Update {
+                    changed: plan.changes.len(),
+                }),
                 crate::store::UpdateOutcome::NotFound => {
                     bail!("error: task #{} not found", plan.task_id)
                 }
-                crate::store::UpdateOutcome::Conflict { current_version } => bail!(
-                    "conflict: task #{} was modified concurrently (current_version={current_version})",
-                    plan.task_id
-                ),
+                crate::store::UpdateOutcome::Conflict { current_version } => {
+                    let expected = request.expected_version.unwrap_or_default();
+                    bail!(
+                        "VERSION_CONFLICT: #{} changed: expected version {expected}, found {current_version}",
+                        plan.task_id
+                    )
+                }
             }
         }
         Plan::Import(plan) => {

@@ -1700,9 +1700,10 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_single(&self.store, project_id, &id)?,
                 ),
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
+                Err(err) => commit_error(&err),
             },
-            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
+            // The plan's own check (e.g. VERSION_CONFLICT) also carries a code.
+            Err(err) => commit_error(&err),
         }
     }
 
@@ -2324,7 +2325,7 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_merge(&self.store, project_id, &keep, &merge_ids)?,
                 ),
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
+                Err(err) => commit_error(&err),
             },
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
@@ -3051,6 +3052,19 @@ fn state_merge(
 /// Purged rows are gone, so only the count is meaningful.
 fn state_purged(purged: usize) -> serde_json::Value {
     json!({ "tasks": [], "count": purged })
+}
+
+/// Map a `plan::commit` error to a coded result. A message that starts with an
+/// uppercase `CODE: ` (e.g. `VERSION_CONFLICT: ...`) uses that code; anything
+/// else is VALIDATION.
+fn commit_error(err: &anyhow::Error) -> Result<CallToolResult, McpError> {
+    let message = format!("{err}");
+    if let Some((code, rest)) = message.split_once(": ") {
+        if !code.is_empty() && code.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+            return error_result_details(code, rest, None, json!({}));
+        }
+    }
+    error_result_details("VALIDATION", &message, None, json!({}))
 }
 
 /// An error result that also carries the M5 structured envelope (with

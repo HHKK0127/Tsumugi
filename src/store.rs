@@ -2811,6 +2811,18 @@ impl Store {
             }
         }
 
+        // Capture the versions now; `merge_apply` re-checks them in its
+        // transaction (the plan is advisory, the commit is authoritative).
+        let mut versions: Vec<(String, i64)> = Vec::with_capacity(merge_ids.len() + 1);
+        for id in std::iter::once(keep_id).chain(merge_ids.iter().map(String::as_str)) {
+            let version: i64 = conn.query_row(
+                "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| r.get(0),
+            )?;
+            versions.push((id.to_string(), version));
+        }
+
         let keep_title = row_title(&conn, project_id, keep_id)?;
         let keep_tags: HashSet<String> = fetch_tags(&conn, project_id, keep_id)?
             .into_iter()
@@ -2960,6 +2972,7 @@ impl Store {
             from_status,
             from_parent,
             from_sort,
+            versions,
             now: now_iso(),
         })
     }
@@ -2982,6 +2995,24 @@ impl Store {
             match self.fetch_row(&tx, project_id, id)? {
                 Some(row) if row.status != "merged" && row.deleted_at.is_none() => {}
                 _ => bail!("merge task #{id} is already merged, deleted, or missing"),
+            }
+        }
+        // Version re-check: a plan-to-commit drift is a VERSION_CONFLICT, not a
+        // silent merge onto a newer row.
+        for (id, expected) in &materials.versions {
+            let actual: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM tasks WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match actual {
+                Some(actual) if actual == *expected => {}
+                Some(actual) => bail!(
+                    "VERSION_CONFLICT: #{id} changed: expected version {expected}, found {actual}"
+                ),
+                None => bail!("VERSION_CONFLICT: #{id} disappeared"),
             }
         }
 
@@ -4770,6 +4801,9 @@ pub struct MergeMaterials {
     pub from_status: Vec<(String, String)>,
     pub from_parent: Vec<(String, Option<String>)>,
     pub from_sort: Vec<(String, String)>,
+    /// `(id, version)` for the keep task and every merge source, captured at
+    /// plan time; `merge_apply` re-checks them inside the transaction.
+    pub versions: Vec<(String, i64)>,
     pub now: String,
 }
 

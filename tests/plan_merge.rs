@@ -205,3 +205,59 @@ fn merge_commit_rejects_after_state_change() {
     let err = plan::commit(&store, &plan).unwrap_err().to_string();
     assert!(err.contains("already merged"), "{err}");
 }
+
+// The commit is authoritative: a version drift between plan and commit is a
+// VERSION_CONFLICT, and the merge does not happen.
+#[test]
+fn merge_commit_rejects_version_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, pid) = store_in(dir.path());
+    let add = |title: &str| {
+        store
+            .add_task(
+                pid,
+                title,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .id
+    };
+    let keep = add("keep");
+    let src = add("src");
+    let plan = plan::merge(
+        &store,
+        pid,
+        &keep,
+        std::slice::from_ref(&src),
+        DuePolicy::Keep,
+        PriorityPolicy::Keep,
+        false,
+    )
+    .unwrap();
+
+    // Drift the source's version after the plan was built.
+    store
+        .update_task(
+            pid,
+            &src,
+            tsumugi::store::TaskUpdate {
+                title: Some("changed".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+
+    let err = plan::commit(&store, &plan).unwrap_err().to_string();
+    assert!(err.contains("VERSION_CONFLICT"), "{err}");
+    let task = store.get_task(pid, &src).unwrap().unwrap();
+    assert_ne!(task.status, "merged", "the merge must not happen");
+}

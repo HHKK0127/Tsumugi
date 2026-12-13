@@ -167,7 +167,7 @@ fn update_commit_detects_version_conflict() {
         .unwrap();
 
     let err = plan::commit(&store, &plan).unwrap_err().to_string();
-    assert!(err.contains("conflict"), "{err}");
+    assert!(err.contains("VERSION_CONFLICT"), "{err}");
 }
 
 // M6-2: update dry-run shows `field: old -> new` for changed fields only.
@@ -221,5 +221,5 @@ fn update_dry_run_detects_version_conflict() {
     let err = plan::update(&store, pid, &id, request, None, true)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("conflict"), "{err}");
+    assert!(err.contains("VERSION_CONFLICT"), "{err}");
 }

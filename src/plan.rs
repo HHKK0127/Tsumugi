@@ -706,7 +706,7 @@ pub fn update(
     if let Some(expected) = request.expected_version {
         if expected != current.version {
             bail!(
-                "conflict: task #{task_id} was modified concurrently. Re-read it and retry with expected_version={}",
+                "VERSION_CONFLICT: #{task_id} changed: expected version {expected}, found {}",
                 current.version
             );
         }
