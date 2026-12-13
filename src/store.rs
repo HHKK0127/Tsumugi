@@ -1293,7 +1293,7 @@ impl Store {
                             END,
                             archived_reason = CASE
                                 WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
-                                ELSE archived_reason
+                                ELSE NULL
                             END,
                             completed_at = CASE
                                 WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)

@@ -186,6 +186,18 @@ fn every_error_code_is_detected() {
         set_id_sort_empty(&f.db);
         assert!(codes(&diagnose(&f, false)).contains(&"ID_SORT_EMPTY"));
     }
+    // ARCHIVED_REASON_WITHOUT_ARCHIVE.
+    {
+        let f = healthy();
+        Connection::open(&f.db)
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET archived_reason = 'manual' WHERE id = '1'",
+                [],
+            )
+            .unwrap();
+        assert!(codes(&diagnose(&f, false)).contains(&"ARCHIVED_REASON_WITHOUT_ARCHIVE"));
+    }
     // PANIC_SEEN.
     {
         let f = healthy();
@@ -268,6 +280,12 @@ fn fix_repairs_safely_and_logs() {
         [],
     )
     .unwrap();
+    // a stale archived_reason on a non-archived task.
+    conn.execute(
+        "UPDATE tasks SET archived_reason = 'manual' WHERE id = '1'",
+        [],
+    )
+    .unwrap();
     // an orphan source that must NOT be deleted.
     conn.execute(
         "INSERT INTO task_sources(project_id, task_id, file, line, kind, hash, last_seen)
@@ -298,6 +316,14 @@ fn fix_repairs_safely_and_logs() {
         )
         .unwrap();
     assert_eq!(orphan, 1, "orphan source must not be deleted");
+    let reason: Option<String> = conn
+        .query_row(
+            "SELECT archived_reason FROM tasks WHERE id = '1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(reason.is_none(), "stale archived_reason cleared");
     let fixes: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM activity_log WHERE action = 'doctor_fix'",

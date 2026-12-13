@@ -190,3 +190,35 @@ fn unarchive_missing_is_not_found() {
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(v["error"]["code"], "NOT_FOUND");
 }
+
+// Unarchive (archived -> todo) must clear `archived_reason`; leaving it set is
+// the stale state that `ARCHIVED_REASON_WITHOUT_ARCHIVE` flags.
+#[test]
+fn unarchive_clears_archived_reason() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "round trip");
+    }
+    let (_o, err, code) = run(
+        &root,
+        &db,
+        &["archive_task", "1", "--expected-version", "1"],
+    );
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(show(&root, &db, "1")["archived_reason"], "manual");
+
+    let (_o, err, code) = run(
+        &root,
+        &db,
+        &["unarchive_task", "1", "--expected-version", "2"],
+    );
+    assert_eq!(code, 0, "stderr: {err}");
+    let task = show(&root, &db, "1");
+    assert_eq!(task["status"], "todo");
+    assert!(
+        task["archived_reason"].is_null(),
+        "unarchive must clear archived_reason: {task}"
+    );
+}

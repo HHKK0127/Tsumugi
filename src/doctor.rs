@@ -95,6 +95,7 @@ pub fn run(
     check_merged_into(&conn, project_id, &mut diagnostics);
     check_blocker_cycle(&conn, project_id, &mut diagnostics);
     check_id_sort(&conn, project_id, &mut diagnostics);
+    check_archived_reason(&conn, project_id, &mut diagnostics);
     check_sources(&conn, project_id, root, config, &mut diagnostics);
     check_project_is_home(root, &mut diagnostics);
     check_export_parent(root, config, &mut diagnostics);
@@ -366,6 +367,29 @@ fn check_id_sort(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) 
                 format!("{mismatch} task(s) whose id_sort does not extend the parent's"),
             )
             .with_hint("recompute ordering with: update_task (re-parent) or a repair pass"),
+        );
+    }
+}
+
+/// `archived_reason` is only meaningful while a task is archived; a live
+/// (non-archived) task carrying one is stale (e.g. left behind by an older
+/// `unarchive`). `--fix` clears it.
+fn check_archived_reason(conn: &Connection, project_id: i64, out: &mut Vec<Diagnostic>) {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tasks
+              WHERE project_id = ?1 AND archived_reason IS NOT NULL AND status <> 'archived'",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if n > 0 {
+        out.push(
+            Diagnostic::error(
+                "ARCHIVED_REASON_WITHOUT_ARCHIVE",
+                format!("{n} task(s) carry an archived_reason but are not archived"),
+            )
+            .with_hint("run `doctor --fix` to clear the stale archived_reason"),
         );
     }
 }
@@ -684,6 +708,14 @@ fn apply_fixes(
     if codes.contains("MERGED_INTO_SELF") {
         applied += tx.execute(
             "UPDATE tasks SET merged_into = NULL WHERE project_id = ?1 AND merged_into = id",
+            params![project_id],
+        )?;
+    }
+
+    if codes.contains("ARCHIVED_REASON_WITHOUT_ARCHIVE") {
+        applied += tx.execute(
+            "UPDATE tasks SET archived_reason = NULL
+              WHERE project_id = ?1 AND archived_reason IS NOT NULL AND status <> 'archived'",
             params![project_id],
         )?;
     }
