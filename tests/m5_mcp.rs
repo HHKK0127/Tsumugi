@@ -621,3 +621,42 @@ fn add_note_returns_note_id_and_version() {
     assert_eq!(sc["note_id"], 1, "{sc}");
     assert_eq!(sc["version"], 2, "{sc}");
 }
+
+// add_task(quiet=true) returns a single line.
+#[test]
+fn add_task_quiet_returns_one_line() {
+    let (dir, db, log) = setup();
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "a", "quiet": true}),
+    );
+    assert!(!out.contains('\n'), "quiet must be one line: {out:?}");
+    assert!(out.contains("#001"), "{out}");
+}
+
+// project_info on an empty project points at projects that do have tasks.
+#[test]
+fn project_info_guides_when_empty() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "a"}),
+    );
+    let empty = dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "project_info",
+        serde_json::json!({"project": empty.to_str().unwrap()}),
+    );
+    assert!(out.contains("No tasks here"), "{out}");
+    assert!(out.contains("use_project"), "{out}");
+}

@@ -95,6 +95,9 @@ struct AddTaskArgs {
     /// Report what would be created without writing.
     #[serde(default)]
     dry_run: bool,
+    /// Return a one-line result instead of the full task detail.
+    #[serde(default)]
+    quiet: bool,
     /// Override the auto-detected project root.
     #[serde(default)]
     project: Option<String>,
@@ -884,6 +887,9 @@ impl TodoServer {
                 &blocks,
             )
             .map_err(logical)?;
+        if args.quiet {
+            return text_result(format!("Created {}.", crate::id::display_id(&task.id)));
+        }
         text_result(format!(
             "Created task.\n\n{}",
             formatting::render_task_detail(&task)
@@ -974,6 +980,9 @@ impl TodoServer {
                 &blocks,
             )
             .map_err(logical)?;
+        if args.quiet {
+            return text_result(format!("Created {}.", crate::id::display_id(&task.id)));
+        }
         text_result(format!(
             "Created subtask.\n\n{}",
             formatting::render_task_detail(&task)
@@ -2736,10 +2745,34 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, reason) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let Stats { open, total, .. } = self.store.stats(project_id).map_err(internal)?;
-        text_result(format!(
+        let mut text = format!(
             "- root: `{root}`\n- resolved by: {}\n- open: {open} / total: {total}",
             reason.as_str()
-        ))
+        );
+        // An empty project is usually a resolution mistake; point at where the
+        // tasks actually are.
+        if total == 0 {
+            let others: Vec<_> = self
+                .store
+                .list_projects()
+                .map_err(internal)?
+                .into_iter()
+                .filter(|p| p.root != root && p.total_count > 0)
+                .take(3)
+                .collect();
+            if !others.is_empty() {
+                text.push_str(
+                    "\n\nNo tasks here. Projects with tasks (switch with `use_project`):",
+                );
+                for project in others {
+                    text.push_str(&format!(
+                        "\n- **{}** — open {} / total {}\n  `{}`",
+                        project.name, project.open_count, project.total_count, project.root
+                    ));
+                }
+            }
+        }
+        text_result(text)
     }
 
     #[tool(description = "List every project that has tasks recorded.")]
