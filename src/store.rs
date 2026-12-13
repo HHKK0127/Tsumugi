@@ -1835,6 +1835,30 @@ impl Store {
         )?)
     }
 
+    /// `(id, status, version)` for the given ids that still exist (read-only).
+    /// One prepared statement, no per-id `get_task` (which loads children).
+    pub fn task_states(
+        &self,
+        project_id: i64,
+        ids: &[String],
+    ) -> Result<Vec<(String, String, i64)>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, status, version FROM tasks WHERE project_id = ?1 AND id = ?2")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(row) = stmt
+                .query_row(params![project_id, id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?
+            {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+
     /// Title and `deleted_at` for one task (read-only).
     pub fn task_brief(
         &self,

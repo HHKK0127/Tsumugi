@@ -1206,10 +1206,13 @@ impl TodoServer {
             args.reason.as_deref(),
             args.expected_version,
         ) {
-            Ok(StartOutcome::Started(task)) => text_result(format!(
-                "Started task #{id}.\n\n{}",
-                formatting::render_task_detail(&task)
-            )),
+            Ok(StartOutcome::Started(task)) => text_result_with(
+                format!(
+                    "Started task #{id}.\n\n{}",
+                    formatting::render_task_detail(&task)
+                ),
+                state_single(&self.store, project_id, &task.id)?,
+            ),
             Ok(StartOutcome::NotFound) => error_result(format!("Error: task {id:?} not found")),
             Ok(StartOutcome::AlreadyInProgress) => error_result_details(
                 "ALREADY_IN_PROGRESS",
@@ -1330,9 +1333,10 @@ impl TodoServer {
                 reason,
                 Some(expected),
             ) {
-                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
-                    text_result(format!("Completed {affected} task(s)."))
-                }
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => text_result_with(
+                    format!("Completed {affected} task(s)."),
+                    state_many(&self.store, project_id, &ids)?,
+                ),
                 Ok(crate::store::CompleteOutcome::VersionConflict {
                     task_id,
                     expected,
@@ -1356,7 +1360,10 @@ impl TodoServer {
             .store
             .complete_tasks(project_id, &ids, args.with_subtasks, reason)
             .map_err(internal)?;
-        text_result(format!("Completed {affected} task(s)."))
+        text_result_with(
+            format!("Completed {affected} task(s)."),
+            state_many(&self.store, project_id, &ids)?,
+        )
     }
 
     #[tool(description = "Archive one or more tasks (moves them to the 'archived' status).")]
@@ -1432,9 +1439,10 @@ impl TodoServer {
                 args.reason.as_deref(),
                 Some(expected),
             ) {
-                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
-                    text_result(format!("Archived {affected} task(s)."))
-                }
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => text_result_with(
+                    format!("Archived {affected} task(s)."),
+                    state_many(&self.store, project_id, &ids)?,
+                ),
                 Ok(crate::store::CompleteOutcome::VersionConflict {
                     task_id,
                     expected,
@@ -1458,7 +1466,10 @@ impl TodoServer {
             .store
             .set_status_many(project_id, &ids, Status::Archived, args.with_subtasks)
             .map_err(internal)?;
-        text_result(format!("Archived {affected} task(s)."))
+        text_result_with(
+            format!("Archived {affected} task(s)."),
+            state_many(&self.store, project_id, &ids)?,
+        )
     }
 
     #[tool(description = "Move one or more archived/done tasks back to the 'todo' status.")]
@@ -1529,9 +1540,10 @@ impl TodoServer {
                 None,
                 Some(expected),
             ) {
-                Ok(crate::store::CompleteOutcome::Completed { affected }) => {
-                    text_result(format!("Unarchived {affected} task(s)."))
-                }
+                Ok(crate::store::CompleteOutcome::Completed { affected }) => text_result_with(
+                    format!("Unarchived {affected} task(s)."),
+                    state_many(&self.store, project_id, &ids)?,
+                ),
                 Ok(crate::store::CompleteOutcome::VersionConflict {
                     task_id,
                     expected,
@@ -1555,7 +1567,10 @@ impl TodoServer {
             .store
             .set_status_many(project_id, &ids, Status::Todo, false)
             .map_err(internal)?;
-        text_result(format!("Unarchived {affected} task(s)."))
+        text_result_with(
+            format!("Unarchived {affected} task(s)."),
+            state_many(&self.store, project_id, &ids)?,
+        )
     }
 
     #[tool(description = "Restore one or more soft-deleted / archived tasks.")]
@@ -1574,7 +1589,10 @@ impl TodoServer {
         ) {
             Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => text_result_with(
+                    crate::plan::summary(&plan, &outcome),
+                    state_many(&self.store, project_id, &ids)?,
+                ),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -1636,7 +1654,10 @@ impl TodoServer {
         match crate::plan::update(&self.store, project_id, &id, request, note, dry_run) {
             Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => text_result_with(
+                    crate::plan::summary(&plan, &outcome),
+                    state_single(&self.store, project_id, &id)?,
+                ),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -1667,7 +1688,10 @@ impl TodoServer {
         match crate::plan::delete(&self.store, project_id, ids, with_subtasks, dry_run) {
             Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => text_result_with(
+                    crate::plan::summary(&plan, &outcome),
+                    state_many(&self.store, project_id, ids)?,
+                ),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -1684,7 +1708,10 @@ impl TodoServer {
         match crate::plan::purge(&self.store, project_id, ids, force, dry_run) {
             Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => text_result_with(
+                    crate::plan::summary(&plan, &outcome),
+                    state_many(&self.store, project_id, ids)?,
+                ),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -1734,7 +1761,10 @@ impl TodoServer {
             .add_note(project_id, &id, &args.note)
             .map_err(internal)?
         {
-            Some(_) => text_result(format!("Added note to #{id}.")),
+            Some(_) => text_result_with(
+                format!("Added note to #{id}."),
+                state_single(&self.store, project_id, &id)?,
+            ),
             None => error_result_details(
                 "NOT_FOUND",
                 &format!("task {id:?} not found"),
@@ -2233,7 +2263,16 @@ impl TodoServer {
         ) {
             Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => {
+                    // The keep task and every merged source, so the caller can
+                    // continue without re-reading.
+                    let mut affected = vec![keep.clone()];
+                    affected.extend(merge_ids.iter().cloned());
+                    text_result_with(
+                        crate::plan::summary(&plan, &outcome),
+                        state_many(&self.store, project_id, &affected)?,
+                    )
+                }
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -2272,7 +2311,10 @@ impl TodoServer {
             )));
         }
         match self.store.unmerge(project_id, &id) {
-            Ok(true) => text_result(format!("Unmerged #{id}.")),
+            Ok(true) => text_result_with(
+                format!("Unmerged #{id}."),
+                state_single(&self.store, project_id, &id)?,
+            ),
             Ok(false) => error_result_details(
                 "VALIDATION",
                 &format!("#{id} is not merged"),
@@ -2859,6 +2901,55 @@ impl TodoServer {
 // --------------------------------------------------------------------------- //
 fn text_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+/// A success result that also carries `structuredContent` (the post-mutation
+/// `version`, so the caller can continue without re-reading).
+fn text_result_with(
+    text: impl Into<String>,
+    structured: serde_json::Value,
+) -> Result<CallToolResult, McpError> {
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    result.structured_content = Some(structured);
+    Ok(result)
+}
+
+/// `{"id","display_id","version","status"}` for one task (or `{"id"}` if gone).
+fn state_single(store: &Store, project_id: i64, id: &str) -> Result<serde_json::Value, McpError> {
+    let rows = store
+        .task_states(project_id, &[id.to_string()])
+        .map_err(internal)?;
+    Ok(match rows.into_iter().next() {
+        Some((id, status, version)) => json!({
+            "id": id,
+            "display_id": crate::id::display_id(&id),
+            "version": version,
+            "status": status,
+        }),
+        None => json!({ "id": id }),
+    })
+}
+
+/// `{"tasks":[{"id","display_id","version","status"},...],"count":N}`.
+fn state_many(
+    store: &Store,
+    project_id: i64,
+    ids: &[String],
+) -> Result<serde_json::Value, McpError> {
+    let rows = store.task_states(project_id, ids).map_err(internal)?;
+    let tasks: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, status, version)| {
+            json!({
+                "id": id,
+                "display_id": crate::id::display_id(id),
+                "version": version,
+                "status": status,
+            })
+        })
+        .collect();
+    let count = tasks.len();
+    Ok(json!({ "tasks": tasks, "count": count }))
 }
 
 fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {

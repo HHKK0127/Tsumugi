@@ -11,7 +11,14 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_tsumugi")
 }
 
-fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json::Value) -> String {
+/// The full `result` object (so tests can read `structuredContent`).
+fn call_tool_result(
+    project: &Path,
+    db: &Path,
+    log: &Path,
+    tool: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
     let mut child = Command::new(bin())
         .env("TSUMUGI_DB", db)
         .env("TSUMUGI_ERROR_LOG", log)
@@ -44,14 +51,18 @@ fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
             if value.get("id").and_then(|v| v.as_i64()) == Some(2) {
-                return value["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
+                return value["result"].clone();
             }
         }
     }
-    String::new()
+    serde_json::Value::Null
+}
+
+fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json::Value) -> String {
+    call_tool_result(project, db, log, tool, args)["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn run_cli(cwd: &Path, envs: &[(&str, &str)], args: &[&str]) -> String {
@@ -326,7 +337,7 @@ fn update_task_noop_does_not_bump_version() {
 // update_task(note) delegates to add_note: it writes a note and bumps the
 // version exactly once, instead of being silently ignored.
 #[test]
-fn update_task_note_delegates_to_add_note() {
+fn update_task_note_is_applied() {
     let (dir, db, log) = setup();
     call_tool(
         dir.path(),
@@ -368,4 +379,37 @@ fn update_task_note_delegates_to_add_note() {
     assert!(out.contains("VALIDATION"), "{out}");
     assert_eq!(snapshot(&db).1, 1, "the empty note must not be written");
     assert_eq!(snapshot(&db).0, 2);
+}
+
+// 3: mutations return the new version in structuredContent (single id flat,
+// many ids as {tasks,count}); a dry run returns none.
+#[test]
+fn mutations_return_the_new_version() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    call("add_task", serde_json::json!({"title": "a"}));
+    call("add_task", serde_json::json!({"title": "b"}));
+
+    // Single id: a flat record.
+    let sc = call("start_task", serde_json::json!({"task_id": "1"}))["structuredContent"].clone();
+    assert_eq!(sc["id"], "1", "{sc}");
+    assert_eq!(sc["display_id"], "#001", "{sc}");
+    assert_eq!(sc["version"], 2, "{sc}");
+    assert_eq!(sc["status"], "in_progress", "{sc}");
+
+    // Many ids: {tasks, count}.
+    let sc =
+        call("archive_task", serde_json::json!({"task_ids": ["2"]}))["structuredContent"].clone();
+    assert_eq!(sc["count"], 1, "{sc}");
+    assert_eq!(sc["tasks"][0]["id"], "2", "{sc}");
+    assert_eq!(sc["tasks"][0]["version"], 2, "{sc}");
+    assert_eq!(sc["tasks"][0]["status"], "archived", "{sc}");
+
+    // A dry run reports no version (nothing changed).
+    let result = call(
+        "archive_task",
+        serde_json::json!({"task_ids": ["2"], "dry_run": true}),
+    );
+    assert!(result.get("structuredContent").is_none(), "{result}");
 }
