@@ -122,3 +122,42 @@ fn complete_tasks_applies_to_all() {
     assert_eq!(status_of(&store, pid, &a), "done");
     assert_eq!(status_of(&store, pid, &b), "done");
 }
+
+// update_task(note) writes the note in the same transaction as the UPDATE: a
+// failing note insert must roll back the field change and the version bump.
+#[test]
+fn update_task_note_is_atomic() {
+    let (store, dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let a = add(&store, pid, "a");
+    let before = store.get_task(pid, &a).unwrap().unwrap().version;
+
+    // Fail every note insert.
+    rusqlite::Connection::open(dir.path().join("t.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_note BEFORE INSERT ON notes
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+
+    let err = store.update_task(
+        pid,
+        &a,
+        tsumugi::store::TaskUpdate {
+            title: Some("renamed".into()),
+            note: Some("hello".into()),
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(
+        err.is_err(),
+        "the failing note insert must abort the update"
+    );
+
+    let task = store.get_task(pid, &a).unwrap().unwrap();
+    assert_eq!(task.version, before, "the version must not move");
+    assert_eq!(task.title, "a", "the field update must roll back");
+    assert_eq!(task.notes.len(), 0, "no note must be written");
+}

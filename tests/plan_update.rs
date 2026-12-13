@@ -129,7 +129,7 @@ fn update_start_respects_blockers() {
         status: Some("in_progress".into()),
         ..Default::default()
     };
-    let err = plan::update(&store, pid, &blocked, request.clone(), true)
+    let err = plan::update(&store, pid, &blocked, request.clone(), None, true)
         .unwrap_err()
         .to_string();
     assert!(err.contains("blocked by"), "{err}");
@@ -138,7 +138,7 @@ fn update_start_respects_blockers() {
         force: true,
         ..request
     };
-    assert!(plan::update(&store, pid, &blocked, forced, true).is_ok());
+    assert!(plan::update(&store, pid, &blocked, forced, None, true).is_ok());
 }
 
 // M6-34: a version that advances after planning fails at commit.
@@ -151,7 +151,7 @@ fn update_commit_detects_version_conflict() {
         expected_version: Some(1),
         ..Default::default()
     };
-    let plan = plan::update(&store, pid, &id, request, false).unwrap();
+    let plan = plan::update(&store, pid, &id, request, None, false).unwrap();
 
     // Another writer bumps the version.
     store
@@ -183,7 +183,7 @@ fn update_dry_run_shows_field_diff() {
         title: Some("task".into()),
         ..Default::default()
     };
-    let plan = plan::update(&store, pid, &id, request, true).unwrap();
+    let plan = plan::update(&store, pid, &id, request, None, true).unwrap();
     let text = plan::render(&plan);
     assert!(text.contains("priority: medium -> high"), "{text}");
     assert!(text.contains("status: todo -> in_progress"), "{text}");
@@ -202,7 +202,7 @@ fn update_dry_run_rejects_invalid_status() {
         status: Some("nonsense".into()),
         ..Default::default()
     };
-    let err = plan::update(&store, pid, &id, request, true)
+    let err = plan::update(&store, pid, &id, request, None, true)
         .unwrap_err()
         .to_string();
     assert!(err.contains("unknown status"), "{err}");
@@ -218,7 +218,7 @@ fn update_dry_run_detects_version_conflict() {
         expected_version: Some(99),
         ..Default::default()
     };
-    let err = plan::update(&store, pid, &id, request, true)
+    let err = plan::update(&store, pid, &id, request, None, true)
         .unwrap_err()
         .to_string();
     assert!(err.contains("conflict"), "{err}");

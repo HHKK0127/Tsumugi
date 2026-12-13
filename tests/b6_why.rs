@@ -64,6 +64,7 @@ fn set_defer(store: &Store, pid: i64, id: &str, value: Option<&str>) {
             defer_until: Some(value.map(str::to_string)),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();

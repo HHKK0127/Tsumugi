@@ -1631,36 +1631,12 @@ impl TodoServer {
             expected_version: args.expected_version,
             force: args.force.unwrap_or(false),
         };
-        match crate::plan::update(&self.store, project_id, &id, request, dry_run) {
-            Ok(plan) if dry_run => {
-                let mut text = crate::plan::render(&plan);
-                if let Some(body) = &note {
-                    text.push_str(&format!("\n- note: {} char(s)", body.chars().count()));
-                }
-                text_result(text)
-            }
+        // `note` is written by `plan::commit` in the same transaction as the
+        // field update (a separate `add_note` would break atomicity).
+        match crate::plan::update(&self.store, project_id, &id, request, note, dry_run) {
+            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => {
-                    let mut text = crate::plan::summary(&plan, &outcome);
-                    if let Some(body) = &note {
-                        match self
-                            .store
-                            .add_note(project_id, &id, body)
-                            .map_err(internal)?
-                        {
-                            Some(_) => text.push_str(&format!("\nAdded a note to #{id}.")),
-                            None => {
-                                return error_result_details(
-                                    "NOT_FOUND",
-                                    &format!("task {id:?} not found"),
-                                    None,
-                                    json!({ "task_id": id }),
-                                )
-                            }
-                        }
-                    }
-                    text_result(text)
-                }
+                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),

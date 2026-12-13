@@ -67,7 +67,7 @@ fn set_defer(store: &Store, pid: i64, id: &str, value: Option<&str>) {
         defer_until: Some(value.map(str::to_string)),
         ..Default::default()
     };
-    let plan = plan::update(store, pid, id, req, false).unwrap();
+    let plan = plan::update(store, pid, id, req, None, false).unwrap();
     plan::commit(store, &plan).unwrap();
 }
 
@@ -161,6 +161,7 @@ fn defer_timestamp_validation() {
                 defer_until: Some(Some(value.to_string())),
                 ..Default::default()
             },
+            None,
             true,
         )
         .unwrap_err()
@@ -201,6 +202,7 @@ fn defer_three_states() {
             defer_until: None,
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();

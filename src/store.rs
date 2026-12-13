@@ -64,6 +64,8 @@ pub struct TaskUpdate {
     /// Three-state defer: `None` = leave, `Some(None)` = clear,
     /// `Some(Some(ts))` = set (validated UTC `YYYY-MM-DDTHH:MM:SSZ`).
     pub defer_until: Option<Option<String>>,
+    /// Append a note in the same transaction as the update.
+    pub note: Option<String>,
 }
 
 /// Result of an [`Store::update_task`] call.
@@ -772,6 +774,27 @@ impl Store {
                 task_id,
                 "supersedes",
                 &format!("#{target} inherited={inherited}"),
+            )?;
+        }
+        // The note is written in this same transaction: a failure here rolls
+        // back the UPDATE too, so "version bumped, note missing" cannot happen.
+        if let Some(body) = &update.note {
+            let body = body.trim();
+            if body.is_empty() {
+                return Err(anyhow!("note body must not be empty"));
+            }
+            tx.execute(
+                "INSERT INTO notes(project_id, task_id, body, created_at) VALUES(?1, ?2, ?3, ?4)",
+                params![project_id, task_id, body, ts],
+            )?;
+            self.log(
+                &tx,
+                project_id,
+                Some(task_id),
+                "note",
+                None,
+                None,
+                Some(&format!("len={}", body.chars().count())),
             )?;
         }
         // Recompute blocked/todo for the closure of everything this update

@@ -168,7 +168,7 @@ fn supersede_in_progress_warns() {
         supersedes: Some(target.clone()),
         ..Default::default()
     };
-    let plan = plan::update(&store, pid, &replacement, request, true).unwrap();
+    let plan = plan::update(&store, pid, &replacement, request, None, true).unwrap();
     assert!(
         plan::render(&plan).contains("warn: superseded an in_progress task"),
         "{}",
@@ -184,6 +184,7 @@ fn supersede_in_progress_warns() {
             supersedes: Some(target.clone()),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
@@ -276,6 +277,7 @@ fn relation_activity_rows() {
             blockers_add: vec![b.clone()],
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -372,6 +374,7 @@ fn supersede_inherits_blockers() {
             supersedes: Some(b.clone()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();

@@ -81,6 +81,7 @@ fn commit_does_not_re_derive_closure() {
             status: Some("done".into()),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();

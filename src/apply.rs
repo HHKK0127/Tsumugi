@@ -136,13 +136,15 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         Plan::Update(plan) => {
             let request = &plan.request;
             // A request that changes no field and has no blocker/relation/
-            // supersede side effect must not bump the version (a bare
-            // `update_task {task_id}` used to).
+            // supersede/note side effect must not bump the version (a bare
+            // `update_task {task_id}` used to). `note` counts as a side effect,
+            // so a note-only update still runs the transaction (and its bump).
             let side_effects = !request.blockers_add.is_empty()
                 || !request.blockers_remove.is_empty()
                 || !request.relates_add.is_empty()
                 || !request.relates_remove.is_empty()
-                || request.supersedes.is_some();
+                || request.supersedes.is_some()
+                || plan.note.is_some();
             if plan.changes.is_empty() && plan.transitions.is_empty() && !side_effects {
                 return Ok(CommitOutcome::Update { changed: 0 });
             }
@@ -169,6 +171,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 relates_remove: request.relates_remove.clone(),
                 supersedes: request.supersedes.clone(),
                 defer_until: request.defer_until.clone(),
+                note: plan.note.clone(),
             };
             match store.update_task_with_closure(
                 plan.project_id,

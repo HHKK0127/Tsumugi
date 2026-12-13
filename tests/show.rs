@@ -196,7 +196,7 @@ fn version_feeds_expected_version() {
         ..Default::default()
     };
     assert!(
-        plan::update(&store, pid, &task.id, ok, true).is_ok(),
+        plan::update(&store, pid, &task.id, ok, None, true).is_ok(),
         "the shown version must be accepted"
     );
 
@@ -206,7 +206,7 @@ fn version_feeds_expected_version() {
         ..Default::default()
     };
     assert!(
-        plan::update(&store, pid, &task.id, stale, true).is_err(),
+        plan::update(&store, pid, &task.id, stale, None, true).is_err(),
         "a stale version must conflict"
     );
 }

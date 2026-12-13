@@ -353,7 +353,7 @@ fn update_task_note_delegates_to_add_note() {
         "update_task",
         serde_json::json!({"task_id": "1", "note": "hello"}),
     );
-    assert!(out.contains("Added a note"), "{out}");
+    assert!(out.contains("note added"), "{out}");
     assert_eq!(snapshot(&db).1, 1, "the note must be written");
     assert_eq!(snapshot(&db).0, 2, "note-only bumps the version once");
 

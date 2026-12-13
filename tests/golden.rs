@@ -103,6 +103,7 @@ fn build(tool: &str, store: &Store, pid: i64, dir: &Path, dry: bool) -> Plan {
                 priority: Some("high".into()),
                 ..Default::default()
             },
+            None,
             dry,
         )
         .unwrap(),

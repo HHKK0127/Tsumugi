@@ -100,6 +100,7 @@ fn all_eight_dry_runs_leave_db_untouched() {
             title: Some("renamed".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();

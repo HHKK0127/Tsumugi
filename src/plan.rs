@@ -603,6 +603,8 @@ pub struct Update {
     pub dry_run: bool,
     pub task_id: String,
     pub request: UpdateRequest,
+    /// A note to append in the same transaction as the update.
+    pub note: Option<String>,
     /// Only the fields that actually change.
     pub changes: Vec<FieldChange>,
     /// Non-fatal notes (e.g. superseding an in_progress task).
@@ -690,8 +692,14 @@ pub fn update(
     project_id: i64,
     task_id: &str,
     request: UpdateRequest,
+    note: Option<String>,
     dry_run: bool,
 ) -> Result<Plan> {
+    if let Some(body) = &note {
+        if body.trim().is_empty() {
+            bail!("error: VALIDATION: note body must not be empty");
+        }
+    }
     let current = store
         .get_task(project_id, task_id)?
         .ok_or_else(|| anyhow!("error: task #{task_id} not found"))?;
@@ -859,6 +867,7 @@ pub fn update(
         dry_run,
         task_id: task_id.to_string(),
         request: effective,
+        note,
         changes,
         warnings,
         transitions,
@@ -1127,13 +1136,17 @@ pub fn render(plan: &Plan) -> String {
                 .any(|(id, _, _)| id == &plan.task_id);
             let total = plan.changes.len()
                 + moved_descendants
-                + usize::from(own_auto && plan.changes.is_empty());
+                + usize::from(own_auto && plan.changes.is_empty())
+                + usize::from(plan.note.is_some());
             out.push_str(&format!(
                 "update_task #{}: {total} change(s)\n",
                 plan.task_id
             ));
-            if plan.changes.is_empty() && plan.transitions.is_empty() {
+            if plan.changes.is_empty() && plan.transitions.is_empty() && plan.note.is_none() {
                 out.push_str("- (no changes)\n");
+            }
+            if let Some(note) = &plan.note {
+                out.push_str(&format!("- note: {} char(s)\n", note.chars().count()));
             }
             for change in &plan.changes {
                 out.push_str(&format!(
@@ -1408,6 +1421,9 @@ pub fn summary(plan: &Plan, outcome: &CommitOutcome) -> String {
         }
         (Plan::Update(plan), CommitOutcome::Update { changed }) => {
             let mut out = format!("update_task #{}: {changed} field(s) changed", plan.task_id);
+            if let Some(note) = &plan.note {
+                out.push_str(&format!("\nnote added: {} char(s)", note.chars().count()));
+            }
             for warning in &plan.warnings {
                 out.push('\n');
                 out.push_str(warning);

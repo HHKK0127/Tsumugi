@@ -86,6 +86,7 @@ fn inherited_display() {
             status: Some("in_progress".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap_err()

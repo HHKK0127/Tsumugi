@@ -226,6 +226,7 @@ fn dry_run_matches_apply_on_deep_chain() {
             status: Some("done".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -251,6 +252,7 @@ fn dry_run_matches_apply_on_deep_chain() {
             status: Some("done".into()),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();

@@ -289,7 +289,7 @@ fn update_omits_unchanged_fields() {
         priority: Some("high".into()),
         ..Default::default()
     };
-    let plan = plan::update(&store, pid, &id, request, true).unwrap();
+    let plan = plan::update(&store, pid, &id, request, None, true).unwrap();
     match &plan {
         plan::Plan::Update(update) => {
             assert!(

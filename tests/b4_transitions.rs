@@ -290,6 +290,7 @@ fn dry_run_does_not_transition() {
             blockers_add: vec![b.clone()],
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -439,6 +440,7 @@ fn manual_block_propagates_to_descendants() {
             status: Some("in_progress".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap_err()
@@ -452,6 +454,7 @@ fn manual_block_propagates_to_descendants() {
             status: Some("in_progress".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap_err()
@@ -547,6 +550,7 @@ fn dry_run_lists_descendants() {
             blockers_add: vec![x.clone()],
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -586,6 +590,7 @@ fn dry_run_count_matches_apply_on_remove() {
             blockers_remove: vec![x.clone()],
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -606,6 +611,7 @@ fn dry_run_count_matches_apply_on_remove() {
             blockers_remove: vec![x],
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
@@ -645,6 +651,7 @@ fn dry_run_supersedes_matches_apply() {
             supersedes: Some(t.clone()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -680,6 +687,7 @@ fn dry_run_supersedes_matches_apply() {
             supersedes: Some(t.clone()),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
@@ -714,6 +722,7 @@ fn dry_run_supersedes_frees_dependent() {
             supersedes: Some(t.clone()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -739,6 +748,7 @@ fn dry_run_supersedes_frees_dependent() {
             supersedes: Some(t),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
@@ -781,6 +791,7 @@ fn dry_run_status_change_matches_apply() {
             status: Some("todo".into()),
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -808,6 +819,7 @@ fn dry_run_status_change_matches_apply() {
             status: Some("todo".into()),
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
@@ -839,6 +851,7 @@ fn dry_run_count_matches_apply() {
             blockers_add: vec![x.clone()],
             ..Default::default()
         },
+        None,
         true,
     )
     .unwrap();
@@ -861,6 +874,7 @@ fn dry_run_count_matches_apply() {
             blockers_add: vec![x],
             ..Default::default()
         },
+        None,
         false,
     )
     .unwrap();
