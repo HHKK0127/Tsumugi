@@ -413,3 +413,42 @@ fn mutations_return_the_new_version() {
     );
     assert!(result.get("structuredContent").is_none(), "{result}");
 }
+
+// The multi-id records must be unambiguous: merge says which row survives,
+// delete/restore expose `deleted`, and purge reports the count (the rows are
+// gone, so `tasks` is empty).
+#[test]
+fn mutation_details_are_unambiguous() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    for title in ["a", "b", "c"] {
+        call("add_task", serde_json::json!({"title": title}));
+    }
+
+    let sc = call(
+        "merge_tasks",
+        serde_json::json!({"keep_id": "1", "merge_ids": ["2"]}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(sc["tasks"][0]["role"], "keep", "{sc}");
+    assert_eq!(sc["tasks"][1]["role"], "source", "{sc}");
+    assert_eq!(sc["tasks"][1]["status"], "merged", "{sc}");
+
+    let sc =
+        call("delete_task", serde_json::json!({"task_ids": ["3"]}))["structuredContent"].clone();
+    assert_eq!(sc["tasks"][0]["deleted"], true, "{sc}");
+    assert_eq!(sc["tasks"][0]["status"], "todo", "{sc}");
+
+    let sc =
+        call("restore_task", serde_json::json!({"task_ids": ["3"]}))["structuredContent"].clone();
+    assert_eq!(sc["tasks"][0]["deleted"], false, "{sc}");
+
+    let sc = call(
+        "purge_task",
+        serde_json::json!({"task_ids": ["3"], "force": true}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(sc["count"], 1, "{sc}");
+    assert_eq!(sc["tasks"].as_array().unwrap().len(), 0, "{sc}");
+}

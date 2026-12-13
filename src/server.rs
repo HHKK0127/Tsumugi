@@ -1591,7 +1591,7 @@ impl TodoServer {
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
                 Ok(outcome) => text_result_with(
                     crate::plan::summary(&plan, &outcome),
-                    state_many(&self.store, project_id, &ids)?,
+                    state_many_deleted(&self.store, project_id, &ids)?,
                 ),
                 Err(err) => error_result(format!("error: {err}")),
             },
@@ -1690,7 +1690,7 @@ impl TodoServer {
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
                 Ok(outcome) => text_result_with(
                     crate::plan::summary(&plan, &outcome),
-                    state_many(&self.store, project_id, ids)?,
+                    state_many_deleted(&self.store, project_id, ids)?,
                 ),
                 Err(err) => error_result(format!("error: {err}")),
             },
@@ -1708,10 +1708,14 @@ impl TodoServer {
         match crate::plan::purge(&self.store, project_id, ids, force, dry_run) {
             Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result_with(
-                    crate::plan::summary(&plan, &outcome),
-                    state_many(&self.store, project_id, ids)?,
-                ),
+                Ok(outcome) => {
+                    // Purged rows are gone; report the count, not the (empty) rows.
+                    let purged = match &outcome {
+                        crate::plan::CommitOutcome::Purge { purged } => *purged,
+                        _ => 0,
+                    };
+                    text_result_with(crate::plan::summary(&plan, &outcome), state_purged(purged))
+                }
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -2263,16 +2267,10 @@ impl TodoServer {
         ) {
             Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => {
-                    // The keep task and every merged source, so the caller can
-                    // continue without re-reading.
-                    let mut affected = vec![keep.clone()];
-                    affected.extend(merge_ids.iter().cloned());
-                    text_result_with(
-                        crate::plan::summary(&plan, &outcome),
-                        state_many(&self.store, project_id, &affected)?,
-                    )
-                }
+                Ok(outcome) => text_result_with(
+                    crate::plan::summary(&plan, &outcome),
+                    state_merge(&self.store, project_id, &keep, &merge_ids)?,
+                ),
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),
@@ -2920,13 +2918,18 @@ fn state_single(store: &Store, project_id: i64, id: &str) -> Result<serde_json::
         .task_states(project_id, &[id.to_string()])
         .map_err(internal)?;
     Ok(match rows.into_iter().next() {
-        Some((id, status, version)) => json!({
-            "id": id,
-            "display_id": crate::id::display_id(&id),
-            "version": version,
-            "status": status,
-        }),
+        Some(task) => state_record(&task.id, &task.status, task.version),
         None => json!({ "id": id }),
+    })
+}
+
+/// One task as `{"id","display_id","version","status"}`.
+fn state_record(id: &str, status: &str, version: i64) -> serde_json::Value {
+    json!({
+        "id": id,
+        "display_id": crate::id::display_id(id),
+        "version": version,
+        "status": status,
     })
 }
 
@@ -2939,17 +2942,59 @@ fn state_many(
     let rows = store.task_states(project_id, ids).map_err(internal)?;
     let tasks: Vec<serde_json::Value> = rows
         .iter()
-        .map(|(id, status, version)| {
-            json!({
-                "id": id,
-                "display_id": crate::id::display_id(id),
-                "version": version,
-                "status": status,
-            })
+        .map(|task| state_record(&task.id, &task.status, task.version))
+        .collect();
+    let count = tasks.len();
+    Ok(json!({ "tasks": tasks, "count": count }))
+}
+
+/// Like `state_many`, but each row carries `deleted` (soft delete does not
+/// change `status`, so `delete_task` / `restore_task` need it).
+fn state_many_deleted(
+    store: &Store,
+    project_id: i64,
+    ids: &[String],
+) -> Result<serde_json::Value, McpError> {
+    let rows = store.task_states(project_id, ids).map_err(internal)?;
+    let tasks: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|task| {
+            let mut record = state_record(&task.id, &task.status, task.version);
+            record["deleted"] = serde_json::Value::Bool(task.deleted_at.is_some());
+            record
         })
         .collect();
     let count = tasks.len();
     Ok(json!({ "tasks": tasks, "count": count }))
+}
+
+/// The keep task first (`role:"keep"`), then each merged source
+/// (`role:"source"`), so the caller knows which row survives.
+fn state_merge(
+    store: &Store,
+    project_id: i64,
+    keep: &str,
+    sources: &[String],
+) -> Result<serde_json::Value, McpError> {
+    let mut ids = vec![keep.to_string()];
+    ids.extend(sources.iter().cloned());
+    let rows = store.task_states(project_id, &ids).map_err(internal)?;
+    let tasks: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|task| {
+            let mut record = state_record(&task.id, &task.status, task.version);
+            record["role"] =
+                serde_json::Value::from(if task.id == keep { "keep" } else { "source" });
+            record
+        })
+        .collect();
+    let count = tasks.len();
+    Ok(json!({ "tasks": tasks, "count": count }))
+}
+
+/// Purged rows are gone, so only the count is meaningful.
+fn state_purged(purged: usize) -> serde_json::Value {
+    json!({ "tasks": [], "count": purged })
 }
 
 fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {

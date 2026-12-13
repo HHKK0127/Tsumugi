@@ -68,6 +68,15 @@ pub struct TaskUpdate {
     pub note: Option<String>,
 }
 
+/// Minimal task state for a mutation response.
+#[derive(Debug, Clone)]
+pub struct TaskState {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub deleted_at: Option<String>,
+}
+
 /// Result of an [`Store::update_task`] call.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
@@ -1837,19 +1846,22 @@ impl Store {
 
     /// `(id, status, version)` for the given ids that still exist (read-only).
     /// One prepared statement, no per-id `get_task` (which loads children).
-    pub fn task_states(
-        &self,
-        project_id: i64,
-        ids: &[String],
-    ) -> Result<Vec<(String, String, i64)>> {
+    pub fn task_states(&self, project_id: i64, ids: &[String]) -> Result<Vec<TaskState>> {
         let conn = self.lock();
-        let mut stmt = conn
-            .prepare("SELECT id, status, version FROM tasks WHERE project_id = ?1 AND id = ?2")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, status, version, deleted_at FROM tasks
+              WHERE project_id = ?1 AND id = ?2",
+        )?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(row) = stmt
                 .query_row(params![project_id, id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    Ok(TaskState {
+                        id: r.get(0)?,
+                        status: r.get(1)?,
+                        version: r.get(2)?,
+                        deleted_at: r.get(3)?,
+                    })
                 })
                 .optional()?
             {
