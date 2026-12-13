@@ -903,13 +903,44 @@ impl TodoServer {
             );
         }
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let parent = clean_id(args.parent_id.as_deref().unwrap_or_default());
+        // The parent must exist. The check runs before the dry-run branch so
+        // both paths return the same code (NOT_FOUND).
+        if self
+            .store
+            .task_state(project_id, &parent)
+            .map_err(internal)?
+            .is_none()
+        {
+            return error_result_details(
+                "NOT_FOUND",
+                &format!("parent task {parent:?} not found"),
+                None,
+                json!({ "parent_id": parent }),
+            );
+        }
+        // Same duplicate-title guard as `add_task`.
+        if !args.force {
+            if let Some(existing) = self
+                .store
+                .lookup_alias(project_id, &args.title)
+                .map_err(internal)?
+            {
+                return error_result_details(
+                    "DUPLICATE",
+                    &format!("duplicate of #{existing}"),
+                    Some("use force=true to add anyway"),
+                    json!({ "task_id": existing }),
+                );
+            }
+        }
         let tags = args.tags.clone().unwrap_or_default();
+        let blocks = args.blocks.clone().unwrap_or_default();
         if args.dry_run {
-            let parent = args.parent_id.as_deref().unwrap_or_default();
             let lines = vec![format!(
                 "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
                 args.title,
-                clean_id(parent),
+                parent,
                 args.priority.as_deref().unwrap_or("medium"),
                 tags
             )];
@@ -919,7 +950,7 @@ impl TodoServer {
         }
         let task = self
             .store
-            .add_task(
+            .add_task_with_blockers(
                 project_id,
                 &args.title,
                 args.description.as_deref(),
@@ -928,9 +959,10 @@ impl TodoServer {
                 args.due.as_deref(),
                 args.assignee.as_deref(),
                 &tags,
-                args.parent_id.as_deref(),
+                Some(parent.as_str()),
                 args.note.as_deref(),
                 None,
+                &blocks,
             )
             .map_err(logical)?;
         text_result(format!(

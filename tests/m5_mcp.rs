@@ -498,3 +498,68 @@ fn error_codes_are_uniform() {
         "VALIDATION"
     );
 }
+
+// add_subtask must not drop arguments: `blocks` creates an edge, `force`
+// bypasses the duplicate guard, and a missing parent returns the same code on
+// the dry-run and write paths.
+#[test]
+fn add_subtask_applies_all_arguments() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    let code = |result: serde_json::Value| -> String {
+        result["structuredContent"]["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    call("add_task", serde_json::json!({"title": "parent"}));
+    call("add_task", serde_json::json!({"title": "blocker"}));
+
+    // blocks -> an edge is created.
+    call(
+        "add_subtask",
+        serde_json::json!({"title": "child", "parent_id": "1", "blocks": ["2"]}),
+    );
+    let edges: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM task_blockers WHERE task_id = '1.1' AND blocker_id = '2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(edges, 1, "the block edge must be created");
+
+    // Duplicate title: DUPLICATE without force, created with force.
+    let dup = call(
+        "add_subtask",
+        serde_json::json!({"title": "child", "parent_id": "1"}),
+    );
+    assert_eq!(code(dup), "DUPLICATE");
+    let forced = call(
+        "add_subtask",
+        serde_json::json!({"title": "child", "parent_id": "1", "force": true}),
+    );
+    assert!(
+        forced.get("structuredContent").is_none()
+            || forced["structuredContent"].get("error").is_none(),
+        "force must add anyway: {forced}"
+    );
+
+    // Missing parent: NOT_FOUND on both paths.
+    assert_eq!(
+        code(call(
+            "add_subtask",
+            serde_json::json!({"title": "x", "parent_id": "999"})
+        )),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        code(call(
+            "add_subtask",
+            serde_json::json!({"title": "x", "parent_id": "999", "dry_run": true})
+        )),
+        "NOT_FOUND"
+    );
+}
