@@ -1315,7 +1315,11 @@ impl TodoServer {
         }
     }
 
-    #[tool(description = "Complete one or more tasks by id.")]
+    #[tool(
+        description = "Complete one or more tasks by id. `reason` is optional \
+            but recommended (recorded in the activity log); `config.require_reason` \
+            can make it mandatory."
+    )]
     async fn complete_task(
         &self,
         Parameters(args): Parameters<CompleteTaskArgs>,
