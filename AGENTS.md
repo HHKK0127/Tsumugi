@@ -22,6 +22,10 @@ After replacing the installed server binary (`~/.local/bin/tsumugi`), run
 `opencode reload` — a long-lived MCP session otherwise keeps the old binary and
 silently ignores new arguments such as `dry_run`.
 
+Check the **Nightly** workflow each morning: it is a scheduled run, so its red
+never shows up on a push. `gh run list -w Nightly -L 5` (or the repo's Actions
+tab). A long red streak means nobody is watching.
+
 ### Sandbox (feature `dev`)
 
 `sandbox run` copies the database with the SQLite backup API into a throwaway

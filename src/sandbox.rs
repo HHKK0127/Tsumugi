@@ -84,14 +84,20 @@ impl Paths {
 
     /// Refuse to run if any sandbox path could collide with *real_db* (or, when
     /// `None`, the configured database), or if the sandbox is not under the
-    /// system temp directory / is inside the project. This is the safety valve:
-    /// a sandbox must never be able to write the real ledger or the repo.
+    /// temp directory (`TMPDIR` / `std::env::temp_dir()`) / is inside the
+    /// project. This is the safety valve: a sandbox must never be able to write
+    /// the real ledger or the repo.
+    ///
+    /// TODO(0.3.0): the temp-dir requirement is a proxy. Replace it with the
+    /// real conditions (no prefix overlap with the real DB, not under the
+    /// project, writable) so a legitimate temp dir such as `$RUNNER_TEMP` is
+    /// accepted without setting `TMPDIR`.
     pub fn assert_disjoint(&self, real_db: Option<&Path>) -> Result<()> {
         let root = absolute(&self.root)?;
         let temp = absolute(&std::env::temp_dir())?;
         if !root.starts_with(&temp) {
             bail!(
-                "refusing to run: the sandbox root {} is not under the system temp dir {}",
+                "refusing to run: the sandbox root {} is not under the temp dir (`TMPDIR` / `std::env::temp_dir()`) {}",
                 root.display(),
                 temp.display()
             );

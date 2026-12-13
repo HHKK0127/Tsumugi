@@ -31,6 +31,10 @@ jobs:
       - name: Build (dev)
         run: cargo build --locked --features dev
       - name: Sandbox scenarios (all)
+        # The sandbox guard requires its root under `std::env::temp_dir()`, which
+        # honours TMPDIR; $RUNNER_TEMP is not under /tmp on the runner.
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: ./target/debug/tsumugi sandbox run --scenarios all --dir "$RUNNER_TEMP/sbx" --keep
       # Warnings do not fail the sandbox, so watch the count explicitly and
       # fail only when it increases over a fresh-database baseline.
