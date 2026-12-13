@@ -293,3 +293,79 @@ fn get_active_tasks_max_title_marks_truncation() {
     );
     assert!(value["tasks"][0].get("title_truncated").is_none(), "{out}");
 }
+
+// update_task with no fields is a true no-op: the version must not move.
+#[test]
+fn update_task_noop_does_not_bump_version() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "t"}),
+    );
+    let version = |db: &Path| -> i64 {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT version FROM tasks WHERE id = '1'", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(version(&db), 1);
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "update_task",
+        serde_json::json!({"task_id": "1"}),
+    );
+    assert!(out.contains("0 field(s) changed"), "{out}");
+    assert_eq!(version(&db), 1, "a no-op update must not bump the version");
+}
+
+// update_task(note) delegates to add_note: it writes a note and bumps the
+// version exactly once, instead of being silently ignored.
+#[test]
+fn update_task_note_delegates_to_add_note() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "t"}),
+    );
+    let snapshot = |db: &Path| -> (i64, i64) {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        (
+            conn.query_row("SELECT version FROM tasks WHERE id = '1'", [], |r| r.get(0))
+                .unwrap(),
+            conn.query_row("SELECT COUNT(*) FROM notes WHERE task_id = '1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap(),
+        )
+    };
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "update_task",
+        serde_json::json!({"task_id": "1", "note": "hello"}),
+    );
+    assert!(out.contains("Added a note"), "{out}");
+    assert_eq!(snapshot(&db).1, 1, "the note must be written");
+    assert_eq!(snapshot(&db).0, 2, "note-only bumps the version once");
+
+    // An empty note is rejected, not silently ignored.
+    let out = call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "update_task",
+        serde_json::json!({"task_id": "1", "note": "   "}),
+    );
+    assert!(out.contains("VALIDATION"), "{out}");
+    assert_eq!(snapshot(&db).1, 1, "the empty note must not be written");
+    assert_eq!(snapshot(&db).0, 2);
+}

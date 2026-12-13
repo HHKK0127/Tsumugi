@@ -452,6 +452,9 @@ struct UpdateTaskArgs {
     #[serde(default, deserialize_with = "double_option")]
     #[schemars(with = "Option<String>")]
     defer_until: Option<Option<String>>,
+    /// Append a note (delegates to the `add_note` path, not a silent no-op).
+    #[serde(default)]
+    note: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -1596,6 +1599,19 @@ impl TodoServer {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
         let dry_run = args.dry_run.unwrap_or(false);
+        // `note` is appended through the `add_note` path (its own version bump),
+        // not as an update field.
+        let note = args.note.clone();
+        if let Some(body) = &note {
+            if body.trim().is_empty() {
+                return error_result_details(
+                    "VALIDATION",
+                    "note body must not be empty",
+                    None,
+                    json!({ "task_id": id }),
+                );
+            }
+        }
         let request = crate::plan::UpdateRequest {
             title: args.title,
             description: args.description,
@@ -1616,9 +1632,35 @@ impl TodoServer {
             force: args.force.unwrap_or(false),
         };
         match crate::plan::update(&self.store, project_id, &id, request, dry_run) {
-            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
+            Ok(plan) if dry_run => {
+                let mut text = crate::plan::render(&plan);
+                if let Some(body) = &note {
+                    text.push_str(&format!("\n- note: {} char(s)", body.chars().count()));
+                }
+                text_result(text)
+            }
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                Ok(outcome) => {
+                    let mut text = crate::plan::summary(&plan, &outcome);
+                    if let Some(body) = &note {
+                        match self
+                            .store
+                            .add_note(project_id, &id, body)
+                            .map_err(internal)?
+                        {
+                            Some(_) => text.push_str(&format!("\nAdded a note to #{id}.")),
+                            None => {
+                                return error_result_details(
+                                    "NOT_FOUND",
+                                    &format!("task {id:?} not found"),
+                                    None,
+                                    json!({ "task_id": id }),
+                                )
+                            }
+                        }
+                    }
+                    text_result(text)
+                }
                 Err(err) => error_result(format!("error: {err}")),
             },
             Err(err) => error_result(format!("error: {err}")),

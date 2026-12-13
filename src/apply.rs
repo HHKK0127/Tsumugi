@@ -135,6 +135,17 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
         }
         Plan::Update(plan) => {
             let request = &plan.request;
+            // A request that changes no field and has no blocker/relation/
+            // supersede side effect must not bump the version (a bare
+            // `update_task {task_id}` used to).
+            let side_effects = !request.blockers_add.is_empty()
+                || !request.blockers_remove.is_empty()
+                || !request.relates_add.is_empty()
+                || !request.relates_remove.is_empty()
+                || request.supersedes.is_some();
+            if plan.changes.is_empty() && plan.transitions.is_empty() && !side_effects {
+                return Ok(CommitOutcome::Update { changed: 0 });
+            }
             // Re-check the start guard at commit time (the plan's check is advisory).
             if is_starting(request) && !request.force {
                 if let Some(message) = blocked_message(store, plan.project_id, &plan.task_id)? {
