@@ -804,51 +804,18 @@ fn run_command(
         Command::Show { id, json: _ } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
-            let task = match store.get_task(project_id, &id)? {
-                Some(task) => task,
+            let value = match tsumugi::ops::task_detail_json(
+                &store,
+                project_id,
+                &root.display().to_string(),
+                &id,
+            )? {
+                Some(value) => value,
                 None => {
                     eprintln!("error: NOT_FOUND: task {id:?}");
                     std::process::exit(2);
                 }
             };
-            let now = tsumugi::models::now_iso();
-            let blocked = store.is_blocked(project_id, &id, &now)?;
-            let source_ref = store.source_ref(project_id, &id)?;
-            let sources = store.task_sources(project_id, &id)?;
-            let activity = store.activity(project_id, Some(&id), None, 100)?;
-            let value = serde_json::json!({
-                "project": root.display().to_string(),
-                "id": task.id,
-                "title": task.title,
-                "description": task.description,
-                "status": task.status,
-                "priority": task.priority,
-                "due": task.due,
-                "assignee": task.assignee,
-                "parent_id": task.parent_id,
-                "tags": task.tags,
-                "blocked": blocked,
-                "version": task.version,
-                "source_ref": source_ref,
-                "archived_reason": task.archived_reason,
-                "defer_until": task.defer_until,
-                "notes": task
-                    .notes
-                    .iter()
-                    .map(|n| serde_json::json!({"body": n.body, "created_at": n.created_at}))
-                    .collect::<Vec<_>>(),
-                "sources": sources
-                    .iter()
-                    .map(|(file, line)| serde_json::json!({"file": file, "line": line}))
-                    .collect::<Vec<_>>(),
-                "activity": activity
-                    .iter()
-                    .map(|a| serde_json::json!({
-                        "at": a.at, "action": a.action, "field": a.field,
-                        "old_value": a.old_value, "new_value": a.new_value,
-                    }))
-                    .collect::<Vec<_>>(),
-            });
             outln!("{}", serde_json::to_string(&value)?);
         }
         Command::Resolve { id } => {

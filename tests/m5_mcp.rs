@@ -563,3 +563,44 @@ fn add_subtask_applies_all_arguments() {
         "NOT_FOUND"
     );
 }
+
+// get_task must return exactly the CLI `show` record, so the MCP and CLI
+// surfaces cannot drift.
+#[test]
+fn get_task_matches_show() {
+    let (dir, db, log) = setup();
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "hello"}),
+    );
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_note",
+        serde_json::json!({"task_id": "1", "note": "a note"}),
+    );
+
+    let mcp = call_tool_result(
+        dir.path(),
+        &db,
+        &log,
+        "get_task",
+        serde_json::json!({"task_id": "1"}),
+    );
+    let mcp_json = mcp["structuredContent"].clone();
+
+    let out = Command::new(bin())
+        .current_dir(dir.path())
+        .env("TSUMUGI_DB", &db)
+        .env("TSUMUGI_ERROR_LOG", &log)
+        .args(["show", "1"])
+        .output()
+        .unwrap();
+    let cli_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+
+    assert_eq!(mcp_json, cli_json, "get_task must equal `show`");
+}

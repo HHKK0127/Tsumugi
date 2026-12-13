@@ -483,6 +483,15 @@ struct NoteArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct GetTaskArgs {
+    /// Task id (a leading `t#` or `#` is allowed).
+    task_id: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ImportCommentsArgs {
     /// Files, directories or globs to scan (default: the project root).
     #[serde(default)]
@@ -1704,6 +1713,27 @@ impl TodoServer {
             },
             // The plan's own check (e.g. VERSION_CONFLICT) also carries a code.
             Err(err) => commit_error(&err),
+        }
+    }
+
+    #[tool(description = "Return one task in full (the CLI `show` record, as JSON).")]
+    async fn get_task(
+        &self,
+        Parameters(args): Parameters<GetTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let id = clean_id(&args.task_id);
+        match crate::ops::task_detail_json(&self.store, project_id, &root, &id).map_err(internal)? {
+            Some(value) => {
+                let text = serde_json::to_string(&value).unwrap_or_default();
+                text_result_with(text, value)
+            }
+            None => error_result_details(
+                "NOT_FOUND",
+                &format!("task {id:?} not found"),
+                None,
+                json!({ "task_id": id }),
+            ),
         }
     }
 

@@ -10,6 +10,57 @@ use crate::config::Config;
 use crate::store::{Store, Task};
 
 /// Comment keywords to match, falling back to the built-in defaults.
+/// The full task record shared by the CLI `show` and the MCP `get_task`, so
+/// the two cannot drift. `None` means the task does not exist.
+pub fn task_detail_json(
+    store: &Store,
+    project_id: i64,
+    root: &str,
+    id: &str,
+) -> Result<Option<serde_json::Value>> {
+    let Some(task) = store.get_task(project_id, id)? else {
+        return Ok(None);
+    };
+    let now = crate::models::now_iso();
+    let blocked = store.is_blocked(project_id, id, &now)?;
+    let source_ref = store.source_ref(project_id, id)?;
+    let sources = store.task_sources(project_id, id)?;
+    let activity = store.activity(project_id, Some(id), None, 100)?;
+    Ok(Some(serde_json::json!({
+        "project": root,
+        "id": task.id,
+        "title": task.title,
+        "description": task.description,
+        "status": task.status,
+        "priority": task.priority,
+        "due": task.due,
+        "assignee": task.assignee,
+        "parent_id": task.parent_id,
+        "tags": task.tags,
+        "blocked": blocked,
+        "version": task.version,
+        "source_ref": source_ref,
+        "archived_reason": task.archived_reason,
+        "defer_until": task.defer_until,
+        "notes": task
+            .notes
+            .iter()
+            .map(|n| serde_json::json!({"body": n.body, "created_at": n.created_at}))
+            .collect::<Vec<_>>(),
+        "sources": sources
+            .iter()
+            .map(|(file, line)| serde_json::json!({"file": file, "line": line}))
+            .collect::<Vec<_>>(),
+        "activity": activity
+            .iter()
+            .map(|a| serde_json::json!({
+                "at": a.at, "action": a.action, "field": a.field,
+                "old_value": a.old_value, "new_value": a.new_value,
+            }))
+            .collect::<Vec<_>>(),
+    })))
+}
+
 pub fn effective_kinds(config: &Config) -> Vec<String> {
     if config.comment_kinds.is_empty() {
         comments::DEFAULT_KINDS

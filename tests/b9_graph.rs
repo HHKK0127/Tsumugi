@@ -307,11 +307,11 @@ fn tool_filter_limits_and_rejects_unknown() {
     assert!(stderr.contains("UNKNOWN_TOOL_FILTER"), "{stderr}");
 }
 
-// B9: unfiltered, all 33 tools are visible.
+// B9: unfiltered, all 34 tools are visible.
 #[test]
 fn all_tools_visible_by_default() {
     let (names, _call) = list_and_call(&[], "ready");
-    assert_eq!(names.len(), 33, "{names:?}");
+    assert_eq!(names.len(), 34, "{names:?}");
 }
 
 // Point 2: the validator actually rejects raw hostile characters, so the
