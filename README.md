@@ -46,6 +46,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 - **`doctor`**: 読み取り専用の診断（整合性・FK・孤児ソース・ブロッカー循環・古い merged/deleted など）。`--fix` は安全な5項目のみ（`id_sort` 補填・自己マージの NULL 化・非アーカイブの `archived_reason` クリア・署名台帳の再生成・`missing_since` 再計算）。孤立ソース削除・循環解消・FK 修復は**提案のみ**
 - **エラーログ**: DB とは別ファイル（`$XDG_DATA_HOME/tsumugi/errors.log`）に JSONL で記録。`triage` で署名集約、`replay` で再現、`triage resolve --test` で再発防止テストを紐付け
 - **フックの排他**: pre-commit フックは `<db>.hook.lock` を `flock` で取得して直列化（既定10秒、`TSUMUGI_HOOK_LOCK_TIMEOUT` で変更）。取得失敗はコミットを止めない（`exit 0`）
+- **ロックは unix のみ**: `try_flock`（サーバー/マイグレーションの `<db>.server.lock`）は **unix のみ**。非 unix では常に成功を返し**ロックなし**になる。対応は unix のみで、Windows は WSL 経由で使うこと
 
 ### 非目標
 
@@ -160,7 +161,7 @@ tsumugi add_note 18 "本文" --json
 
 ### エクスポートのノート量
 
-`export --notes full|first|none`（既定 `full`）。**フックは `first` を使います**（1.6MB → 190KB）。毎コミットの差分を実用サイズに保つためです。`first` は先頭ノート（と `ai-todo:#N` マーカー）だけを書きます。
+`export --notes full|first|none`（既定 `full`）。**フックは `none` を使います**（ノート全文で約1.6MBになり、毎コミットの `git add` 差分が実用にならないため）。コマンド既定は `full` のままなので、人が `tsumugi export` を実行したときはノートが付きます。`first` は先頭ノート（と `ai-todo:#N` マーカー）だけを書きます。
 
 ### pre-commit フック
 
@@ -352,18 +353,23 @@ tsumugi add_note 18 "body" --json
 
 ### Export note volume
 
-`export --notes full|first|none` (default `full`). **The hook uses `first`**
-(1.6MB -> 190KB) to keep the per-commit diff a practical size. `first` writes the
-head note (and any `ai-todo:#N` marker). `config.export_path` may be absolute or
+`export --notes full|first|none` (default `full`). **The hook uses `none`** (the
+notes made the file ~1.6 MB and the per-commit diff unusable); the CLI default
+stays `full`. `first` writes the head note (and any `ai-todo:#N` marker).
+`config.export_path` may be absolute or
 **project-root-relative** (a relative path is no longer cwd-relative as of
 0.2.3); `export-path` prints the resolved absolute path.
 
 ### pre-commit hook
 
 `hook_install` writes its own block (`# tsumugi` … `# tsumugi end`) into
-`.git/hooks/pre-commit`. The block runs `sync` and `export --notes first`, then
+`.git/hooks/pre-commit`. The block runs `sync` and `export --notes none`, then
 `git add`s the output. **The generator changed, so re-run it to refresh an
 existing hook** (`hook_install` is idempotent).
+
+**Platform**: locking is **unix only**. `try_flock` (the server/migration
+`<db>.server.lock`) always succeeds on non-unix, i.e. **no lock**. Use Windows
+via WSL.
 
 ### OpenCode sidebar (external plugin)
 
