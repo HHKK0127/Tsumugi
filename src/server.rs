@@ -887,7 +887,12 @@ impl TodoServer {
         Parameters(args): Parameters<AddTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         if args.parent_id.is_none() {
-            return error_result("Error: parent_id is required for add_subtask");
+            return error_result_details(
+                "VALIDATION",
+                "parent_id is required for add_subtask",
+                None,
+                json!({}),
+            );
         }
         if args.title.trim().is_empty() {
             return error_result_details(
@@ -1213,7 +1218,12 @@ impl TodoServer {
                 ),
                 state_single(&self.store, project_id, &task.id)?,
             ),
-            Ok(StartOutcome::NotFound) => error_result(format!("Error: task {id:?} not found")),
+            Ok(StartOutcome::NotFound) => error_result_details(
+                "NOT_FOUND",
+                &format!("task {id:?} not found"),
+                None,
+                json!({ "task_id": id }),
+            ),
             Ok(StartOutcome::AlreadyInProgress) => error_result_details(
                 "ALREADY_IN_PROGRESS",
                 &format!("#{id} is already in progress"),
@@ -1251,7 +1261,7 @@ impl TodoServer {
                 Some("re-read the task and retry with the new version"),
                 json!({ "task_id": id, "expected": expected, "actual": actual }),
             ),
-            Err(err) => error_result(format!("Error: {err}")),
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1264,7 +1274,7 @@ impl TodoServer {
         let require_reason = lock_config(&self.config).require_reason;
         let reason = args.reason.as_deref();
         if require_reason && reason.map(|value| value.trim().is_empty()).unwrap_or(true) {
-            return error_result("error: reason required");
+            return error_result_details("VALIDATION", "reason required", None, json!({}));
         }
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
         if args.dry_run {
@@ -1353,7 +1363,7 @@ impl TodoServer {
                     None,
                     json!({ "task_id": task_id }),
                 ),
-                Err(err) => error_result(format!("Error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             };
         }
         let affected = self
@@ -1459,7 +1469,7 @@ impl TodoServer {
                     None,
                     json!({ "task_id": task_id }),
                 ),
-                Err(err) => error_result(format!("Error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             };
         }
         let affected = self
@@ -1560,7 +1570,7 @@ impl TodoServer {
                     None,
                     json!({ "task_id": task_id }),
                 ),
-                Err(err) => error_result(format!("Error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             };
         }
         let affected = self
@@ -1593,9 +1603,9 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_many_deleted(&self.store, project_id, &ids)?,
                 ),
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1658,9 +1668,9 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_single(&self.store, project_id, &id)?,
                 ),
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1692,9 +1702,9 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_many_deleted(&self.store, project_id, ids)?,
                 ),
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1716,9 +1726,9 @@ impl TodoServer {
                     };
                     text_result_with(crate::plan::summary(&plan, &outcome), state_purged(purged))
                 }
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1786,7 +1796,7 @@ impl TodoServer {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
             Ok(value) => value,
-            Err(message) => return error_result(message),
+            Err(message) => return error_result_details("VALIDATION", &message, None, json!({})),
         };
         let mut config = lock_config(&self.config).clone();
         if let Some(kinds) = &args.kinds {
@@ -1804,9 +1814,9 @@ impl TodoServer {
             Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
             Ok(plan) => match crate::plan::commit(&self.store, &plan) {
                 Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1818,7 +1828,7 @@ impl TodoServer {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
             Ok(value) => value,
-            Err(message) => return error_result(message),
+            Err(message) => return error_result_details("VALIDATION", &message, None, json!({})),
         };
         let config = lock_config(&self.config).clone();
         let from_explicit = args.from_git.is_some();
@@ -1835,7 +1845,7 @@ impl TodoServer {
             args.full.unwrap_or(false),
         ) {
             Ok(rendered) => text_result(rendered),
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1847,7 +1857,9 @@ impl TodoServer {
         let (_project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let exe = match std::env::current_exe() {
             Ok(path) => path,
-            Err(err) => return error_result(format!("error: {err}")),
+            Err(err) => {
+                return error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+            }
         };
         if args.dry_run {
             let path = std::path::Path::new(&root).join(".git/hooks/pre-commit");
@@ -1861,11 +1873,7 @@ impl TodoServer {
                 lines,
             )));
         }
-        match crate::hooks::hook_install(
-            std::path::Path::new(&root),
-            &exe,
-            &self.db_path,
-        ) {
+        match crate::hooks::hook_install(std::path::Path::new(&root), &exe, &self.db_path) {
             Ok(crate::hooks::HookOutcome::Installed { path, locked }) => {
                 let mut message = format!("Installed pre-commit hook at {}.", path.display());
                 if !locked {
@@ -1873,10 +1881,18 @@ impl TodoServer {
                 }
                 text_result(message)
             }
-            Ok(crate::hooks::HookOutcome::Manual { manager, block }) => error_result(format!(
-                "error: {manager} detected; add the following to the manager's pre-commit hook:\n\n{block}"
-            )),
-            Err(err) => error_result(format!("error: {err}")),
+            Ok(crate::hooks::HookOutcome::Manual { manager, block }) => {
+                let text = format!(
+                    "{manager} detected; add the following to the manager's pre-commit hook:\n\n{block}"
+                );
+                error_result_details(
+                    "VALIDATION",
+                    &text,
+                    None,
+                    json!({ "manager": manager, "block": block }),
+                )
+            }
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1888,12 +1904,12 @@ impl TodoServer {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let dry_run = match crate::plan::resolve_dry_run(args.apply, args.dry_run) {
             Ok(value) => value,
-            Err(message) => return error_result(message),
+            Err(message) => return error_result_details("VALIDATION", &message, None, json!({})),
         };
         let config = lock_config(&self.config).clone();
         match crate::ops::auto_archive(&self.store, project_id, &config, dry_run) {
             Ok(rendered) => text_result(rendered),
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1996,7 +2012,12 @@ impl TodoServer {
             "save" => {
                 let (Some(name), Some(query)) = (args.name.as_deref(), args.query.as_deref())
                 else {
-                    return error_result("error: save requires name and query");
+                    return error_result_details(
+                        "VALIDATION",
+                        "save requires name and query",
+                        None,
+                        json!({}),
+                    );
                 };
                 if args.dry_run {
                     let lines = vec![format!("dry-run: would save view `{name}` = `{query}`")];
@@ -2133,7 +2154,7 @@ impl TodoServer {
                     ""
                 }
             )),
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -2166,7 +2187,7 @@ impl TodoServer {
                         project_id, lines,
                     )))
                 }
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             };
         }
         match crate::export::import_markdown(
@@ -2177,7 +2198,7 @@ impl TodoServer {
             args.replace,
         ) {
             Ok(message) => text_result(message),
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -2271,9 +2292,9 @@ impl TodoServer {
                     crate::plan::summary(&plan, &outcome),
                     state_merge(&self.store, project_id, &keep, &merge_ids)?,
                 ),
-                Err(err) => error_result(format!("error: {err}")),
+                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             },
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -2319,7 +2340,7 @@ impl TodoServer {
                 None,
                 json!({ "task_id": id }),
             ),
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -2581,9 +2602,12 @@ impl TodoServer {
             Some(value) => match crate::graph::Format::parse(value) {
                 Some(format) => format,
                 None => {
-                    return error_result(format!(
-                        "error: VALIDATION: unknown format {value:?} (use mermaid or dot)"
-                    ))
+                    return error_result_details(
+                        "VALIDATION",
+                        &format!("unknown format {value:?} (use mermaid or dot)"),
+                        None,
+                        json!({ "format": value }),
+                    )
                 }
             },
         };
@@ -2743,7 +2767,7 @@ impl TodoServer {
                     text_result(crate::errors::render_human(&records))
                 }
             }
-            Err(err) => error_result(format!("error: {err}")),
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -2995,10 +3019,6 @@ fn state_merge(
 /// Purged rows are gone, so only the count is meaningful.
 fn state_purged(purged: usize) -> serde_json::Value {
     json!({ "tasks": [], "count": purged })
-}
-
-fn error_result(text: impl Into<String>) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
 }
 
 /// An error result that also carries the M5 structured envelope (with

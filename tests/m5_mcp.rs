@@ -452,3 +452,49 @@ fn mutation_details_are_unambiguous() {
     assert_eq!(sc["count"], 1, "{sc}");
     assert_eq!(sc["tasks"].as_array().unwrap().len(), 0, "{sc}");
 }
+
+// Every error goes through `error_result_details`, and the dry-run and
+// production paths return the same code.
+#[test]
+fn error_codes_are_uniform() {
+    let (dir, db, log) = setup();
+    let code = |tool: &str, args: serde_json::Value| -> String {
+        let result = call_tool_result(dir.path(), &db, &log, tool, args);
+        result["structuredContent"]["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    // start_task NOT_FOUND: dry-run and production agree.
+    assert_eq!(
+        code("start_task", serde_json::json!({"task_id": "999"})),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        code(
+            "start_task",
+            serde_json::json!({"task_id": "999", "dry_run": true})
+        ),
+        "NOT_FOUND"
+    );
+    // add_subtask without a parent is VALIDATION.
+    assert_eq!(
+        code("add_subtask", serde_json::json!({"title": "s"})),
+        "VALIDATION"
+    );
+    // An empty note is VALIDATION, not a bare string.
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "t"}),
+    );
+    assert_eq!(
+        code(
+            "add_note",
+            serde_json::json!({"task_id": "1", "note": "   "})
+        ),
+        "VALIDATION"
+    );
+}
