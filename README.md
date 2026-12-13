@@ -39,10 +39,11 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 
 - **dry-run が既定**: 変更系ツールは `dry_run`（または `apply=false`）で「何が起きるか」だけを返す。`apply` を持つツールは `apply` を維持し、`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
 - **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違い・旧名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします
+- **生の JSON-RPC**: `initialize` を先に送る通常のハンドシェイクなら各リクエストの `_meta` は不要。`initialize` 無しの自己完結リクエスト（2026-07-28 以降のインラインライフサイクル。`discover` を含む）は `_meta` に `io.modelcontextprotocol/protocolVersion` と `io.modelcontextprotocol/clientCapabilities` が必要で、無いと `INVALID_PARAMS`（-32602）。最小例: `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 - **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`restore_task` で復元、`purge` は明示したときだけ物理削除（`force` なしでは論理削除済みのみ）
 - **マイグレーション前バックアップ**: スキーマ更新前に `VACUUM INTO` で退避。失敗時は自動で復元（`migrate` は終了コード2で停止）
-- **`doctor`**: 読み取り専用の診断（整合性・FK・孤児ソース・ブロッカー循環・古い merged/deleted など）。`--fix` は安全な4項目のみ（`id_sort` 補填・自己マージの NULL 化・署名台帳の再生成・`missing_since` 再計算）。孤立ソース削除・循環解消・FK 修復は**提案のみ**
+- **`doctor`**: 読み取り専用の診断（整合性・FK・孤児ソース・ブロッカー循環・古い merged/deleted など）。`--fix` は安全な5項目のみ（`id_sort` 補填・自己マージの NULL 化・非アーカイブの `archived_reason` クリア・署名台帳の再生成・`missing_since` 再計算）。孤立ソース削除・循環解消・FK 修復は**提案のみ**
 - **エラーログ**: DB とは別ファイル（`$XDG_DATA_HOME/tsumugi/errors.log`）に JSONL で記録。`triage` で署名集約、`replay` で再現、`triage resolve --test` で再発防止テストを紐付け
 - **フックの排他**: pre-commit フックは `<db>.hook.lock` を `flock` で取得して直列化（既定10秒、`TSUMUGI_HOOK_LOCK_TIMEOUT` で変更）。取得失敗はコミットを止めない（`exit 0`）
 
@@ -240,6 +241,13 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
   misspelled or retired key is `INVALID_PARAMS` (-32602) and the message lists
   the accepted names. Argument errors are a JSON-RPC **protocol** error
   (-32602), so a client that only checks `isError` misses them.
+- **Raw JSON-RPC**: with a normal `initialize` handshake, per-request `_meta`
+  is optional. A self-contained request without `initialize` (the 2026-07-28
+  inline lifecycle, including `discover`) must carry `_meta` with
+  `io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`, or it is `INVALID_PARAMS`
+  (-32602). Minimal example:
+  `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 
 ### Migrating from `opencode-todo`
 
