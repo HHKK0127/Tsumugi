@@ -1542,7 +1542,12 @@ impl Store {
         Ok(deleted)
     }
 
-    pub fn add_note(&self, project_id: i64, task_id: &str, body: &str) -> Result<Option<Note>> {
+    pub fn add_note(
+        &self,
+        project_id: i64,
+        task_id: &str,
+        body: &str,
+    ) -> Result<Option<(i64, Note)>> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: Option<i64> = tx
@@ -1560,6 +1565,7 @@ impl Store {
             "INSERT INTO notes(project_id, task_id, body, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![project_id, task_id, body, ts],
         )?;
+        let note_id = tx.last_insert_rowid();
         tx.execute(
             "UPDATE tasks SET updated_at = ?1, version = version + 1
               WHERE project_id = ?2 AND id = ?3",
@@ -1576,10 +1582,13 @@ impl Store {
         )?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
-        Ok(Some(Note {
-            body: body.to_string(),
-            created_at: ts,
-        }))
+        Ok(Some((
+            note_id,
+            Note {
+                body: body.to_string(),
+                created_at: ts,
+            },
+        )))
     }
 
     pub fn has_source(&self, project_id: i64, path: &str, line: i64) -> Result<bool> {

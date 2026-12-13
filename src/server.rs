@@ -1838,10 +1838,11 @@ impl TodoServer {
             .add_note(project_id, &id, &args.note)
             .map_err(internal)?
         {
-            Some(_) => text_result_with(
-                format!("Added note to #{id}."),
-                state_single(&self.store, project_id, &id)?,
-            ),
+            Some((note_id, _)) => {
+                let mut value = state_single(&self.store, project_id, &id)?;
+                value["note_id"] = json!(note_id);
+                text_result_with(format!("Added note to #{id}."), value)
+            }
             None => error_result_details(
                 "NOT_FOUND",
                 &format!("task {id:?} not found"),

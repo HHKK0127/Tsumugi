@@ -604,3 +604,20 @@ fn get_task_matches_show() {
 
     assert_eq!(mcp_json, cli_json, "get_task must equal `show`");
 }
+
+// add_note returns the new note id and version in structuredContent.
+#[test]
+fn add_note_returns_note_id_and_version() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    call("add_task", serde_json::json!({"title": "t"}));
+    let sc = call(
+        "add_note",
+        serde_json::json!({"task_id": "1", "note": "hi"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(sc["id"], "1", "{sc}");
+    assert_eq!(sc["note_id"], 1, "{sc}");
+    assert_eq!(sc["version"], 2, "{sc}");
+}
