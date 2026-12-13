@@ -275,12 +275,9 @@ fn fix_repairs_safely_and_logs() {
     set_id_sort_empty(&f.db);
     let conn = Connection::open(&f.db).unwrap();
     // self-referencing merge.
-    conn.execute(
-        "UPDATE tasks SET merged_into = '1', status = 'merged' WHERE id = '1'",
-        [],
-    )
-    .unwrap();
-    // a stale archived_reason on a non-archived task.
+    conn.execute("UPDATE tasks SET merged_into = '1' WHERE id = '1'", [])
+        .unwrap();
+    // a stale archived_reason on a non-terminal (todo) task.
     conn.execute(
         "UPDATE tasks SET archived_reason = 'manual' WHERE id = '1'",
         [],

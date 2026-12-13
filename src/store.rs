@@ -1295,6 +1295,10 @@ impl Store {
                                 WHEN ?1 = 'archived' THEN COALESCE(archived_reason, 'manual')
                                 ELSE NULL
                             END,
+                            superseded_by = CASE
+                                WHEN ?1 = 'archived' THEN superseded_by
+                                ELSE NULL
+                            END,
                             completed_at = CASE
                                 WHEN ?1 IN ('done','archived') THEN COALESCE(completed_at, ?2)
                                 ELSE NULL
@@ -3000,6 +3004,7 @@ impl Store {
             tx.execute(
                 "UPDATE tasks SET status = 'merged', merged_into = ?1,
                     merged_from_status = ?2, merged_from_parent = ?3, merged_from_sort = ?4,
+                    archived_reason = COALESCE(archived_reason, 'superseded'),
                     forced_why = NULL,
                     updated_at = ?5, version = version + 1
                   WHERE project_id = ?6 AND id = ?7",
@@ -3142,6 +3147,7 @@ impl Store {
             "UPDATE tasks SET status = ?1, parent_id = ?2, id_sort = ?3,
                 merged_into = NULL, merged_from_status = NULL,
                 merged_from_parent = NULL, merged_from_sort = NULL,
+                archived_reason = NULL, superseded_by = NULL,
                 updated_at = ?4, version = version + 1
               WHERE project_id = ?5 AND id = ?6",
             params![status, parent, sort, now_iso(), project_id, task_id],

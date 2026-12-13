@@ -378,7 +378,8 @@ fn check_archived_reason(conn: &Connection, project_id: i64, out: &mut Vec<Diagn
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM tasks
-              WHERE project_id = ?1 AND archived_reason IS NOT NULL AND status <> 'archived'",
+              WHERE project_id = ?1 AND archived_reason IS NOT NULL
+                AND status NOT IN ('archived','merged')",
             params![project_id],
             |r| r.get(0),
         )
@@ -387,7 +388,7 @@ fn check_archived_reason(conn: &Connection, project_id: i64, out: &mut Vec<Diagn
         out.push(
             Diagnostic::error(
                 "ARCHIVED_REASON_WITHOUT_ARCHIVE",
-                format!("{n} task(s) carry an archived_reason but are not archived"),
+                format!("{n} task(s) carry an archived_reason but are not archived or merged"),
             )
             .with_hint("run `doctor --fix` to clear the stale archived_reason"),
         );
@@ -715,7 +716,8 @@ fn apply_fixes(
     if codes.contains("ARCHIVED_REASON_WITHOUT_ARCHIVE") {
         applied += tx.execute(
             "UPDATE tasks SET archived_reason = NULL
-              WHERE project_id = ?1 AND archived_reason IS NOT NULL AND status <> 'archived'",
+              WHERE project_id = ?1 AND archived_reason IS NOT NULL
+                AND status NOT IN ('archived','merged')",
             params![project_id],
         )?;
     }

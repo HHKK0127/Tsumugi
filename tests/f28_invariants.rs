@@ -14,7 +14,7 @@ fn healthy() -> (Store, PathBuf, tempfile::TempDir) {
     let path = dir.path().join("t.db");
     let store = Store::new(db::connect(&path).unwrap());
     let pid = store.ensure_project("/p", None).unwrap();
-    for title in ["a", "b", "c"] {
+    for title in ["a", "b", "c", "d"] {
         store
             .add_task(
                 pid,
@@ -136,9 +136,9 @@ fn each_invariant_is_detected() {
         rusqlite::params![pid],
     )
     .unwrap();
-    // ARCHIVED_REASON_WITHOUT_ARCHIVE + SUPERSEDED_NOT_ARCHIVED
+    // ARCHIVED_REASON_WITHOUT_ARCHIVE (a live, non-merged task keeps the reason)
     conn.execute(
-        "UPDATE tasks SET archived_reason = 'manual' WHERE project_id = ?1 AND id = '3'",
+        "UPDATE tasks SET archived_reason = 'manual' WHERE project_id = ?1 AND id = '4'",
         rusqlite::params![pid],
     )
     .unwrap();

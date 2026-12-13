@@ -103,7 +103,7 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
         &mut out,
         "ARCHIVED_REASON_WITHOUT_ARCHIVE",
         "SELECT project_id, id FROM tasks
-          WHERE archived_reason IS NOT NULL AND status <> 'archived'",
+          WHERE archived_reason IS NOT NULL AND status NOT IN ('archived','merged')",
         "run `tsumugi doctor --fix` to clear the stale archived_reason",
     )?;
     collect(
