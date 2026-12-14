@@ -2749,6 +2749,7 @@ impl Store {
                     priority: r.get(3)?,
                     version: r.get(4)?,
                     blocked: r.get::<_, i64>(5)? != 0,
+                    deferred: r.get::<_, i64>(6)? != 0,
                     tags: Vec::new(),
                 })
             })?;
@@ -3986,7 +3987,8 @@ fn list_sql(status_count: usize, ready: bool, tag_count: usize) -> String {
         "{cte}
          SELECT t.id, t.title, t.status, t.priority, t.version,
                 (EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = t.id)
-                 OR EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = t.id)) AS blocked
+                 OR EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = t.id)) AS blocked,
+                (e.eff_defer IS NOT NULL) AS deferred
            FROM tasks t
            LEFT JOIN dep_rank r ON r.task_id = t.id
            LEFT JOIN eff e ON e.task_id = t.id
@@ -4011,6 +4013,7 @@ pub struct ListRow {
     pub priority: String,
     pub tags: Vec<String>,
     pub blocked: bool,
+    pub deferred: bool,
     pub version: i64,
 }
 

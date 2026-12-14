@@ -897,6 +897,7 @@ fn run_command(
                             blocked: store
                                 .is_blocked(project_id, &task.id, &now)
                                 .unwrap_or(false),
+                            deferred: task.defer_until.is_some(),
                             version: task.version,
                         })
                         .collect()
@@ -929,12 +930,21 @@ fn run_command(
                 for r in &rows {
                     let (title, _) = tsumugi::formatting::truncate_title(&r.title, max);
                     let title = title.replace(['\t', '\n', '\r'], " ");
+                    // `B` = blocked, `D` = deferred (both = `BD`), empty otherwise.
+                    let mut flags = String::new();
+                    if r.blocked {
+                        flags.push('B');
+                    }
+                    if r.deferred {
+                        flags.push('D');
+                    }
                     // The raw id is the last column, so `awk -F'\t' '{print $NF}'`
                     // recovers it. The title has no tabs (collapsed above).
                     outln!(
-                        "{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}",
                         tsumugi::id::display_id(&r.id),
                         r.status,
+                        flags,
                         title,
                         r.id
                     );

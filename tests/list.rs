@@ -226,11 +226,11 @@ fn plain_format_is_one_line_per_task() {
     assert_eq!(lines.len(), 2, "{out}");
     for line in &lines {
         let cols: Vec<&str> = line.split('\t').collect();
-        assert_eq!(cols.len(), 4, "{line}");
+        assert_eq!(cols.len(), 5, "{line}");
         assert!(cols[0].starts_with('#'), "{line}");
         assert_eq!(cols[1], "todo", "{line}");
         // The raw id is the last column, so `awk -F'\t' '{print $NF}'` works.
-        assert_eq!(tsumugi::id::display_id(cols[3]), cols[0], "{line}");
+        assert_eq!(tsumugi::id::display_id(cols[4]), cols[0], "{line}");
     }
 
     let (_, bad) = run_raw(&root, &db, &["--format", "xml"]);
@@ -405,4 +405,59 @@ fn list_view_runs_a_saved_view() {
 
     let (_out, code) = run_raw(&root, &db, &["--view", "nope"]);
     assert_eq!(code, 2, "an unknown view name must fail");
+}
+
+// `plain` carries a `flags` column: `B` blocked, `D` deferred, `BD` both.
+#[test]
+fn plain_flags_mark_blocked_and_deferred() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "normal", None);
+        let blocker = add(&store, pid, "blocker", None);
+        let blocked = add(&store, pid, "blocked", None);
+        let deferred = add(&store, pid, "deferred", None);
+        let both = add(&store, pid, "both", None);
+        let defer = || tsumugi::store::TaskUpdate {
+            defer_until: Some(Some("2030-01-01T00:00:00Z".to_string())),
+            ..Default::default()
+        };
+        store
+            .update_task(
+                pid,
+                &blocked,
+                tsumugi::store::TaskUpdate {
+                    blockers_add: vec![blocker.clone()],
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        store.update_task(pid, &deferred, defer(), None).unwrap();
+        store
+            .update_task(
+                pid,
+                &both,
+                tsumugi::store::TaskUpdate {
+                    blockers_add: vec![blocker],
+                    ..defer()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let (out, code) = run_raw(&root, &db, &["--all", "--format", "plain"]);
+    assert_eq!(code, 0, "{out}");
+    let flags = |title: &str| -> String {
+        let line = out
+            .lines()
+            .find(|l| l.split('\t').nth(3) == Some(title))
+            .unwrap_or_else(|| panic!("{title} not in {out}"));
+        line.split('\t').nth(2).unwrap().to_string()
+    };
+    assert_eq!(flags("normal"), "", "{out}");
+    assert_eq!(flags("blocked"), "B", "{out}");
+    assert_eq!(flags("deferred"), "D", "{out}");
+    assert_eq!(flags("both"), "BD", "{out}");
 }
