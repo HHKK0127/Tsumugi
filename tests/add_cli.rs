@@ -228,3 +228,46 @@ fn add_subtask_applies_all_arguments() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("DUPLICATE"), "{err}");
 }
+
+// `update_task` CLI: the parent three-state (set / detach / omit) and the cycle
+// guard.
+#[test]
+fn update_task_cli_parent_three_states() {
+    let (_dir, root, db) = setup();
+    for title in ["a", "b"] {
+        let (out, code) = run(&root, &db, &["add_task", title, "--json"]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let (out, code) = run(
+        &root,
+        &db,
+        &["update_task", "2", "--parent-id", "1", "--json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["id"], "2", "{out}");
+
+    let (err, code) = run_err(&root, &db, &["update_task", "1", "--parent-id", "2"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("CYCLE"), "{err}");
+
+    // Omitting --parent-id leaves the parent alone.
+    let (out, code) = run(
+        &root,
+        &db,
+        &["update_task", "2", "--title", "renamed", "--json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = run(&root, &db, &["show", "2"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["parent_id"], "1", "omit must not detach: {out}");
+    assert_eq!(v["title"], "renamed", "{out}");
+
+    // --no-parent detaches.
+    let (out, code) = run(&root, &db, &["update_task", "2", "--no-parent", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (out, _code) = run(&root, &db, &["show", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["parent_id"].is_null(), "{out}");
+}

@@ -139,6 +139,9 @@ tsumugi next
 # 親の下にサブタスクを追加（--blocks / --force / --status / --due / --assignee / --note / --description）
 tsumugi add_subtask 18 "下調べ" --priority high --blocks 12
 
+# フィールド更新（親は --parent-id で設定、--no-parent で解除、省略で維持）
+tsumugi update_task 18 --priority high --parent-id 5
+
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
@@ -325,6 +328,10 @@ tsumugi next
 # Add a subtask under a parent (--blocks / --force / --status / --due /
 # --assignee / --note / --description)
 tsumugi add_subtask 18 "investigate" --priority high --blocks 12
+
+# Update fields (the parent: --parent-id sets, --no-parent detaches, neither
+# leaves it)
+tsumugi update_task 18 --priority high --parent-id 5
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref

@@ -36,6 +36,9 @@ struct Cli {
     command: Option<Command>,
 }
 
+// `UpdateTask` carries many optional fields, so the variants differ in size;
+// this enum is parsed once at startup, not a hot path.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the MCP server over stdio (default).
@@ -245,6 +248,76 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// Report what would be added without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Update fields on a task (the CLI twin of the `update_task` MCP tool).
+    #[command(name = "update_task")]
+    UpdateTask {
+        /// Task id (a leading `t#` or `#` is allowed).
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        due: Option<String>,
+        #[arg(long)]
+        assignee: Option<String>,
+        /// Tag to add (repeatable).
+        #[arg(long = "add-tag")]
+        add_tags: Vec<String>,
+        /// Tag to remove (repeatable).
+        #[arg(long = "remove-tag")]
+        remove_tags: Vec<String>,
+        /// Replace the whole tag set (repeatable).
+        #[arg(long = "set-tag")]
+        set_tags: Vec<String>,
+        /// Blocker to add (repeatable).
+        #[arg(long = "blockers-add")]
+        blockers_add: Vec<String>,
+        /// Blocker to remove (repeatable).
+        #[arg(long = "blockers-remove")]
+        blockers_remove: Vec<String>,
+        /// Informational link to add (repeatable).
+        #[arg(long = "relates-add")]
+        relates_add: Vec<String>,
+        /// Informational link to remove (repeatable).
+        #[arg(long = "relates-remove")]
+        relates_remove: Vec<String>,
+        /// Archive this task as superseded by `id`.
+        #[arg(long)]
+        supersedes: Option<String>,
+        /// Re-parent under this task (same project, no cycle). Omit to leave
+        /// the parent unchanged.
+        #[arg(long = "parent-id", conflicts_with = "no_parent")]
+        parent_id: Option<String>,
+        /// Detach the parent (`parent_id = NULL`).
+        #[arg(long = "no-parent")]
+        no_parent: bool,
+        /// Defer until this UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+        #[arg(long = "defer-until", conflicts_with = "no_defer")]
+        defer_until: Option<String>,
+        /// Clear the defer.
+        #[arg(long = "no-defer")]
+        no_defer: bool,
+        /// Append a note.
+        #[arg(long)]
+        note: Option<String>,
+        /// Optimistic-locking guard.
+        #[arg(long = "expected-version")]
+        expected_version: Option<i64>,
+        /// Allow starting a blocked task.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object with id / version / summary.
+        #[arg(long)]
+        json: bool,
+        /// Report what would change without writing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -1328,6 +1401,111 @@ fn run_command(
                     tsumugi::id::display_id(&task.id),
                     task.version
                 );
+            }
+        }
+        Command::UpdateTask {
+            id,
+            title,
+            description,
+            status,
+            priority,
+            due,
+            assignee,
+            add_tags,
+            remove_tags,
+            set_tags,
+            blockers_add,
+            blockers_remove,
+            relates_add,
+            relates_remove,
+            supersedes,
+            parent_id,
+            no_parent,
+            defer_until,
+            no_defer,
+            note,
+            expected_version,
+            force,
+            json,
+            dry_run,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if let Some(value) = &priority {
+                if let Err(message) = tsumugi::models::Priority::parse(value) {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            }
+            if let Some(value) = &status {
+                if let Err(message) = tsumugi::models::Status::parse(value) {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            }
+            // `--parent-id` sets, `--no-parent` detaches, neither leaves it.
+            let parent_id = if no_parent {
+                Some(None)
+            } else {
+                parent_id.map(|p| Some(tsumugi::id::clean(&p)))
+            };
+            let defer_until = if no_defer {
+                Some(None)
+            } else {
+                defer_until.map(Some)
+            };
+            let request = tsumugi::plan::UpdateRequest {
+                title,
+                description,
+                status,
+                priority,
+                due,
+                assignee,
+                add_tags,
+                remove_tags,
+                set_tags: if set_tags.is_empty() {
+                    None
+                } else {
+                    Some(set_tags)
+                },
+                blockers_add,
+                blockers_remove,
+                relates_add,
+                relates_remove,
+                supersedes,
+                defer_until,
+                parent_id,
+                expected_version,
+                force,
+            };
+            match tsumugi::plan::update(&store, project_id, &id, request, note, dry_run) {
+                Ok(plan) if dry_run => outln!("{}", tsumugi::plan::render(&plan)),
+                Ok(plan) => match tsumugi::plan::commit(&store, &plan) {
+                    Ok(outcome) => {
+                        let summary = tsumugi::plan::summary(&plan, &outcome);
+                        if json {
+                            let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                            outln!(
+                                "{}",
+                                serde_json::json!({
+                                    "id": id,
+                                    "version": version,
+                                    "summary": summary,
+                                })
+                            );
+                        } else {
+                            outln!("{summary}");
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        std::process::exit(2);
+                    }
+                },
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    std::process::exit(2);
+                }
             }
         }
         Command::AddNote {
