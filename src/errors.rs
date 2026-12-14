@@ -442,6 +442,9 @@ pub fn render_human(records: &[ErrorRecord]) -> String {
         .iter()
         .map(|record| {
             let mut parts = vec![record.at.clone(), record.code.clone(), record.tool.clone()];
+            if let Some(root) = &record.project_root {
+                parts.push(root.clone());
+            }
             if let Some(id) = &record.task_id {
                 parts.push(format!("#{id}"));
             }

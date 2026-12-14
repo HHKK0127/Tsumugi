@@ -359,3 +359,16 @@ fn mcp_errors_tool_reads() {
     assert!(out.contains("VALIDATION"), "{out}");
     assert!(out.contains("update_task"), "{out}");
 }
+
+// The `errors` view carries the project root (the human line includes it).
+#[test]
+fn errors_reports_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let logger = logger(dir.path());
+    let mut record = input("start_task", ErrorCode::NotFound, "task \"9\" not found");
+    record.project_root = Some("/proj/x");
+    logger.record(record);
+    let records = logger.read(None, None, 10).unwrap();
+    let human = errors::render_human(&records);
+    assert!(human.contains("/proj/x"), "{human}");
+}

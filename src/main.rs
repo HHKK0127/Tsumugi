@@ -1752,7 +1752,7 @@ fn run_command(
                         emit_output_error(json || jsonl, &code, "choose one output mode", None);
                     }
                 };
-                let valid = ["at", "code", "tool", "task_id", "message"];
+                let valid = ["at", "code", "tool", "task_id", "project", "message"];
                 if let Err((code, hint)) = output::validate_fields(&fields, &valid) {
                     emit_output_error(mode.is_json_like(), &code, "unknown field", Some(&hint));
                 }
@@ -1772,6 +1772,13 @@ fn run_command(
                                 (
                                     "task_id",
                                     r.task_id
+                                        .clone()
+                                        .map(serde_json::Value::from)
+                                        .unwrap_or(serde_json::Value::Null),
+                                ),
+                                (
+                                    "project",
+                                    r.project_root
                                         .clone()
                                         .map(serde_json::Value::from)
                                         .unwrap_or(serde_json::Value::Null),
