@@ -210,3 +210,50 @@ fn version_feeds_expected_version() {
         "a stale version must conflict"
     );
 }
+
+// `show` reports when an `in_progress` task started; both fields are null for
+// any other status.
+#[test]
+fn show_reports_in_progress_elapsed() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .add_task(
+                pid,
+                "t",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    // todo: both null.
+    let (out, code) = run(&root, &db, &["1"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["in_progress_since"].is_null(), "{out}");
+    assert!(v["elapsed_seconds"].is_null(), "{out}");
+
+    // in_progress: a timestamp and a non-negative number.
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .start_task_versioned(pid, "1", false, None, None)
+            .unwrap();
+    }
+    let (out, code) = run(&root, &db, &["1"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["in_progress_since"].is_string(), "{out}");
+    assert!(v["elapsed_seconds"].is_number(), "{out}");
+    assert!(v["elapsed_seconds"].as_i64().unwrap() >= 0, "{out}");
+}

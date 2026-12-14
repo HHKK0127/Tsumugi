@@ -719,6 +719,16 @@ impl Store {
             let parsed = Status::parse(status).map_err(|e| anyhow!(e))?;
             sets.push(format!("status = ?{}", args.len() + 1));
             args.push(Box::new(parsed.as_str().to_string()));
+            // Record the transition so `show` can report `in_progress_since`.
+            self.log(
+                &tx,
+                project_id,
+                Some(task_id),
+                "status",
+                None,
+                None,
+                Some(parsed.as_str()),
+            )?;
             match parsed {
                 Status::Blocked => sets.push("blocked_manual = 1".into()),
                 Status::Todo => sets.push("blocked_manual = 0".into()),
@@ -981,6 +991,17 @@ impl Store {
                 return Ok(StartOutcome::VersionConflict { expected, actual })
             }
         }
+        // Record the transition so `show` can report `in_progress_since`
+        // (otherwise a started task leaves no trace of when it started).
+        self.log(
+            &tx,
+            project_id,
+            Some(task_id),
+            "status",
+            None,
+            None,
+            Some(Status::InProgress.as_str()),
+        )?;
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         drop(guard);
@@ -2329,6 +2350,22 @@ impl Store {
     }
 
     /// Read the activity log, newest first, scoped to a project.
+    /// The `at` of the most recent transition into `in_progress`, if any. Used
+    /// by `show` to report `in_progress_since` / `elapsed_seconds`.
+    pub fn in_progress_since(&self, project_id: i64, id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT at FROM activity_log
+                  WHERE project_id = ?1 AND task_id = ?2 AND action = 'status'
+                    AND new_value = 'in_progress'
+                  ORDER BY id DESC LIMIT 1",
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn activity(
         &self,
         project_id: i64,

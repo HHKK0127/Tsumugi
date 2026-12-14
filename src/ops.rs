@@ -26,6 +26,15 @@ pub fn task_detail_json(
     let source_ref = store.source_ref(project_id, id)?;
     let sources = store.task_sources(project_id, id)?;
     let activity = store.activity(project_id, Some(id), None, 100)?;
+    // Only an `in_progress` task has a start; both fields are null otherwise.
+    let in_progress_since = if task.status == "in_progress" {
+        store.in_progress_since(project_id, id)?
+    } else {
+        None
+    };
+    let elapsed_seconds = in_progress_since
+        .as_deref()
+        .and_then(|since| elapsed_seconds(since, &now));
     Ok(Some(serde_json::json!({
         "project": root,
         "id": task.id,
@@ -42,6 +51,8 @@ pub fn task_detail_json(
         "source_ref": source_ref,
         "archived_reason": task.archived_reason,
         "defer_until": task.defer_until,
+        "in_progress_since": in_progress_since,
+        "elapsed_seconds": elapsed_seconds,
         "notes": task
             .notes
             .iter()
@@ -59,6 +70,14 @@ pub fn task_detail_json(
             }))
             .collect::<Vec<_>>(),
     })))
+}
+
+/// Seconds between two `YYYY-MM-DDTHH:MM:SSZ` stamps, clamped at 0. `None` if
+/// either does not parse.
+fn elapsed_seconds(since: &str, now: &str) -> Option<i64> {
+    let since = chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let now = chrono::DateTime::parse_from_rfc3339(now).ok()?;
+    Some((now - since).num_seconds().max(0))
 }
 
 pub fn effective_kinds(config: &Config) -> Vec<String> {
