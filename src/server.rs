@@ -2829,6 +2829,13 @@ impl TodoServer {
                                     "task_id",
                                     r.task_id.clone().map(Value::from).unwrap_or(Value::Null),
                                 ),
+                                (
+                                    "project",
+                                    r.project_root
+                                        .clone()
+                                        .map(Value::from)
+                                        .unwrap_or(Value::Null),
+                                ),
                                 ("message", Value::from(r.message.clone())),
                             ])
                         })
