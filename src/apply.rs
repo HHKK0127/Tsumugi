@@ -151,7 +151,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
             // Re-check the start guard at commit time (the plan's check is advisory).
             if is_starting(request) && !request.force {
                 if let Some(message) = blocked_message(store, plan.project_id, &plan.task_id)? {
-                    bail!("{message}");
+                    bail!("NOT_READY: {message}");
                 }
             }
             let update = TaskUpdate {
@@ -184,7 +184,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                     changed: plan.changes.len(),
                 }),
                 crate::store::UpdateOutcome::NotFound => {
-                    bail!("error: task #{} not found", plan.task_id)
+                    bail!("NOT_FOUND: task #{} not found", plan.task_id)
                 }
                 crate::store::UpdateOutcome::Conflict { current_version } => {
                     let expected = request.expected_version.unwrap_or_default();

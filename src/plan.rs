@@ -697,12 +697,12 @@ pub fn update(
 ) -> Result<Plan> {
     if let Some(body) = &note {
         if body.trim().is_empty() {
-            bail!("error: VALIDATION: note body must not be empty");
+            bail!("VALIDATION: note body must not be empty");
         }
     }
     let current = store
         .get_task(project_id, task_id)?
-        .ok_or_else(|| anyhow!("error: task #{task_id} not found"))?;
+        .ok_or_else(|| anyhow!("NOT_FOUND: task #{task_id} not found"))?;
     if let Some(expected) = request.expected_version {
         if expected != current.version {
             bail!(
@@ -712,14 +712,14 @@ pub fn update(
         }
     }
     if let Some(status) = &request.status {
-        Status::parse(status).map_err(|e| anyhow!("error: {e}"))?;
+        Status::parse(status).map_err(|e| anyhow!("VALIDATION: {e}"))?;
     }
     if let Some(priority) = &request.priority {
-        Priority::parse(priority).map_err(|e| anyhow!("error: {e}"))?;
+        Priority::parse(priority).map_err(|e| anyhow!("VALIDATION: {e}"))?;
     }
     if is_starting(&request) && !request.force {
         if let Some(message) = blocked_message(store, project_id, task_id)? {
-            bail!("{message}");
+            bail!("NOT_READY: {message}");
         }
     }
 

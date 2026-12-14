@@ -660,3 +660,53 @@ fn project_info_guides_when_empty() {
     assert!(out.contains("No tasks here"), "{out}");
     assert!(out.contains("use_project"), "{out}");
 }
+
+// update_task's plan-time errors carry an explicit code, so the commit_error
+// fallback (INTERNAL) is reserved for unexpected errors. A missing task is
+// NOT_FOUND, not a guessed VALIDATION.
+#[test]
+fn update_task_plan_errors_carry_codes() {
+    let (dir, db, log) = setup();
+    let code = |tool: &str, args: serde_json::Value| -> String {
+        call_tool_result(dir.path(), &db, &log, tool, args)["structuredContent"]["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "blocker"}),
+    );
+    call_tool(
+        dir.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "blocked", "blocks": ["1"]}),
+    );
+
+    assert_eq!(
+        code(
+            "update_task",
+            serde_json::json!({"task_id": "999", "title": "x"})
+        ),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        code(
+            "update_task",
+            serde_json::json!({"task_id": "1", "status": "nope"})
+        ),
+        "VALIDATION"
+    );
+    assert_eq!(
+        code(
+            "update_task",
+            serde_json::json!({"task_id": "2", "status": "in_progress"})
+        ),
+        "NOT_READY"
+    );
+}

@@ -3124,7 +3124,10 @@ fn state_purged(purged: usize) -> serde_json::Value {
 
 /// Map a `plan::commit` error to a coded result. A message that starts with an
 /// uppercase `CODE: ` (e.g. `VERSION_CONFLICT: ...`) uses that code; anything
-/// else is VALIDATION.
+/// else is `INTERNAL`. The fallback must be the catch-all: a prefix-less
+/// message is an unexpected error, and guessing a "helpful" code (e.g.
+/// `VALIDATION`) would mislabel it. Callers that mean a specific code carry it
+/// in the message (see `plan::update` / `apply::commit`).
 fn commit_error(err: &anyhow::Error) -> Result<CallToolResult, McpError> {
     let message = format!("{err}");
     if let Some((code, rest)) = message.split_once(": ") {
@@ -3132,7 +3135,7 @@ fn commit_error(err: &anyhow::Error) -> Result<CallToolResult, McpError> {
             return error_result_details(code, rest, None, json!({}));
         }
     }
-    error_result_details("VALIDATION", &message, None, json!({}))
+    error_result_details("INTERNAL", &message, None, json!({}))
 }
 
 /// An error result that also carries the M5 structured envelope (with
@@ -3431,5 +3434,48 @@ mod tests {
         // Recovers instead of panicking on the poisoned lock.
         let guard = lock_config(&config);
         assert!(!guard.require_reason);
+    }
+
+    fn commit_code(err: &anyhow::Error) -> (String, String) {
+        let result = commit_error(err).expect("commit_error is infallible");
+        let sc = result.structured_content.expect("structuredContent");
+        (
+            sc["error"]["code"].as_str().unwrap_or_default().to_string(),
+            sc["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    // A message with no `CODE: ` prefix must not be guessed into a "helpful"
+    // code: it falls back to INTERNAL, verbatim. Mislabeling a plain error is
+    // the failure mode this guards against.
+    #[test]
+    fn commit_error_defaults_to_internal_without_a_code_prefix() {
+        let (code, message) = commit_code(&anyhow::anyhow!("database is locked"));
+        assert_eq!(code, "INTERNAL");
+        assert_eq!(message, "database is locked");
+
+        // A lowercase first word is not a code, even with a colon.
+        let (code, message) = commit_code(&anyhow::anyhow!("error: something went wrong"));
+        assert_eq!(code, "INTERNAL");
+        assert_eq!(message, "error: something went wrong");
+
+        // A prefix with no separator is not a code either.
+        let (code, _) = commit_code(&anyhow::anyhow!("VERSION_CONFLICT"));
+        assert_eq!(code, "INTERNAL");
+    }
+
+    // An uppercase `CODE: ` prefix is carried through as the code.
+    #[test]
+    fn commit_error_uses_an_uppercase_code_prefix() {
+        let (code, message) = commit_code(&anyhow::anyhow!("VERSION_CONFLICT: #1 changed"));
+        assert_eq!(code, "VERSION_CONFLICT");
+        assert_eq!(message, "#1 changed");
+
+        let (code, message) = commit_code(&anyhow::anyhow!("NOT_FOUND: task #9 not found"));
+        assert_eq!(code, "NOT_FOUND");
+        assert_eq!(message, "task #9 not found");
     }
 }
