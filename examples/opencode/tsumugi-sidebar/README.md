@@ -74,7 +74,9 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
   set), so `setup` runs twice per client and the log shows two `setup` lines.
   That is OpenCode's behaviour, not a duplicate registration; measured with a
   fresh client, registering in `cli.json` only, in `tui.json` only, or in both
-  all yield the same two `setup` lines.
+  all yield the same two `setup` lines. The first instance is torn down before
+  the second (`cleanup` then `setup`), so only one sidebar is drawn — no guard
+  is needed in the plugin.
 
 ---
 
@@ -144,4 +146,5 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
 - クライアントは起動時にプラグインを2回照合する（`cli` スコープのパス→全体のパス）ため、
   `setup` はクライアントごとに2回走り、ログには `setup` が2行出ます。これは OpenCode の
   挙動で、登録の重複ではありません（新しいクライアントで実測: `cli.json` のみ／`tui.json`
-  のみ／両方、いずれも `setup` は2行）。
+  のみ／両方、いずれも `setup` は2行）。2回目の前に1回目は破棄される（`cleanup`→`setup`）
+  ため、描画されるサイドバーは1本です（プラグイン側のガードは不要）。
