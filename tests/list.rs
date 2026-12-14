@@ -288,3 +288,40 @@ fn ids_are_bare_so_t_hash_round_trips() {
     let shown: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(shown["id"], id);
 }
+
+// `--format table` prints the ID / status / priority / blocked / title columns,
+// with `*` marking a blocked row.
+#[test]
+fn table_format_has_columns_and_a_blocked_marker() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        let blocker = add(&store, pid, "blocker", None);
+        let blocked = add(&store, pid, "blocked task", None);
+        store
+            .update_task(
+                pid,
+                &blocked,
+                tsumugi::store::TaskUpdate {
+                    blockers_add: vec![blocker],
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let (out, code) = run_raw(&root, &db, &["--all", "--format", "table"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
+    let header = lines[0];
+    for name in ["ID", "status", "priority", "blocked", "title"] {
+        assert!(header.contains(name), "header missing {name}: {out}");
+    }
+    assert!(lines[1].starts_with("---"), "separator row: {out}");
+    let blocked_row = lines
+        .iter()
+        .find(|l| l.contains("#002"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(blocked_row.contains('*'), "blocked marker: {out}");
+}

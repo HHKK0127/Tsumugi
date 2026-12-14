@@ -105,8 +105,8 @@ enum Command {
         /// Truncate titles to this many characters (default 120; 0 = unlimited).
         #[arg(long)]
         max_title: Option<usize>,
-        /// Output format: "json" (default) or "plain"
-        /// (`#id<TAB>status<TAB>title<TAB>id`).
+        /// Output format: "json" (default), "plain"
+        /// (`#id<TAB>status<TAB>title<TAB>id`) or "table".
         #[arg(long)]
         format: Option<String>,
         /// Print {"unchanged":true} when the snapshot matches this etag.
@@ -683,8 +683,10 @@ fn run_command(
         } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
             let format = format.as_deref().unwrap_or("json");
-            if format != "json" && format != "plain" {
-                eprintln!("error: VALIDATION: unknown format {format:?} (use json or plain)");
+            if format != "json" && format != "plain" && format != "table" {
+                eprintln!(
+                    "error: VALIDATION: unknown format {format:?} (use json, plain or table)"
+                );
                 std::process::exit(2);
             }
             // `--all` already means every status; combining it with `--status`
@@ -768,6 +770,63 @@ fn run_command(
                         title,
                         r.id
                     );
+                }
+                return Ok(());
+            }
+
+            if format == "table" {
+                // Aligned columns: ID / status / priority / blocked / title.
+                // Widths are the max cell (header included); the title is
+                // already capped by `--max-title`, so no column grows without
+                // bound. `blocked` is `*` or empty.
+                let headers: [String; 5] =
+                    ["ID", "status", "priority", "blocked", "title"].map(str::to_string);
+                let cells: Vec<[String; 5]> = rows
+                    .iter()
+                    .map(|r| {
+                        let (title, _) = tsumugi::formatting::truncate_title(&r.title, max);
+                        [
+                            tsumugi::id::display_id(&r.id),
+                            r.status.clone(),
+                            r.priority.clone(),
+                            if r.blocked {
+                                "*".to_string()
+                            } else {
+                                String::new()
+                            },
+                            title.replace(['\t', '\n', '\r'], " "),
+                        ]
+                    })
+                    .collect();
+                let mut widths = [0usize; 5];
+                for (i, h) in headers.iter().enumerate() {
+                    widths[i] = h.chars().count();
+                }
+                for row in &cells {
+                    for (i, cell) in row.iter().enumerate() {
+                        widths[i] = widths[i].max(cell.chars().count());
+                    }
+                }
+                let render = |row: &[String; 5]| {
+                    row.iter()
+                        .enumerate()
+                        .map(|(i, c)| format!("{c:<width$}", width = widths[i]))
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                        .trim_end()
+                        .to_string()
+                };
+                outln!("{}", render(&headers));
+                outln!(
+                    "{}",
+                    widths
+                        .iter()
+                        .map(|w| "-".repeat(*w))
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                );
+                for row in &cells {
+                    outln!("{}", render(row));
                 }
                 return Ok(());
             }

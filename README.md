@@ -127,6 +127,9 @@ tsumugi list --format plain | rg キーワード
 # 先頭の生 id を取って show に渡す（最終列が id）
 tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1)"
 
+# 整列表（ID / status / priority / blocked / title）
+tsumugi list --format table
+
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
@@ -299,6 +302,9 @@ tsumugi list --format plain | rg keyword
 
 # Take the first raw id and hand it to show (the id is the last column)
 tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1)"
+
+# Aligned table (ID / status / priority / blocked / title)
+tsumugi list --format table
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref
