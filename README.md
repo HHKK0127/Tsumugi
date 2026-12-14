@@ -169,7 +169,7 @@ tsumugi add_note 18 "本文" --json
 
 ### OpenCode サイドバー（外部プラグイン）
 
-OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar) にあります（プラグイン本体 `tui.tsx` と `tui.json` / `cli.json` の登録例）。**クリックで選択／解除（todo ⇄ in_progress）、長押し（500ms 以上）で完了**します。tsumugi 内蔵の機能ではなく、OpenCode 側へコピーして使う外部プラグインです。
+OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar) にあります（プラグイン本体 `tui.tsx` と `cli.json` の登録例）。**クリックで選択／解除（todo ⇄ in_progress）、長押し（500ms 以上）で完了**します。tsumugi 内蔵の機能ではなく、OpenCode 側へコピーして使う外部プラグインです。
 
 ## 設定ファイル
 
@@ -376,7 +376,7 @@ via WSL.
 
 An OpenCode sidebar example lives in
 [examples/opencode/tsumugi-sidebar/](https://github.com/HHKK0127/Tsumugi/tree/main/examples/opencode/tsumugi-sidebar)
-(the plugin `tui.tsx` plus `tui.json` / `cli.json` registration examples). **A
+(the plugin `tui.tsx` plus the `cli.json` registration example). **A
 click toggles select / deselect (todo ⇄ in_progress) and a long press (500 ms or
 more) completes.** It is not built into tsumugi; it is an external plugin you
 copy into OpenCode.

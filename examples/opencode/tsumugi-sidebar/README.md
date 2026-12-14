@@ -14,7 +14,6 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
 | File | Purpose |
 | --- | --- |
 | `tui.tsx` | The plugin. This is the working copy (hot-reloaded to `ok` in a live OpenCode). |
-| `tui.json` | Example `~/.config/opencode/tui.json` registration. |
 | `cli.json` | Example `~/.config/opencode/cli.json` registration. |
 
 ## Install
@@ -42,17 +41,17 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
    from they are `/home/hirokikogarumai/.local/bin/tsumugi` and
    `/mnt/c/Users/hiroki.kogarumai/Oblivion_Android`.
 
-3. Register the plugin (see the two example files):
-
-   ```jsonc
-   // tui.json
-   { "plugin": ["./plugins/tsumugi-sidebar"] }
-   ```
+3. Register the plugin in `cli.json`. TUI-only plugins belong in `cli.json`
+   (`opencode.json(c)` is for server plugins), so this is the one file to edit:
 
    ```jsonc
    // cli.json
    { "plugins": [{ "package": "./plugins/tsumugi-sidebar", "options": { "pollMs": 5000 } }] }
    ```
+
+   Do not also list it under `tui.json` `plugin`: that is redundant, and a
+   client reconciles plugins twice, so the setup runs twice per client either
+   way (see the log note under Behaviour).
 
 ## Behaviour
 
@@ -71,6 +70,11 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
   ignored.
 - Failures are surfaced, never swallowed. Runtime transitions are appended to
   `$TMPDIR/opencode/plugin_tsumugi_sidebar.log`.
+- A client reconciles plugins twice per start (a `cli`-scope pass, then the full
+  set), so `setup` runs twice per client and the log shows two `setup` lines.
+  That is OpenCode's behaviour, not a duplicate registration; measured with a
+  fresh client, registering in `cli.json` only, in `tui.json` only, or in both
+  all yield the same two `setup` lines.
 
 ---
 
@@ -87,7 +91,6 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
 | ファイル | 用途 |
 | --- | --- |
 | `tui.tsx` | プラグイン本体。実機でホットリロード `ok` まで確認済みの実物。 |
-| `tui.json` | `~/.config/opencode/tui.json` への登録例。 |
 | `cli.json` | `~/.config/opencode/cli.json` への登録例。 |
 
 ## 導入
@@ -114,17 +117,16 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
    この例を採取した環境では `/home/hirokikogarumai/.local/bin/tsumugi` と
    `/mnt/c/Users/hiroki.kogarumai/Oblivion_Android`。
 
-3. 登録する（同梱の2ファイルを参照）:
-
-   ```jsonc
-   // tui.json
-   { "plugin": ["./plugins/tsumugi-sidebar"] }
-   ```
+3. `cli.json` に登録する。TUI-only プラグインは `cli.json`（`opencode.json(c)` は
+   サーバープラグイン用）なので、編集するのはこの1ファイル:
 
    ```jsonc
    // cli.json
    { "plugins": [{ "package": "./plugins/tsumugi-sidebar", "options": { "pollMs": 5000 } }] }
    ```
+
+   `tui.json` の `plugin` にも併記しないこと。冗長であり、クライアントはプラグインを
+   2回照合するため、どちらにせよ setup はクライアントごとに2回走る（挙動のログの注記を参照）。
 
 ## 挙動
 
@@ -139,3 +141,7 @@ The data source is the CLI only (`tsumugi list` / `show` / `start_task` /
   `NOT_READY`: `why` の先頭コード（例 `BLOCKED_BY`）を表示し、**force はしない**。
   実行中の行は淡色、二度押しは無視。
 - 失敗は握りつぶしません。実行時の遷移は `$TMPDIR/opencode/plugin_tsumugi_sidebar.log` に残ります。
+- クライアントは起動時にプラグインを2回照合する（`cli` スコープのパス→全体のパス）ため、
+  `setup` はクライアントごとに2回走り、ログには `setup` が2行出ます。これは OpenCode の
+  挙動で、登録の重複ではありません（新しいクライアントで実測: `cli.json` のみ／`tui.json`
+  のみ／両方、いずれも `setup` は2行）。
