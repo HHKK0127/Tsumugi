@@ -133,7 +133,7 @@ tsumugi list --format table
 # 完了に commit sha を記録（git は叩かない。`commit: <sha>` のノートを足す）
 tsumugi complete_task 18 --reason "done" --commit abc1234
 
-# 次にやる1件（ready の先頭。無ければ何も出さず exit 1）
+# 次にやる1件（ready が空なら出力なしで exit 1。エラーは exit 2）
 tsumugi next
 
 # 親の下にサブタスクを追加（--blocks / --force / --status / --due / --assignee / --note / --description）
@@ -322,7 +322,8 @@ tsumugi list --format table
 # `commit: <sha>` note)
 tsumugi complete_task 18 --reason "done" --commit abc1234
 
-# The single next ready task (nothing and exit 1 when there is none)
+# The single next ready task (no output and exit 1 when ready is empty; an
+# error is exit 2)
 tsumugi next
 
 # Add a subtask under a parent (--blocks / --force / --status / --due /

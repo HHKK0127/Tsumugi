@@ -294,13 +294,13 @@ enum Command {
         supersedes: Option<String>,
         /// Re-parent under this task (same project, no cycle). Omit to leave
         /// the parent unchanged.
-        #[arg(long = "parent-id", conflicts_with = "no_parent")]
+        #[arg(long = "parent-id")]
         parent_id: Option<String>,
         /// Detach the parent (`parent_id = NULL`).
         #[arg(long = "no-parent")]
         no_parent: bool,
         /// Defer until this UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-        #[arg(long = "defer-until", conflicts_with = "no_defer")]
+        #[arg(long = "defer-until")]
         defer_until: Option<String>,
         /// Clear the defer.
         #[arg(long = "no-defer")]
@@ -1431,6 +1431,18 @@ fn run_command(
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
+            if no_parent && parent_id.is_some() {
+                eprintln!(
+                    "error: OUTPUT_MODE_CONFLICT: --parent-id and --no-parent cannot be combined; remove one"
+                );
+                std::process::exit(2);
+            }
+            if no_defer && defer_until.is_some() {
+                eprintln!(
+                    "error: OUTPUT_MODE_CONFLICT: --defer-until and --no-defer cannot be combined; remove one"
+                );
+                std::process::exit(2);
+            }
             if let Some(value) = &priority {
                 if let Err(message) = tsumugi::models::Priority::parse(value) {
                     eprintln!("error: VALIDATION: {message}");

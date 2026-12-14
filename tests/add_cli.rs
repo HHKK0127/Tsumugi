@@ -271,3 +271,32 @@ fn update_task_cli_parent_three_states() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(v["parent_id"].is_null(), "{out}");
 }
+
+// `--parent-id` with `--no-parent` (and `--defer-until` with `--no-defer`) is
+// OUTPUT_MODE_CONFLICT, not a silent precedence.
+#[test]
+fn update_task_cli_conflicting_flags() {
+    let (_dir, root, db) = setup();
+    let (out, code) = run(&root, &db, &["add_task", "a", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &["update_task", "1", "--parent-id", "1", "--no-parent"],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("OUTPUT_MODE_CONFLICT"), "{err}");
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &[
+            "update_task",
+            "1",
+            "--defer-until",
+            "2030-01-01T00:00:00Z",
+            "--no-defer",
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("OUTPUT_MODE_CONFLICT"), "{err}");
+}

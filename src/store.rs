@@ -862,9 +862,6 @@ impl Store {
         if update.description.is_some() {
             changed.push("description");
         }
-        if update.status.is_some() {
-            changed.push("status");
-        }
         if update.priority.is_some() {
             changed.push("priority");
         }
@@ -889,15 +886,19 @@ impl Store {
         if update.supersedes.is_some() {
             changed.push("supersedes");
         }
-        self.log(
-            &tx,
-            project_id,
-            Some(task_id),
-            "update",
-            None,
-            None,
-            Some(&changed.join(",")),
-        )?;
+        // The status change has its own `status` row (logged where the status
+        // is applied), so it is not repeated here; skip an empty update row.
+        if !changed.is_empty() {
+            self.log(
+                &tx,
+                project_id,
+                Some(task_id),
+                "update",
+                None,
+                None,
+                Some(&changed.join(",")),
+            )?;
+        }
         touch_project(&tx, project_id, &ts)?;
         tx.commit()?;
         drop(guard);
