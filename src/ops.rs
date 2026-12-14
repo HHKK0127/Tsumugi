@@ -205,14 +205,24 @@ fn flatten(tasks: Vec<crate::store::Task>, out: &mut Vec<crate::store::Task>) {
 struct ViewQuery {
     statuses: Vec<String>,
     tags: Vec<String>,
+    priorities: Vec<String>,
     owners: Vec<String>,
     paths: Vec<String>,
     words: Vec<String>,
     excludes: Vec<String>,
     flags: Vec<String>,
+    ready: Option<bool>,
+    blocked: Option<bool>,
 }
 
-fn parse_query(query: &str) -> ViewQuery {
+/// Parse a saved-view query.
+///
+/// The documented keys are `status`, `tag`, `priority`, `ready` and `blocked`.
+/// `is:`, `path:`, `@owner`, `-exclude` and a bare word are also accepted (they
+/// predate the documented set, so old views keep working). A **colon key that
+/// is not recognised** (`stat:todo`) is a `VALIDATION` error, so a typo fails
+/// instead of silently matching nothing.
+fn parse_strict(query: &str) -> Result<ViewQuery> {
     let mut parsed = ViewQuery::default();
     for token in query.split_whitespace() {
         if let Some(v) = token.strip_prefix("status:") {
@@ -227,6 +237,16 @@ fn parse_query(query: &str) -> ViewQuery {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.trim_start_matches('#').to_lowercase()),
             );
+        } else if let Some(v) = token.strip_prefix("priority:") {
+            parsed.priorities.extend(
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_lowercase()),
+            );
+        } else if let Some(v) = token.strip_prefix("ready:") {
+            parsed.ready = Some(parse_view_bool(v)?);
+        } else if let Some(v) = token.strip_prefix("blocked:") {
+            parsed.blocked = Some(parse_view_bool(v)?);
         } else if let Some(v) = token.strip_prefix('@') {
             parsed.owners.push(v.to_lowercase());
         } else if let Some(v) = token.strip_prefix("path:") {
@@ -237,22 +257,36 @@ fn parse_query(query: &str) -> ViewQuery {
             if !v.is_empty() {
                 parsed.excludes.push(v.to_lowercase());
             }
+        } else if let Some((key, _)) = token.split_once(':') {
+            anyhow::bail!(
+                "VALIDATION: unknown view key {key:?} (use status/tag/priority/ready/blocked)"
+            );
         } else {
             parsed.words.push(token.to_lowercase());
         }
     }
-    parsed
+    Ok(parsed)
+}
+
+/// `ready:true` / `blocked:false` etc.; anything else is a `VALIDATION` error.
+fn parse_view_bool(value: &str) -> Result<bool> {
+    match value.to_lowercase().as_str() {
+        "true" | "yes" | "1" => Ok(true),
+        "false" | "no" | "0" => Ok(false),
+        other => anyhow::bail!("VALIDATION: expected a boolean for a view key, got {other:?}"),
+    }
 }
 
 /// Run a saved-view query string and return the matching tasks.
 pub fn run_view(store: &Store, project_id: i64, query: &str) -> Result<Vec<Task>> {
-    let parsed = parse_query(query);
+    let parsed = parse_strict(query)?;
     let tree = store.list_tasks(project_id, None, None, true, None, false)?;
     let mut all = Vec::new();
     flatten(tree, &mut all);
     all.sort_by(|a, b| a.id_sort.cmp(&b.id_sort));
 
     let actor = crate::store::current_actor().to_lowercase();
+    let now = crate::models::now_iso();
     let today = chrono::Utc::now()
         .date_naive()
         .format("%Y-%m-%d")
@@ -260,7 +294,7 @@ pub fn run_view(store: &Store, project_id: i64, query: &str) -> Result<Vec<Task>
 
     let mut out = Vec::new();
     for task in all {
-        if matches_query(store, project_id, &task, &parsed, &actor, &today)? {
+        if matches_query(store, project_id, &task, &parsed, &actor, &today, &now)? {
             out.push(task);
         }
     }
@@ -274,9 +308,26 @@ fn matches_query(
     query: &ViewQuery,
     actor: &str,
     today: &str,
+    now: &str,
 ) -> Result<bool> {
     if !query.statuses.is_empty() && !query.statuses.iter().any(|s| s == &task.status) {
         return Ok(false);
+    }
+    if !query.priorities.is_empty() && !query.priorities.iter().any(|p| p == &task.priority) {
+        return Ok(false);
+    }
+    if let Some(blocked) = query.blocked {
+        if store.is_blocked(project_id, &task.id, now)? != blocked {
+            return Ok(false);
+        }
+    }
+    if let Some(ready) = query.ready {
+        let is_ready = task.status == "todo"
+            && !store.is_blocked(project_id, &task.id, now)?
+            && task.defer_until.is_none();
+        if is_ready != ready {
+            return Ok(false);
+        }
     }
     if !query.tags.is_empty() && !task.tags.iter().any(|t| query.tags.contains(t)) {
         return Ok(false);
