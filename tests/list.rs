@@ -372,3 +372,37 @@ fn next_prints_the_most_urgent_ready_task() {
     assert_eq!(code, 1, "{out}");
     assert!(out.trim().is_empty(), "{out}");
 }
+
+// `list --view` runs a saved view; an unknown name is NOT_FOUND.
+#[test]
+fn list_view_runs_a_saved_view() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "low", None);
+        store
+            .add_task(
+                pid,
+                "urgent",
+                None,
+                None,
+                Some("urgent"),
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        store.view_save(pid, "hi", "priority:urgent").unwrap();
+    }
+    let (out, code) = run_raw(&root, &db, &["--view", "hi", "--format", "plain"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("urgent"), "{out}");
+    assert!(!out.contains("low"), "{out}");
+
+    let (_out, code) = run_raw(&root, &db, &["--view", "nope"]);
+    assert_eq!(code, 2, "an unknown view name must fail");
+}

@@ -125,6 +125,14 @@ enum Command {
         /// Only tasks with this tag (exact match). Repeatable; tags AND together.
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Run a saved view (by name) instead of the filters. Cannot be
+        /// combined with --status / --tag / --ready / --all.
+        ///
+        /// A view query is `key:value` pairs joined by spaces (AND). Keys:
+        /// `status` / `tag` / `priority` / `ready` / `blocked`. The older
+        /// `is:` / `path:` / `@owner` / `-exclude` / bare word also work.
+        #[arg(long)]
+        view: Option<String>,
     },
     /// Show one task in full as JSON (read-only; for the update_task pre-step).
     #[command(name = "show")]
@@ -805,12 +813,21 @@ fn run_command(
             with_source_ref,
             ready,
             tags,
+            view,
         } => {
             let (store, _config, root, project_id) = open(root_override, db_path)?;
             let format = format.as_deref().unwrap_or("json");
             if format != "json" && format != "plain" && format != "table" {
                 eprintln!(
                     "error: VALIDATION: unknown format {format:?} (use json, plain or table)"
+                );
+                std::process::exit(2);
+            }
+            // A view carries its own predicates, so mixing it with the filters
+            // would be ambiguous; refuse instead of silently ignoring one.
+            if view.is_some() && (all || status.is_some() || ready || !tags.is_empty()) {
+                eprintln!(
+                    "error: OUTPUT_MODE_CONFLICT: --view cannot be combined with --status/--tag/--ready/--all; remove one"
                 );
                 std::process::exit(2);
             }
@@ -860,18 +877,44 @@ fn run_command(
                 .filter(|tag| !tag.is_empty())
                 .collect();
             let now = tsumugi::models::now_iso();
-            let rows = store.list_rows(project_id, &statuses, &now, ready, &tag_filters)?;
+            let rows: Vec<tsumugi::store::ListRow> = match &view {
+                Some(view) => {
+                    let query = match store.view_get(project_id, view)? {
+                        Some(query) => query,
+                        None => {
+                            eprintln!("error: NOT_FOUND: no saved view named {view:?}");
+                            std::process::exit(2);
+                        }
+                    };
+                    tsumugi::ops::run_view(&store, project_id, &query)?
+                        .iter()
+                        .map(|task| tsumugi::store::ListRow {
+                            id: task.id.clone(),
+                            title: task.title.clone(),
+                            status: task.status.clone(),
+                            priority: task.priority.clone(),
+                            tags: task.tags.clone(),
+                            blocked: store
+                                .is_blocked(project_id, &task.id, &now)
+                                .unwrap_or(false),
+                            version: task.version,
+                        })
+                        .collect()
+                }
+                None => store.list_rows(project_id, &statuses, &now, ready, &tag_filters)?,
+            };
 
             // Deterministic etag: project + filter + the full rows (no time,
             // no randomness, no process state). The filter (status, ready,
             // tags) is part of the hash, so a filter change changes the etag.
             // `--max-title` is display-only.
             let canonical = format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
                 root.display(),
                 statuses.join(","),
                 if ready { "ready" } else { "any" },
                 tag_filters.join(","),
+                view.as_deref().unwrap_or(""),
                 serde_json::to_string(&rows).unwrap_or_default()
             );
             let computed = tsumugi::hash::sha256_hex(canonical.as_bytes());

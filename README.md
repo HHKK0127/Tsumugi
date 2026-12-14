@@ -130,6 +130,9 @@ tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1
 # 整列表（ID / status / priority / blocked / title）
 tsumugi list --format table
 
+# 保存済み view を実行（key:value を空白区切りで AND。キー: status/tag/priority/ready/blocked）
+tsumugi list --view weekly
+
 # 完了に commit sha を記録（git は叩かない。`commit: <sha>` のノートを足す）
 tsumugi complete_task 18 --reason "done" --commit abc1234
 
@@ -317,6 +320,10 @@ tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1
 
 # Aligned table (ID / status / priority / blocked / title)
 tsumugi list --format table
+
+# Run a saved view (space-separated `key:value` AND; keys:
+# status/tag/priority/ready/blocked)
+tsumugi list --view weekly
 
 # Record a commit sha on completion (tsumugi never runs git; it adds a
 # `commit: <sha>` note)
