@@ -4,6 +4,59 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-14
+
+### Added
+
+- **`get_task` (tool 34).** Read one task in full: the same record as the CLI
+  `show` (`notes`, `sources`, `activity`, `version`, `source_ref`,
+  `archived_reason`, ...), returned as `structuredContent` and as text. Both
+  surfaces are built from `ops::task_detail_json`, so they cannot drift.
+- **`add_note` returns the new note id and version.** `structuredContent` is
+  `{id, display_id, version, note_id}`, so the caller can reference the note
+  without re-reading the task.
+- **`add_task` / `add_subtask` take `quiet`.** `quiet: true` returns a one-line
+  `Created #001.` instead of the full task detail.
+- **`project_info` guides an empty project.** When the resolved project has no
+  tasks, it lists up to three projects that do and points at `use_project`.
+
+### Fixed
+
+- **Every MCP error carries a code.** The bare `error_result` helper is gone;
+  all errors go through `error_result_details` (`VALIDATION` for plan/ops
+  checks, `INTERNAL` for store/IO). A dry run and a real run return the same
+  code — `start_task` on a missing task is `NOT_FOUND` on both.
+- **`add_subtask` no longer drops arguments.** `blocks` is written as real
+  blockers and `force` reaches the duplicate-title guard; a missing parent is
+  `NOT_FOUND` on both the dry run and the real run.
+- **`commit` re-checks versions inside the write transaction.** A plan -> commit
+  drift (a version bumped by another connection) is a `VERSION_CONFLICT`, not a
+  silent merge.
+- **`update_task`'s `note` is written atomically.** The note lands in the same
+  transaction as the field update (a separate `add_note` would break
+  atomicity), and an empty note is rejected instead of silently dropped.
+- **A no-op `update_task` no longer bumps the version.** Unchanged fields are
+  dropped from the request.
+- **Mutations return the new version.** Single-id tools return a flat record
+  with `version`; many-id tools return `{tasks, count}`.
+- **`commit_error` falls back to `INTERNAL`, not `VALIDATION`.** A commit error
+  with no `CODE: ` prefix is an unexpected error, and guessing `VALIDATION`
+  mislabelled it. Callers that mean a code carry it (`NOT_FOUND`,
+  `VALIDATION`, `NOT_READY`).
+- **`unarchive_task` clears `archived_reason`**, and `doctor --fix` repairs the
+  rows that kept it (`ARCHIVED_REASON_WITHOUT_ARCHIVE`).
+- **Merged tasks record `archived_reason = 'superseded'`.**
+
+### Changed
+
+- **The git hook exports with `--notes none`.** The hook writes `docs/todo.md`
+  and `git add`s it on every commit; the notes made the file ~1.6 MB and the
+  per-commit diff unusable. The CLI default stays `full`, so a human running
+  `tsumugi export` still gets the notes.
+- **Locking is unix only.** `try_flock` (the `<db>.server.lock`) always succeeds
+  on non-unix, i.e. there is no lock. **Windows must run tsumugi through WSL**;
+  native Windows is unsupported.
+
 ## [0.2.4] - 2026-12-07
 
 ### Fixed
