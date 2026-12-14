@@ -50,6 +50,9 @@ every mutation. It is CLI-only, never an MCP tool, and never mixed into
 - The plan is **advisory**; the commit is authoritative. `apply`/`commit`
   re-validates existence and version inside the write transaction, so a
   plan-to-commit drift is a `VERSION_CONFLICT`, never a silent write.
+- A CLI `--dry-run` prints a `plan_token`; an apply with `--plan-token`
+  recomputes it and refuses on a mismatch (`PLAN_TOKEN_MISMATCH`, zero writes).
+  The token is a guard, not a cache; omitting it just replans.
 - Schema changes ship `user_version` bump + the 12-step ALTER together. Never
   edit an already-released migration in place.
 - The depth limit is the constant `closure::RECOMPUTE_MAX_DEPTH`. No literal.

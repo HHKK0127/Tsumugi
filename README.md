@@ -170,6 +170,7 @@ tsumugi add_note 18 "本文" --json
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
+- `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
@@ -376,6 +377,12 @@ tsumugi add_note 18 "body" --json
   (`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND`, ...). `details.why` on
   `NOT_READY` is the reason (e.g. `BLOCKED_BY`). Never swallow a refusal, and
   never auto-`--force`.
+- `--dry-run` prints a `plan_token` (a hash of the plan, the project and the
+  versions it was built from). An apply with `--plan-token <t>` replans and
+  refuses with `PLAN_TOKEN_MISMATCH` (exit 2, **zero writes**) when the token
+  differs. The token is a **guard that the state you reviewed is still the
+  state being applied** — not an optimisation and not a security boundary;
+  omitting it replans and re-validates as before.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
   status filter, and `--ready` stacks on top. `--max-title N` (default 120,

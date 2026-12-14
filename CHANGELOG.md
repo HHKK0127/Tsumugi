@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **CLI `--plan-token` guards a reviewed dry-run.** Every write command that
+  has `--dry-run` (add_task, add_subtask, add_note, update_task, start_task,
+  complete_task, archive_task, unarchive_task) now prints a `plan_token` — a
+  hash of the rendered plan, the project and the versions it was built from.
+  Passing it back with `--plan-token <t>` replans and refuses on a mismatch
+  with `PLAN_TOKEN_MISMATCH` (exit 2, zero writes), the same family as
+  `VERSION_CONFLICT`. Omitting the token replans and re-validates as before;
+  the token is a consistency guard, not a cache or a security boundary.
+  `--json` dry-runs carry `plan_token` too.
+
 ### Changed
 
 - **MCP `format: "json"` returns the M5 envelope.** `list_tasks`,

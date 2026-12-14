@@ -173,6 +173,10 @@ enum Command {
         /// Report the verdict without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
         /// Print one JSON object (also on failure) and exit 2.
         #[arg(long)]
         json: bool,
@@ -195,6 +199,10 @@ enum Command {
         /// Report the verdict without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
         /// Print one JSON object (also on failure) and exit 2.
         #[arg(long)]
         json: bool,
@@ -217,6 +225,10 @@ enum Command {
         /// and version it would allocate are not printed (add is not planned).
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
     },
     /// Add a subtask under a parent (the CLI twin of the `add_subtask` MCP tool).
     #[command(name = "add_subtask")]
@@ -258,6 +270,10 @@ enum Command {
         /// Report what would be added without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
     },
     /// Update fields on a task (the CLI twin of the `update_task` MCP tool).
     #[command(name = "update_task")]
@@ -328,6 +344,10 @@ enum Command {
         /// Report what would change without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
     },
     /// Add a note to a task (the CLI twin of the `add_note` MCP tool).
     #[command(name = "add_note")]
@@ -343,6 +363,10 @@ enum Command {
         /// and version it would allocate are not printed (add is not planned).
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
     },
     /// Archive a task with an optimistic lock (the sidebar's long-press).
     #[command(name = "archive_task")]
@@ -358,6 +382,10 @@ enum Command {
         /// Report the verdict without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
         /// Print one JSON object (also on failure) and exit 2.
         #[arg(long)]
         json: bool,
@@ -373,6 +401,10 @@ enum Command {
         /// Report the verdict without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
         /// Print one JSON object (also on failure) and exit 2.
         #[arg(long)]
         json: bool,
@@ -1116,11 +1148,14 @@ fn run_command(
             force,
             reason,
             dry_run,
+            plan_token: expected_token,
             json,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
-            if dry_run {
+            // A `--plan-token` apply must replan to compare, so both paths run
+            // the same read-only check.
+            if dry_run || expected_token.is_some() {
                 let verdict = store.check_start(
                     project_id,
                     &id,
@@ -1130,58 +1165,68 @@ fn run_command(
                 )?;
                 match verdict {
                     tsumugi::store::StartCheck::Ready { from_status, why } => {
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "dry_run": true,
-                                    "id": id,
-                                    "would": "in_progress",
-                                    "from_status": from_status,
-                                    "force": force,
-                                    "why": why,
-                                })
-                            );
-                        } else {
-                            outln!(
-                                "dry-run: would start #{id} ({from_status} -> in_progress, version {expected_version})"
-                            );
-                            for w in &why {
-                                outln!("  overriding: {}", w.code);
+                        let codes = why.iter().map(|w| w.code).collect::<Vec<_>>().join(",");
+                        let body = format!(
+                            "start_task\u{1f}{id}\u{1f}{from_status}\u{1f}{expected_version}\u{1f}{force}\u{1f}{codes}"
+                        );
+                        let token = plan_token(project_id, &[expected_version], &body);
+                        if dry_run {
+                            if json {
+                                outln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "dry_run": true,
+                                        "id": id,
+                                        "would": "in_progress",
+                                        "from_status": from_status,
+                                        "force": force,
+                                        "why": why,
+                                        "plan_token": token,
+                                    })
+                                );
+                            } else {
+                                outln!(
+                                    "dry-run: would start #{id} ({from_status} -> in_progress, version {expected_version})"
+                                );
+                                for w in &why {
+                                    outln!("  overriding: {}", w.code);
+                                }
+                                outln!("plan_token: {token}");
                             }
+                            return Ok(());
                         }
+                        verify_plan_token(&expected_token, &token);
                     }
                     other => start_check_failure(&id, other, json),
                 }
-            } else {
-                match store.start_task_versioned(
-                    project_id,
-                    &id,
-                    force,
-                    reason.as_deref(),
-                    Some(expected_version),
-                )? {
-                    tsumugi::store::StartOutcome::Started(task) => {
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "id": task.id,
-                                    "status": task.status,
-                                    "version": task.version,
-                                })
-                            );
-                        } else {
-                            outln!(
-                                "Started task #{} (status {}, version {}).",
-                                task.id,
-                                task.status,
-                                task.version
-                            );
-                        }
+            }
+            match store.start_task_versioned(
+                project_id,
+                &id,
+                force,
+                reason.as_deref(),
+                Some(expected_version),
+            )? {
+                tsumugi::store::StartOutcome::Started(task) => {
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "id": task.id,
+                                "status": task.status,
+                                "version": task.version,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "Started task #{} (status {}, version {}).",
+                            task.id,
+                            task.status,
+                            task.version
+                        );
                     }
-                    other => start_outcome_failure(&id, other, json),
                 }
+                other => start_outcome_failure(&id, other, json),
             }
         }
         Command::CompleteTask {
@@ -1190,6 +1235,7 @@ fn run_command(
             reason,
             commits,
             dry_run,
+            plan_token: expected_token,
             json,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
@@ -1216,67 +1262,81 @@ fn run_command(
                 }
                 Some(body.trim_end().to_string())
             };
-            if dry_run {
+            if dry_run || expected_token.is_some() {
                 match store.check_complete(project_id, &id, expected_version)? {
                     tsumugi::store::CompleteOutcome::Completed { .. } => {
                         let version = store.get_task(project_id, &id)?.map(|t| t.version);
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "dry_run": true,
-                                    "id": id,
-                                    "would": "done",
-                                    "version": version,
-                                    "commits": commits,
-                                })
-                            );
-                        } else if let Some(body) = &note_body {
-                            outln!("dry-run: would complete #{id} (now done)");
-                            outln!("dry-run: would add note:\n{body}");
-                        } else {
-                            outln!("dry-run: would complete #{id} (now done)");
+                        let body = format!(
+                            "complete_task\u{1f}{id}\u{1f}{}\u{1f}{}\u{1f}{}",
+                            version.unwrap_or(0),
+                            reason.as_deref().unwrap_or(""),
+                            commits.join(",")
+                        );
+                        let versions: Vec<i64> = version.into_iter().collect();
+                        let token = plan_token(project_id, &versions, &body);
+                        if dry_run {
+                            if json {
+                                outln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "dry_run": true,
+                                        "id": id,
+                                        "would": "done",
+                                        "version": versions.first(),
+                                        "commits": commits,
+                                        "plan_token": token,
+                                    })
+                                );
+                            } else if let Some(body) = &note_body {
+                                outln!("dry-run: would complete #{id} (now done)");
+                                outln!("dry-run: would add note:\n{body}");
+                                outln!("plan_token: {token}");
+                            } else {
+                                outln!("dry-run: would complete #{id} (now done)");
+                                outln!("plan_token: {token}");
+                            }
+                            return Ok(());
                         }
+                        verify_plan_token(&expected_token, &token);
                     }
                     other => complete_failure(other, json),
                 }
-            } else {
-                match store.complete_task_versioned(
-                    project_id,
-                    &id,
-                    false,
-                    reason.as_deref(),
-                    expected_version,
-                )? {
-                    tsumugi::store::CompleteOutcome::Completed { affected } => {
-                        // The note is part of the completion, so it lands
-                        // before the version is read back.
-                        if let Some(body) = &note_body {
-                            store.add_note(project_id, &id, body)?;
-                        }
-                        let task = store.get_task(project_id, &id)?;
-                        let (status, version) = task
-                            .map(|t| (t.status, t.version))
-                            .unwrap_or_else(|| ("done".to_string(), 0));
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "id": id,
-                                    "status": status,
-                                    "version": version,
-                                    "affected": affected,
-                                    "commits": commits,
-                                })
-                            );
-                        } else {
-                            outln!(
-                                "Completed {affected} task(s) (#{id} now {status}, version {version})."
-                            );
-                        }
+            }
+            match store.complete_task_versioned(
+                project_id,
+                &id,
+                false,
+                reason.as_deref(),
+                expected_version,
+            )? {
+                tsumugi::store::CompleteOutcome::Completed { affected } => {
+                    // The note is part of the completion, so it lands
+                    // before the version is read back.
+                    if let Some(body) = &note_body {
+                        store.add_note(project_id, &id, body)?;
                     }
-                    other => complete_failure(other, json),
+                    let task = store.get_task(project_id, &id)?;
+                    let (status, version) = task
+                        .map(|t| (t.status, t.version))
+                        .unwrap_or_else(|| ("done".to_string(), 0));
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "id": id,
+                                "status": status,
+                                "version": version,
+                                "affected": affected,
+                                "commits": commits,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "Completed {affected} task(s) (#{id} now {status}, version {version})."
+                        );
+                    }
                 }
+                other => complete_failure(other, json),
             }
         }
         Command::AddTask {
@@ -1285,6 +1345,7 @@ fn run_command(
             tags,
             json,
             dry_run,
+            plan_token: expected_token,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             if title.trim().is_empty() {
@@ -1302,27 +1363,40 @@ fn run_command(
                 eprintln!("error: DUPLICATE: duplicate of #{existing}");
                 std::process::exit(2);
             }
-            if dry_run {
-                if json {
-                    outln!(
-                        "{}",
-                        serde_json::json!({
-                            "dry_run": true,
-                            "would": "add_task",
-                            "title": title,
-                            "priority": priority,
-                            "tags": tags,
-                        })
-                    );
-                } else {
-                    outln!(
-                        "dry-run: would add {:?} (priority {}, tags {:?})",
-                        title,
-                        priority.as_deref().unwrap_or("medium"),
-                        tags
-                    );
+            if dry_run || expected_token.is_some() {
+                // `add` has no target version; the inputs (and the absence of a
+                // duplicate, checked above) are the whole plan.
+                let body = format!(
+                    "add_task\u{1f}{title}\u{1f}{}\u{1f}{}",
+                    priority.as_deref().unwrap_or(""),
+                    tags.join(",")
+                );
+                let token = plan_token(project_id, &[], &body);
+                if dry_run {
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "dry_run": true,
+                                "would": "add_task",
+                                "title": title,
+                                "priority": priority,
+                                "tags": tags,
+                                "plan_token": token,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "dry-run: would add {:?} (priority {}, tags {:?})",
+                            title,
+                            priority.as_deref().unwrap_or("medium"),
+                            tags
+                        );
+                        outln!("plan_token: {token}");
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                verify_plan_token(&expected_token, &token);
             }
             let task = store.add_task(
                 project_id,
@@ -1368,6 +1442,7 @@ fn run_command(
             force,
             json,
             dry_run,
+            plan_token: expected_token,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             if title.trim().is_empty() {
@@ -1400,30 +1475,61 @@ fn run_command(
                 }
             }
             let blocks: Vec<String> = blocks.iter().map(|b| tsumugi::id::clean(b)).collect();
-            if dry_run {
-                if json {
-                    outln!(
-                        "{}",
-                        serde_json::json!({
-                            "dry_run": true,
-                            "would": "add_subtask",
-                            "parent_id": parent,
-                            "title": title,
-                            "priority": priority,
-                            "tags": tags,
-                            "blocks": blocks,
-                        })
-                    );
-                } else {
-                    outln!(
-                        "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
-                        title,
-                        parent,
-                        priority.as_deref().unwrap_or("medium"),
-                        tags
+            if dry_run || expected_token.is_some() {
+                // The parent and every blocker are the inputs; their versions
+                // are the state the dry-run saw.
+                let mut versions = Vec::new();
+                if let Some(version) = store.get_task(project_id, &parent)?.map(|t| t.version) {
+                    versions.push(version);
+                }
+                for blocker in &blocks {
+                    versions.push(
+                        store
+                            .get_task(project_id, blocker)?
+                            .map(|t| t.version)
+                            .unwrap_or(-1),
                     );
                 }
-                return Ok(());
+                let body = format!(
+                    "add_subtask\u{1f}{parent}\u{1f}{title}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    priority.as_deref().unwrap_or(""),
+                    tags.join(","),
+                    status.as_deref().unwrap_or(""),
+                    due.as_deref().unwrap_or(""),
+                    assignee.as_deref().unwrap_or(""),
+                    description.as_deref().map(|d| d.len()).unwrap_or(0),
+                    note.as_deref().map(|n| n.len()).unwrap_or(0),
+                    blocks.join(",")
+                );
+                let token = plan_token(project_id, &versions, &body);
+                if dry_run {
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "dry_run": true,
+                                "would": "add_subtask",
+                                "parent_id": parent,
+                                "title": title,
+                                "priority": priority,
+                                "tags": tags,
+                                "blocks": blocks,
+                                "plan_token": token,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
+                            title,
+                            parent,
+                            priority.as_deref().unwrap_or("medium"),
+                            tags
+                        );
+                        outln!("plan_token: {token}");
+                    }
+                    return Ok(());
+                }
+                verify_plan_token(&expected_token, &token);
             }
             let task = store.add_task_with_blockers(
                 project_id,
@@ -1481,6 +1587,7 @@ fn run_command(
             force,
             json,
             dry_run,
+            plan_token: expected_token,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
@@ -1544,29 +1651,40 @@ fn run_command(
                 force,
             };
             match tsumugi::plan::update(&store, project_id, &id, request, note, dry_run) {
-                Ok(plan) if dry_run => outln!("{}", tsumugi::plan::render(&plan)),
-                Ok(plan) => match tsumugi::plan::commit(&store, &plan) {
-                    Ok(outcome) => {
-                        let summary = tsumugi::plan::summary(&plan, &outcome);
-                        if json {
-                            let version = store.get_task(project_id, &id)?.map(|t| t.version);
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "id": id,
-                                    "version": version,
-                                    "summary": summary,
-                                })
-                            );
-                        } else {
-                            outln!("{summary}");
+                Ok(plan) => {
+                    let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                    let versions: Vec<i64> = version.into_iter().collect();
+                    let rendered = tsumugi::plan::render(&plan);
+                    let token = plan_token(project_id, &versions, &rendered);
+                    if dry_run {
+                        outln!("{rendered}");
+                        outln!("plan_token: {token}");
+                        return Ok(());
+                    }
+                    verify_plan_token(&expected_token, &token);
+                    match tsumugi::plan::commit(&store, &plan) {
+                        Ok(outcome) => {
+                            let summary = tsumugi::plan::summary(&plan, &outcome);
+                            if json {
+                                let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                                outln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "id": id,
+                                        "version": version,
+                                        "summary": summary,
+                                    })
+                                );
+                            } else {
+                                outln!("{summary}");
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("error: {err}");
+                            std::process::exit(2);
                         }
                     }
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        std::process::exit(2);
-                    }
-                },
+                }
                 Err(err) => {
                     eprintln!("error: {err}");
                     std::process::exit(2);
@@ -1578,6 +1696,7 @@ fn run_command(
             body,
             json,
             dry_run,
+            plan_token: expected_token,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
@@ -1589,26 +1708,39 @@ fn run_command(
                 eprintln!("error: NOT_FOUND: task {id:?}");
                 std::process::exit(2);
             }
-            if dry_run {
-                if json {
-                    outln!(
-                        "{}",
-                        serde_json::json!({
-                            "dry_run": true,
-                            "would": "add_note",
-                            "id": id,
-                            "display_id": tsumugi::id::display_id(&id),
-                            "body_len": body.chars().count(),
-                        })
-                    );
-                } else {
-                    outln!(
-                        "dry-run: would add a {}-char note to #{}",
-                        body.chars().count(),
-                        id
-                    );
+            if dry_run || expected_token.is_some() {
+                let version = store.get_task(project_id, &id)?.map(|t| t.version);
+                let versions: Vec<i64> = version.into_iter().collect();
+                let body_token = tsumugi::hash::sha256_hex(body.as_bytes());
+                let token = plan_token(
+                    project_id,
+                    &versions,
+                    &format!("add_note\u{1f}{id}\u{1f}{body_token}"),
+                );
+                if dry_run {
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "dry_run": true,
+                                "would": "add_note",
+                                "id": id,
+                                "display_id": tsumugi::id::display_id(&id),
+                                "body_len": body.chars().count(),
+                                "plan_token": token,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "dry-run: would add a {}-char note to #{}",
+                            body.chars().count(),
+                            id
+                        );
+                        outln!("plan_token: {token}");
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                verify_plan_token(&expected_token, &token);
             }
             match store.add_note(project_id, &id, &body)? {
                 Some(_) => {
@@ -1643,122 +1775,146 @@ fn run_command(
             expected_version,
             reason,
             dry_run,
+            plan_token: expected_token,
             json,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
-            if dry_run {
+            if dry_run || expected_token.is_some() {
                 match store.check_complete(project_id, &id, Some(expected_version))? {
                     tsumugi::store::CompleteOutcome::Completed { .. } => {
                         let version = store.get_task(project_id, &id)?.map(|t| t.version);
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "dry_run": true,
-                                    "id": id,
-                                    "would": "archived",
-                                    "version": version,
-                                })
-                            );
-                        } else {
-                            outln!("dry-run: would archive #{id} (now archived)");
+                        let versions: Vec<i64> = version.into_iter().collect();
+                        let body = format!(
+                            "archive_task\u{1f}{id}\u{1f}{expected_version}\u{1f}{}",
+                            reason.as_deref().unwrap_or("")
+                        );
+                        let token = plan_token(project_id, &versions, &body);
+                        if dry_run {
+                            if json {
+                                outln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "dry_run": true,
+                                        "id": id,
+                                        "would": "archived",
+                                        "version": versions.first(),
+                                        "plan_token": token,
+                                    })
+                                );
+                            } else {
+                                outln!("dry-run: would archive #{id} (now archived)");
+                                outln!("plan_token: {token}");
+                            }
+                            return Ok(());
                         }
+                        verify_plan_token(&expected_token, &token);
                     }
                     other => complete_failure(other, json),
                 }
-            } else {
-                match store.set_status_versioned(
-                    project_id,
-                    &id,
-                    tsumugi::models::Status::Archived,
-                    reason.as_deref(),
-                    Some(expected_version),
-                )? {
-                    tsumugi::store::CompleteOutcome::Completed { .. } => {
-                        let task = store
-                            .get_task(project_id, &id)?
-                            .ok_or_else(|| anyhow::anyhow!("task {id} vanished after archive"))?;
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "id": task.id,
-                                    "status": task.status,
-                                    "version": task.version,
-                                })
-                            );
-                        } else {
-                            outln!(
-                                "Archived {} (version {}).",
-                                tsumugi::id::display_id(&task.id),
-                                task.version
-                            );
-                        }
+            }
+            match store.set_status_versioned(
+                project_id,
+                &id,
+                tsumugi::models::Status::Archived,
+                reason.as_deref(),
+                Some(expected_version),
+            )? {
+                tsumugi::store::CompleteOutcome::Completed { .. } => {
+                    let task = store
+                        .get_task(project_id, &id)?
+                        .ok_or_else(|| anyhow::anyhow!("task {id} vanished after archive"))?;
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "id": task.id,
+                                "status": task.status,
+                                "version": task.version,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "Archived {} (version {}).",
+                            tsumugi::id::display_id(&task.id),
+                            task.version
+                        );
                     }
-                    other => complete_failure(other, json),
                 }
+                other => complete_failure(other, json),
             }
         }
         Command::UnarchiveTask {
             id,
             expected_version,
             dry_run,
+            plan_token: expected_token,
             json,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
-            if dry_run {
+            if dry_run || expected_token.is_some() {
                 match store.check_complete(project_id, &id, expected_version)? {
                     tsumugi::store::CompleteOutcome::Completed { .. } => {
                         let version = store.get_task(project_id, &id)?.map(|t| t.version);
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "dry_run": true,
-                                    "id": id,
-                                    "would": "todo",
-                                    "version": version,
-                                })
-                            );
-                        } else {
-                            outln!("dry-run: would unarchive #{id} (now todo)");
+                        let versions: Vec<i64> = version.into_iter().collect();
+                        let body = format!(
+                            "unarchive_task\u{1f}{id}\u{1f}{}",
+                            expected_version.unwrap_or(0)
+                        );
+                        let token = plan_token(project_id, &versions, &body);
+                        if dry_run {
+                            if json {
+                                outln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "dry_run": true,
+                                        "id": id,
+                                        "would": "todo",
+                                        "version": versions.first(),
+                                        "plan_token": token,
+                                    })
+                                );
+                            } else {
+                                outln!("dry-run: would unarchive #{id} (now todo)");
+                                outln!("plan_token: {token}");
+                            }
+                            return Ok(());
                         }
+                        verify_plan_token(&expected_token, &token);
                     }
                     other => complete_failure(other, json),
                 }
-            } else {
-                match store.set_status_versioned(
-                    project_id,
-                    &id,
-                    tsumugi::models::Status::Todo,
-                    None,
-                    expected_version,
-                )? {
-                    tsumugi::store::CompleteOutcome::Completed { .. } => {
-                        let task = store
-                            .get_task(project_id, &id)?
-                            .ok_or_else(|| anyhow::anyhow!("task {id} vanished after unarchive"))?;
-                        if json {
-                            outln!(
-                                "{}",
-                                serde_json::json!({
-                                    "id": task.id,
-                                    "status": task.status,
-                                    "version": task.version,
-                                })
-                            );
-                        } else {
-                            outln!(
-                                "Unarchived {} (version {}).",
-                                tsumugi::id::display_id(&task.id),
-                                task.version
-                            );
-                        }
+            }
+            match store.set_status_versioned(
+                project_id,
+                &id,
+                tsumugi::models::Status::Todo,
+                None,
+                expected_version,
+            )? {
+                tsumugi::store::CompleteOutcome::Completed { .. } => {
+                    let task = store
+                        .get_task(project_id, &id)?
+                        .ok_or_else(|| anyhow::anyhow!("task {id} vanished after unarchive"))?;
+                    if json {
+                        outln!(
+                            "{}",
+                            serde_json::json!({
+                                "id": task.id,
+                                "status": task.status,
+                                "version": task.version,
+                            })
+                        );
+                    } else {
+                        outln!(
+                            "Unarchived {} (version {}).",
+                            tsumugi::id::display_id(&task.id),
+                            task.version
+                        );
                     }
-                    other => complete_failure(other, json),
                 }
+                other => complete_failure(other, json),
             }
         }
         Command::Migrate => {
@@ -2258,6 +2414,27 @@ fn valid_commit(sha: &str) -> bool {
         && sha
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Build the token a `--dry-run` prints, from the same plan shape the dry-run
+/// showed. `body` is the rendered plan without the `dry-run` marker.
+fn plan_token(project_id: i64, versions: &[i64], body: &str) -> String {
+    tsumugi::plan::token(project_id, versions, body)
+}
+
+/// Refuse a `--plan-token` apply whose recomputed token differs: the state
+/// moved between the dry-run and the apply. The write happens after this, so a
+/// mismatch writes nothing and exits 2.
+fn verify_plan_token(expected: &Option<String>, actual: &str) {
+    if let Some(expected) = expected {
+        if expected.as_str() != actual {
+            eprintln!(
+                "error: PLAN_TOKEN_MISMATCH: the state changed since the dry-run \
+                 (expected {expected}, now {actual}); re-run --dry-run"
+            );
+            std::process::exit(2);
+        }
+    }
 }
 
 fn complete_failure(outcome: tsumugi::store::CompleteOutcome, json: bool) -> ! {

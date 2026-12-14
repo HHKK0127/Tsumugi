@@ -177,6 +177,24 @@ pub fn preview(project_id: i64, lines: Vec<String>) -> Plan {
     })
 }
 
+/// The identity of a write for `--plan-token`: the rendered plan (without the
+/// `dry-run` marker), the project, and the versions the plan was built from.
+///
+/// The token is a **guard, not a cache**: a `--plan-token` apply recomputes it
+/// and refuses to write on a mismatch (`PLAN_TOKEN_MISMATCH`), the same family
+/// as `VERSION_CONFLICT`. Omitting it is always safe: the write replans and
+/// re-validates inside the transaction.
+pub fn token(project_id: i64, versions: &[i64], rendered: &str) -> String {
+    let body = rendered.strip_prefix("dry-run\n").unwrap_or(rendered);
+    let mut canonical = format!("tsumugi-plan-v1\u{1f}{project_id}\u{1f}");
+    for version in versions {
+        canonical.push_str(&version.to_string());
+        canonical.push('\u{1f}');
+    }
+    canonical.push_str(body);
+    crate::hash::sha256_hex(canonical.as_bytes())
+}
+
 /// Number of targets a plan proposes to touch.
 pub fn target_count(plan: &Plan) -> usize {
     match plan {
