@@ -194,45 +194,20 @@ fn mcp_json_matches_cli_json() {
     assert!(cli.contains("\"code\":\"VERSION_CONFLICT\""), "{cli}");
 }
 
-// 1-2: `json:true` wins over the deprecated `format:"json"`.
+// 1-2: `format:"json"` is the deprecated spelling of `json:true`; both return
+// the same M5 envelope (it used to return a different, legacy shape).
 #[test]
-fn json_wins_over_format_json() {
+fn format_json_is_the_same_as_json_true() {
     let (dir, db, log) = setup();
-    call_tool(
-        dir.path(),
-        &db,
-        &log,
-        "add_task",
-        serde_json::json!({"title": "a"}),
-    );
-
-    // Both set: the M5 envelope (v/records) wins, not the legacy shape.
-    let out = call_tool(
-        dir.path(),
-        &db,
-        &log,
-        "list_tasks",
-        serde_json::json!({"json": true, "format": "json"}),
-    );
-    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(value["v"], 1, "{out}");
-    assert!(value.get("records").is_some(), "{out}");
-    assert!(
-        value.get("tasks").is_none(),
-        "legacy shape must not win: {out}"
-    );
-
-    // Only the deprecated flag: the legacy shape is still produced.
-    let legacy = call_tool(
-        dir.path(),
-        &db,
-        &log,
-        "list_tasks",
-        serde_json::json!({"format": "json"}),
-    );
-    let value: serde_json::Value = serde_json::from_str(&legacy).unwrap();
-    assert!(value.get("tasks").is_some(), "{legacy}");
-    assert!(value.get("records").is_none(), "{legacy}");
+    let call = |tool: &str, args: serde_json::Value| call_tool(dir.path(), &db, &log, tool, args);
+    call("add_task", serde_json::json!({"title": "a"}));
+    for tool in ["list_tasks", "get_active_tasks", "stats"] {
+        let with_json = call(tool, serde_json::json!({"json": true}));
+        let with_format = call(tool, serde_json::json!({"format": "json"}));
+        assert_eq!(with_json, with_format, "{tool} must be identical");
+        let value: serde_json::Value = serde_json::from_str(&with_format).unwrap();
+        assert_eq!(value["v"], 1, "{tool} must be the M5 envelope");
+    }
 }
 
 // A. `get_active_tasks` marks a cut title, and `max_title` defaults to none.
@@ -265,13 +240,13 @@ fn get_active_tasks_max_title_marks_truncation() {
         &db,
         &log,
         "get_active_tasks",
-        serde_json::json!({"format": "json", "max_title": 10}),
+        serde_json::json!({"json": true, "max_title": 10}),
     );
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let title = value["tasks"][0]["title"].as_str().unwrap();
+    let title = value["records"][0]["title"].as_str().unwrap();
     assert_eq!(title.chars().count(), 10, "{json}");
     assert!(title.ends_with('…'), "{json}");
-    assert_eq!(value["tasks"][0]["title_truncated"], true, "{json}");
+    assert_eq!(value["records"][0]["title_truncated"], true, "{json}");
 
     // The default is 120 (same as `list --max-title`): a 200-char title is cut
     // and flagged.
@@ -280,13 +255,13 @@ fn get_active_tasks_max_title_marks_truncation() {
         &db,
         &log,
         "get_active_tasks",
-        serde_json::json!({"format": "json"}),
+        serde_json::json!({"json": true}),
     );
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let title = value["tasks"][0]["title"].as_str().unwrap();
+    let title = value["records"][0]["title"].as_str().unwrap();
     assert_eq!(title.chars().count(), 120, "{out}");
     assert!(title.ends_with('…'), "{out}");
-    assert_eq!(value["tasks"][0]["title_truncated"], true, "{out}");
+    assert_eq!(value["records"][0]["title_truncated"], true, "{out}");
 
     // `max_title: 0` is unlimited: no cut, no flag.
     let out = call_tool(
@@ -294,15 +269,22 @@ fn get_active_tasks_max_title_marks_truncation() {
         &db,
         &log,
         "get_active_tasks",
-        serde_json::json!({"format": "json", "max_title": 0}),
+        serde_json::json!({"json": true, "max_title": 0}),
     );
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
-        value["tasks"][0]["title"].as_str().unwrap().chars().count(),
+        value["records"][0]["title"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
         200,
         "{out}"
     );
-    assert!(value["tasks"][0].get("title_truncated").is_none(), "{out}");
+    assert!(
+        value["records"][0].get("title_truncated").is_none(),
+        "{out}"
+    );
 }
 
 // update_task with no fields is a true no-op: the version must not move.

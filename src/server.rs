@@ -130,8 +130,8 @@ struct ListTasksArgs {
     /// Number of top-level tasks to skip, for paging.
     #[serde(default)]
     offset: Option<usize>,
-    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
-    /// "json"; if both `json` and `format="json"` are set, `json` wins.
+    /// Deprecated: prefer `json`. `format: "json"` is the same as `json: true`
+    /// (both return the M5 envelope).
     #[serde(default)]
     format: Option<String>,
     /// Add `ready` and `why` (reasons a task is not ready) to each JSON record.
@@ -170,8 +170,8 @@ struct ActiveTasksArgs {
     /// row gains `title_truncated: true`.
     #[serde(default)]
     max_title: Option<usize>,
-    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
-    /// "json"; if both `json` and `format="json"` are set, `json` wins.
+    /// Deprecated: prefer `json`. `format: "json"` is the same as `json: true`
+    /// (both return the M5 envelope).
     #[serde(default)]
     format: Option<String>,
     /// Override the auto-detected project root.
@@ -185,8 +185,8 @@ struct StatsArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
-    /// Deprecated: prefer `json`. Output format: "markdown" (default) or
-    /// "json"; if both `json` and `format="json"` are set, `json` wins.
+    /// Deprecated: prefer `json`. `format: "json"` is the same as `json: true`
+    /// (both return the M5 envelope).
     #[serde(default)]
     format: Option<String>,
     /// Override the auto-detected project root.
@@ -1061,7 +1061,9 @@ impl TodoServer {
         let total = tasks.len();
         let offset = args.offset.unwrap_or(0);
         let shown = page(&tasks, offset, args.limit.unwrap_or(DEFAULT_LIMIT));
-        if args.json {
+        // `format: "json"` is the deprecated spelling of `json: true`; both
+        // return the same M5 envelope.
+        if args.json || wants_json(&args.format) {
             let mut records = Vec::new();
             if args.why {
                 let now = crate::models::now_iso();
@@ -1076,15 +1078,6 @@ impl TodoServer {
                 shown.len() < total,
                 &[],
             ));
-        }
-        if wants_json(&args.format) {
-            return json_result(json!({
-                "project": root,
-                "total": total,
-                "offset": offset,
-                "count": shown.len(),
-                "tasks": shown,
-            }));
         }
         let mut body = formatting::render_tree(&shown, Some(&format!("## Tasks in `{root}`")));
         if let Some(note) = paging_note(offset, shown.len(), total) {
@@ -1132,7 +1125,7 @@ impl TodoServer {
             }
             task.title = title;
         }
-        if args.json {
+        if args.json || wants_json(&args.format) {
             let mut records = Vec::new();
             flatten_records(&shown, &mut records);
             for record in &mut records {
@@ -1152,25 +1145,6 @@ impl TodoServer {
                 shown.len() < total,
                 &[],
             ));
-        }
-        if wants_json(&args.format) {
-            let rows: Vec<serde_json::Value> = shown
-                .iter()
-                .map(|task| {
-                    let mut value = serde_json::to_value(task).unwrap_or(serde_json::Value::Null);
-                    if cut.contains(&task.id) {
-                        value["title_truncated"] = serde_json::Value::Bool(true);
-                    }
-                    value
-                })
-                .collect();
-            return json_result(json!({
-                "project": root,
-                "total": total,
-                "offset": offset,
-                "count": shown.len(),
-                "tasks": rows,
-            }));
         }
         let mut body = formatting::render_tree(&shown, None);
         if let Some(note) = paging_note(offset, shown.len(), total) {
@@ -2719,7 +2693,7 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let data = self.store.stats(project_id).map_err(internal)?;
-        if args.json {
+        if args.json || wants_json(&args.format) {
             let mut records = Vec::new();
             for (key, count) in &data.by_status {
                 records.push(stats_record("status", key, *count));
@@ -2738,9 +2712,6 @@ impl TodoServer {
                 false,
                 &[],
             ));
-        }
-        if wants_json(&args.format) {
-            return json_result(json!({"project": root, "stats": data}));
         }
         text_result(format!(
             "## Stats for `{root}`\n\n{}",
@@ -3363,12 +3334,6 @@ fn wants_json(format: &Option<String>) -> bool {
         .as_deref()
         .map(|value| value.eq_ignore_ascii_case("json"))
         .unwrap_or(false)
-}
-
-/// Serialise a value as pretty JSON and return it as tool text content.
-fn json_result(value: serde_json::Value) -> Result<CallToolResult, McpError> {
-    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string());
-    text_result(text)
 }
 
 /// Errors the caller can fix (bad id, bad value) become visible tool results.

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **MCP `format: "json"` returns the M5 envelope.** `list_tasks`,
+  `get_active_tasks` and `stats` used to return an older
+  `{project, total, offset, count, tasks}` / `{project, stats}` shape for
+  `format: "json"`. It is now the same as `json: true` (the `v`/`records`
+  envelope). `format` stays deprecated; prefer `json`.
+
 ## [0.2.5] - 2026-12-14
 
 ### Added
