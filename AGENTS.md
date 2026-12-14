@@ -18,6 +18,11 @@ cargo run --features dev -- sandbox run  # isolated scenarios + invariants
 Do not push until CI is green. The only exception is a CI-repair commit on its
 own.
 
+Run the **whole** suite to completion before committing
+(`cargo test --locked --all-targets`, plus clippy default **and** `--features
+dev`). Do not mix a heredoc with an `&&` chain: the later command runs
+regardless of the test exit, which is how a red commit was pushed once.
+
 After replacing the installed server binary (`~/.local/bin/tsumugi`), run
 `opencode reload` — a long-lived MCP session otherwise keeps the old binary and
 silently ignores new arguments such as `dry_run`.
