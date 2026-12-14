@@ -105,7 +105,8 @@ enum Command {
         /// Truncate titles to this many characters (default 120; 0 = unlimited).
         #[arg(long)]
         max_title: Option<usize>,
-        /// Output format: "json" (default) or "plain" (`#id<TAB>status<TAB>title`).
+        /// Output format: "json" (default) or "plain"
+        /// (`#id<TAB>status<TAB>title<TAB>id`).
         #[arg(long)]
         format: Option<String>,
         /// Print {"unchanged":true} when the snapshot matches this etag.
@@ -758,11 +759,14 @@ fn run_command(
                 for r in &rows {
                     let (title, _) = tsumugi::formatting::truncate_title(&r.title, max);
                     let title = title.replace(['\t', '\n', '\r'], " ");
+                    // The raw id is the last column, so `awk -F'\t' '{print $NF}'`
+                    // recovers it. The title has no tabs (collapsed above).
                     outln!(
-                        "{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}",
                         tsumugi::id::display_id(&r.id),
                         r.status,
-                        title
+                        title,
+                        r.id
                     );
                 }
                 return Ok(());

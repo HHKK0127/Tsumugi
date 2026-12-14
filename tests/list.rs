@@ -226,9 +226,11 @@ fn plain_format_is_one_line_per_task() {
     assert_eq!(lines.len(), 2, "{out}");
     for line in &lines {
         let cols: Vec<&str> = line.split('\t').collect();
-        assert_eq!(cols.len(), 3, "{line}");
+        assert_eq!(cols.len(), 4, "{line}");
         assert!(cols[0].starts_with('#'), "{line}");
         assert_eq!(cols[1], "todo", "{line}");
+        // The raw id is the last column, so `awk -F'\t' '{print $NF}'` works.
+        assert_eq!(tsumugi::id::display_id(cols[3]), cols[0], "{line}");
     }
 
     let (_, bad) = run_raw(&root, &db, &["--format", "xml"]);

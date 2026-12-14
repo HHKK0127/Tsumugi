@@ -121,8 +121,11 @@ MCP ツール一覧とは別に、`list` / `show` / `resolve` と `start_task` /
 ### CLI
 
 ```bash
-# 開いているタスクを1行1件で（`display_id<TAB>status<TAB>title`）→ rg に流す
+# 開いているタスクを1行1件で（`display_id<TAB>status<TAB>title<TAB>id`）→ rg に流す
 tsumugi list --format plain | rg キーワード
+
+# 先頭の生 id を取って show に渡す（最終列が id）
+tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1)"
 
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
@@ -291,8 +294,11 @@ Besides the MCP tool list, `list` / `show` / `resolve` and `start_task` /
 ### CLI
 
 ```bash
-# One line per open task (`display_id<TAB>status<TAB>title`) -> pipe to rg
+# One line per open task (`display_id<TAB>status<TAB>title<TAB>id`) -> pipe to rg
 tsumugi list --format plain | rg keyword
+
+# Take the first raw id and hand it to show (the id is the last column)
+tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1)"
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref
