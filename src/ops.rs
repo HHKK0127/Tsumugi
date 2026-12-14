@@ -202,7 +202,7 @@ fn flatten(tasks: Vec<crate::store::Task>, out: &mut Vec<crate::store::Task>) {
 // saved views (spec 3.6)
 // ---------------------------------------------------------------------- //
 #[derive(Default)]
-struct ViewQuery {
+pub(crate) struct ViewQuery {
     statuses: Vec<String>,
     tags: Vec<String>,
     priorities: Vec<String>,
@@ -222,7 +222,7 @@ struct ViewQuery {
 /// predate the documented set, so old views keep working). A **colon key that
 /// is not recognised** (`stat:todo`) is a `VALIDATION` error, so a typo fails
 /// instead of silently matching nothing.
-fn parse_strict(query: &str) -> Result<ViewQuery> {
+pub(crate) fn parse_strict(query: &str) -> Result<ViewQuery> {
     let mut parsed = ViewQuery::default();
     for token in query.split_whitespace() {
         if let Some(v) = token.strip_prefix("status:") {

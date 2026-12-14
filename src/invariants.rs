@@ -577,43 +577,14 @@ fn check_saved_views_runnable(conn: &Connection, out: &mut Vec<Violation>) -> Re
 }
 
 /// `None` when the string is plausibly a query; `Some(reason)` otherwise.
-fn query_unrunnable(query: &str) -> Option<&'static str> {
+fn query_unrunnable(query: &str) -> Option<String> {
     if query.trim().is_empty() {
-        return Some("query is empty");
+        return Some("query is empty".to_string());
     }
     if query.chars().any(|c| c.is_control()) {
-        return Some("query contains a control character");
+        return Some("query contains a control character".to_string());
     }
-    let mut depth = [0i32; 3];
-    let mut quote: Option<char> = None;
-    for c in query.chars() {
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '(' => depth[0] += 1,
-            ')' => depth[0] -= 1,
-            '[' => depth[1] += 1,
-            ']' => depth[1] -= 1,
-            '{' => depth[2] += 1,
-            '}' => depth[2] -= 1,
-            _ => {}
-        }
-        if depth.iter().any(|d| *d < 0) {
-            return Some("unbalanced brackets");
-        }
-    }
-    if quote.is_some() {
-        return Some("unterminated quote");
-    }
-    if depth.iter().any(|d| *d != 0) {
-        return Some("unbalanced brackets");
-    }
-    None
+    crate::ops::parse_strict(query).err().map(|e| e.to_string())
 }
 
 /// B7-4: forced-start bookkeeping.

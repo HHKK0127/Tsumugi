@@ -157,7 +157,7 @@ fn each_invariant_is_detected() {
     // SAVED_VIEW_UNRUNNABLE + SAVED_VIEW_DUPLICATE_NAME
     conn.execute(
         "INSERT INTO saved_views(project_id, name, query, created_at)
-         VALUES(?1,'broken','(unclosed', 't')",
+         VALUES(?1,'broken','stat:todo', 't')",
         rusqlite::params![pid],
     )
     .unwrap();

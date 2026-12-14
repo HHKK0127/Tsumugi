@@ -2083,6 +2083,13 @@ impl TodoServer {
                         project_id, lines,
                     )));
                 }
+                // Reject a view that would not run, with the same parser
+                // `list --view` uses (so a broken view cannot be saved).
+                if let Err(err) = crate::ops::parse_strict(query) {
+                    let message = err.to_string();
+                    let message = message.strip_prefix("VALIDATION: ").unwrap_or(&message);
+                    return error_result_details("VALIDATION", message, None, json!({}));
+                }
                 self.store
                     .view_save(project_id, name, query)
                     .map_err(internal)?;
