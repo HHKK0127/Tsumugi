@@ -325,3 +325,50 @@ fn table_format_has_columns_and_a_blocked_marker() {
         .unwrap_or_else(|| panic!("{out}"));
     assert!(blocked_row.contains('*'), "blocked marker: {out}");
 }
+
+// `next` prints the single most urgent ready task, and exits 1 with no line
+// when there is none.
+#[test]
+fn next_prints_the_most_urgent_ready_task() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "low", None);
+        store
+            .add_task(
+                pid,
+                "urgent",
+                None,
+                None,
+                Some("urgent"),
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let next = |root: &str, db: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+            .env("TSUMUGI_DB", db)
+            .args(["--root", root, "next"])
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            out.status.code().unwrap_or(-1),
+        )
+    };
+    let (out, code) = next(&root, &db);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("urgent"), "{out}");
+
+    // Empty project: no line, exit 1.
+    let (_dir2, root2, db2) = setup();
+    let (out, code) = next(&root2, &db2);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.trim().is_empty(), "{out}");
+}

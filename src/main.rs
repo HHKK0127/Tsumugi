@@ -138,6 +138,13 @@ enum Command {
         /// ai-todo id (`239`, `#239` or `ai-todo:#239`).
         id: String,
     },
+    /// Print the next ready task (todo, no open blocker, not deferred).
+    #[command(name = "next")]
+    Next {
+        /// Print the full task record as JSON instead of a plain line.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start a task with an optimistic lock (the sidebar's write path).
     #[command(name = "start_task")]
     StartTask {
@@ -898,6 +905,42 @@ fn run_command(
                     eprintln!("error: NOT_FOUND: ai-todo id {raw:?}");
                     std::process::exit(2);
                 }
+            }
+        }
+        Command::Next { json } => {
+            let (store, _config, root, project_id) = open(root_override, db_path)?;
+            let now = tsumugi::models::now_iso();
+            let rows = store.list_rows(project_id, &["todo".to_string()], &now, true, &[])?;
+            let Some(row) = rows.into_iter().next() else {
+                // Nothing to do: no line, exit 1 so `tsumugi next || ...` works.
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::json!({
+                            "project": root.display().to_string(),
+                            "task": serde_json::Value::Null,
+                        })
+                    );
+                }
+                std::process::exit(1);
+            };
+            if json {
+                let value = tsumugi::ops::task_detail_json(
+                    &store,
+                    project_id,
+                    &root.display().to_string(),
+                    &row.id,
+                )?;
+                outln!("{}", value.unwrap_or(serde_json::Value::Null));
+            } else {
+                let title = row.title.replace(['\t', '\n', '\r'], " ");
+                outln!(
+                    "{}\t{}\t{}\t{}",
+                    tsumugi::id::display_id(&row.id),
+                    row.status,
+                    title,
+                    row.id
+                );
             }
         }
         Command::StartTask {

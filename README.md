@@ -133,6 +133,9 @@ tsumugi list --format table
 # 完了に commit sha を記録（git は叩かない。`commit: <sha>` のノートを足す）
 tsumugi complete_task 18 --reason "done" --commit abc1234
 
+# 次にやる1件（ready の先頭。無ければ何も出さず exit 1）
+tsumugi next
+
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
@@ -312,6 +315,9 @@ tsumugi list --format table
 # Record a commit sha on completion (tsumugi never runs git; it adds a
 # `commit: <sha>` note)
 tsumugi complete_task 18 --reason "done" --commit abc1234
+
+# The single next ready task (nothing and exit 1 when there is none)
+tsumugi next
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref
