@@ -420,6 +420,12 @@ struct UpdateTaskArgs {
     due: Option<String>,
     #[serde(default)]
     assignee: Option<String>,
+    /// Parent task id. Omit to leave unchanged, pass `null` to detach, or a
+    /// value to re-parent (the parent must be in the same project and not a
+    /// descendant of this task).
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<String>")]
+    parent_id: Option<Option<String>>,
     #[serde(default)]
     add_tags: Option<Vec<String>>,
     #[serde(default)]
@@ -1710,6 +1716,7 @@ impl TodoServer {
             relates_remove: args.relates_remove.unwrap_or_default(),
             supersedes: args.supersedes,
             defer_until: args.defer_until,
+            parent_id: args.parent_id,
             expected_version: args.expected_version,
             force: args.force.unwrap_or(false),
         };

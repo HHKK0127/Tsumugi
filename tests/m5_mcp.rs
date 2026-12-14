@@ -710,3 +710,53 @@ fn update_task_plan_errors_carry_codes() {
         "NOT_READY"
     );
 }
+
+// update_task parent_id is three-state over MCP: set, detach, and it rejects a
+// cycle and a missing parent.
+#[test]
+fn update_task_parent_id_three_states() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    call("add_task", serde_json::json!({"title": "a"}));
+    call("add_task", serde_json::json!({"title": "b"}));
+
+    call(
+        "update_task",
+        serde_json::json!({"task_id": "2", "parent_id": "1"}),
+    );
+    assert_eq!(
+        call("get_task", serde_json::json!({"task_id": "2"}))["structuredContent"]["parent_id"],
+        "1"
+    );
+
+    let code = |tool: &str, args: serde_json::Value| -> String {
+        call(tool, args)["structuredContent"]["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        code(
+            "update_task",
+            serde_json::json!({"task_id": "1", "parent_id": "2"})
+        ),
+        "CYCLE"
+    );
+    assert_eq!(
+        code(
+            "update_task",
+            serde_json::json!({"task_id": "1", "parent_id": "999"})
+        ),
+        "NOT_FOUND"
+    );
+
+    call(
+        "update_task",
+        serde_json::json!({"task_id": "2", "parent_id": null}),
+    );
+    assert!(
+        call("get_task", serde_json::json!({"task_id": "2"}))["structuredContent"]["parent_id"]
+            .is_null()
+    );
+}

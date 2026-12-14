@@ -64,6 +64,10 @@ pub struct TaskUpdate {
     /// Three-state defer: `None` = leave, `Some(None)` = clear,
     /// `Some(Some(ts))` = set (validated UTC `YYYY-MM-DDTHH:MM:SSZ`).
     pub defer_until: Option<Option<String>>,
+    /// Three-state parent: `None` = leave, `Some(None)` = detach,
+    /// `Some(Some(id))` = re-parent (same project, no cycle). Re-parenting does
+    /// not renumber the id (same as `merge_apply`).
+    pub parent_id: Option<Option<String>>,
     /// Append a note in the same transaction as the update.
     pub note: Option<String>,
 }
@@ -698,6 +702,17 @@ impl Store {
                     args.push(Box::new(value));
                 }
                 None => sets.push("defer_until = NULL".into()),
+            }
+        }
+        if let Some(parent) = &update.parent_id {
+            match parent {
+                Some(value) => {
+                    let value = clean_ref(value);
+                    ensure_parentable(&tx, project_id, task_id, &value)?;
+                    sets.push(format!("parent_id = ?{}", args.len() + 1));
+                    args.push(Box::new(value));
+                }
+                None => sets.push("parent_id = NULL".into()),
             }
         }
         if let Some(status) = &update.status {
@@ -1910,6 +1925,19 @@ impl Store {
                    FROM tasks WHERE project_id = ?1 AND id = ?2",
                 params![project_id, id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?)
+    }
+
+    /// Project id of the first task with this id in any project. Used to tell
+    /// "not found in this project" from "it is in another project".
+    pub fn task_owner(&self, id: &str) -> Result<Option<i64>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT project_id FROM tasks WHERE id = ?1 LIMIT 1",
+                params![id],
+                |r| r.get(0),
             )
             .optional()?)
     }
@@ -5261,6 +5289,49 @@ fn ensure_blockable(
             }
             bail!("error: blocker #{blocker_id} not found");
         }
+    }
+    Ok(())
+}
+
+/// Validate a re-parent inside the write transaction: the parent must exist in
+/// this project, not be merged/deleted, and not be the task itself or one of
+/// its descendants (which would make a `parent_id` cycle).
+fn ensure_parentable(
+    conn: &Connection,
+    project_id: i64,
+    task_id: &str,
+    parent_id: &str,
+) -> Result<()> {
+    if task_id == parent_id {
+        bail!("CYCLE: #{task_id} -> #{task_id}");
+    }
+    match task_state(conn, project_id, parent_id)? {
+        Some((status, deleted)) => {
+            if deleted.is_some() || status == "merged" {
+                bail!("VALIDATION: cannot parent under #{parent_id} (merged or deleted)");
+            }
+        }
+        None => {
+            let elsewhere: Option<i64> = conn
+                .query_row(
+                    "SELECT project_id FROM tasks WHERE id = ?1 LIMIT 1",
+                    params![parent_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if elsewhere.is_some() {
+                bail!(
+                    "CROSS_PROJECT: parent #{parent_id} is in another project (a parent must be in the same project)"
+                );
+            }
+            bail!("NOT_FOUND: parent #{parent_id} not found");
+        }
+    }
+    if descendant_ids(conn, project_id, task_id)?
+        .iter()
+        .any(|d| d == parent_id)
+    {
+        bail!("CYCLE: #{parent_id} is a descendant of #{task_id}");
     }
     Ok(())
 }

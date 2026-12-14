@@ -591,6 +591,9 @@ pub struct UpdateRequest {
     /// Three-state defer: `None` = leave, `Some(None)` = clear,
     /// `Some(Some(ts))` = set (UTC `YYYY-MM-DDTHH:MM:SSZ`).
     pub defer_until: Option<Option<String>>,
+    /// Three-state parent: `None` = leave, `Some(None)` = detach,
+    /// `Some(Some(id))` = re-parent (same project, no cycle).
+    pub parent_id: Option<Option<String>>,
     pub expected_version: Option<i64>,
     /// Allow starting a blocked task (same guard as `start_task`).
     pub force: bool,
@@ -683,6 +686,38 @@ pub fn restore(
         total,
         closure,
     }))
+}
+
+/// Validate a requested parent for `update_task` at plan time, so a dry run
+/// fails for the same reasons a real run would. The store re-checks inside the
+/// write transaction (`ensure_parentable`).
+fn validate_parent(store: &Store, project_id: i64, task_id: &str, parent: &str) -> Result<()> {
+    if parent == task_id {
+        bail!("CYCLE: #{task_id} -> #{task_id}");
+    }
+    match store.task_state(project_id, parent)? {
+        Some((_title, status, deleted_at, _reason)) => {
+            if deleted_at.is_some() || status == "merged" {
+                bail!("VALIDATION: cannot parent under #{parent} (merged or deleted)");
+            }
+        }
+        None => {
+            if store.task_owner(parent)?.is_some() {
+                bail!(
+                    "CROSS_PROJECT: parent #{parent} is in another project (a parent must be in the same project)"
+                );
+            }
+            bail!("NOT_FOUND: parent #{parent} not found");
+        }
+    }
+    if store
+        .descendant_ids_of(project_id, task_id)?
+        .iter()
+        .any(|d| d == parent)
+    {
+        bail!("CYCLE: #{parent} is a descendant of #{task_id}");
+    }
+    Ok(())
 }
 
 /// Build the `update_task` plan. Validation happens here (status/priority enums,
@@ -792,6 +827,37 @@ pub fn update(
                 });
             } else {
                 effective.defer_until = None;
+            }
+        }
+        None => {}
+    }
+
+    // Three-state parent: validate (same project, no cycle), then keep only a
+    // real change. Re-parenting does not renumber the id.
+    match &effective.parent_id {
+        Some(Some(parent)) => {
+            let parent = crate::store::clean_ref(parent);
+            validate_parent(store, project_id, task_id, &parent)?;
+            if current.parent_id.as_deref() == Some(parent.as_str()) {
+                effective.parent_id = None;
+            } else {
+                changes.push(FieldChange {
+                    field: "parent_id".to_string(),
+                    old: current.parent_id.clone(),
+                    new: Some(parent.clone()),
+                });
+                effective.parent_id = Some(Some(parent));
+            }
+        }
+        Some(None) => {
+            if current.parent_id.is_some() {
+                changes.push(FieldChange {
+                    field: "parent_id".to_string(),
+                    old: current.parent_id.clone(),
+                    new: None,
+                });
+            } else {
+                effective.parent_id = None;
             }
         }
         None => {}

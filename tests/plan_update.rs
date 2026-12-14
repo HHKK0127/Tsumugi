@@ -223,3 +223,135 @@ fn update_dry_run_detects_version_conflict() {
         .to_string();
     assert!(err.contains("VERSION_CONFLICT"), "{err}");
 }
+
+// update_task parent_id is three-state: set, detach, and a same-parent update
+// is dropped as a no-op.
+#[test]
+fn update_parent_three_states() {
+    let (store, _d, pid) = setup();
+    let a = add(&store, pid, "parent");
+    let b = add(&store, pid, "child");
+
+    let set = |parent: Option<&str>| {
+        plan::update(
+            &store,
+            pid,
+            &b,
+            UpdateRequest {
+                parent_id: Some(parent.map(|p| p.to_string())),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .unwrap()
+    };
+
+    let plan = set(Some(&a));
+    assert!(
+        plan::render(&plan).contains("parent_id"),
+        "{}",
+        plan::render(&plan)
+    );
+    plan::commit(&store, &plan).unwrap();
+    assert_eq!(
+        store
+            .get_task(pid, &b)
+            .unwrap()
+            .unwrap()
+            .parent_id
+            .as_deref(),
+        Some(a.as_str())
+    );
+
+    // The same parent is a no-op.
+    let plan = set(Some(&a));
+    match &plan {
+        plan::Plan::Update(update) => {
+            assert!(update.changes.is_empty(), "same parent must be a no-op")
+        }
+        other => panic!("expected an update plan, got {other:?}"),
+    }
+
+    // Detach.
+    let plan = set(None);
+    plan::commit(&store, &plan).unwrap();
+    assert_eq!(store.get_task(pid, &b).unwrap().unwrap().parent_id, None);
+
+    // Omitted -> unchanged.
+    let request = UpdateRequest {
+        title: Some("renamed".into()),
+        ..Default::default()
+    };
+    let plan = plan::update(&store, pid, &b, request, None, false).unwrap();
+    plan::commit(&store, &plan).unwrap();
+    assert_eq!(store.get_task(pid, &b).unwrap().unwrap().parent_id, None);
+}
+
+// A cycle, a missing parent, and a parent in another project are rejected while
+// planning, so a dry run fails for the same reason a real run would.
+#[test]
+fn update_parent_rejects_cycle_missing_and_cross_project() {
+    let (store, _d, pid) = setup();
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let c = add(&store, pid, "c");
+    for (child, parent) in [(&b, &a), (&c, &b)] {
+        let request = UpdateRequest {
+            parent_id: Some(Some(parent.clone())),
+            ..Default::default()
+        };
+        let plan = plan::update(&store, pid, child, request, None, false).unwrap();
+        plan::commit(&store, &plan).unwrap();
+    }
+    let err = |child: &str, parent: &str| {
+        plan::update(
+            &store,
+            pid,
+            child,
+            UpdateRequest {
+                parent_id: Some(Some(parent.to_string())),
+                ..Default::default()
+            },
+            None,
+            true,
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert!(err(&a, &b).contains("CYCLE"), "{}", err(&a, &b));
+    assert!(err(&a, &a).contains("CYCLE"), "{}", err(&a, &a));
+    assert!(err(&a, "999").contains("NOT_FOUND"), "{}", err(&a, "999"));
+
+    // Id "4" exists only in the other project -> CROSS_PROJECT, not NOT_FOUND.
+    let other = store.ensure_project("/other", None).unwrap();
+    for title in ["o1", "o2", "o3", "o4"] {
+        add(&store, other, title);
+    }
+    assert!(err(&a, "4").contains("CROSS_PROJECT"), "{}", err(&a, "4"));
+}
+
+// The store re-checks inside the write transaction (the plan is advisory).
+#[test]
+fn store_update_task_rejects_bad_parent() {
+    let (store, _d, pid) = setup();
+    let a = add(&store, pid, "a");
+    let b = add(&store, pid, "b");
+    let set = |child: &str, parent: &str| {
+        store.update_task(
+            pid,
+            child,
+            tsumugi::store::TaskUpdate {
+                parent_id: Some(Some(parent.to_string())),
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    set(&b, &a).unwrap();
+    assert!(set(&a, &b).unwrap_err().to_string().contains("CYCLE"));
+    assert!(set(&a, "999")
+        .unwrap_err()
+        .to_string()
+        .contains("NOT_FOUND"));
+}

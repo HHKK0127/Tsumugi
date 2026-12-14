@@ -171,6 +171,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 relates_remove: request.relates_remove.clone(),
                 supersedes: request.supersedes.clone(),
                 defer_until: request.defer_until.clone(),
+                parent_id: request.parent_id.clone(),
                 note: plan.note.clone(),
             };
             match store.update_task_with_closure(
