@@ -136,6 +136,9 @@ tsumugi complete_task 18 --reason "done" --commit abc1234
 # 次にやる1件（ready の先頭。無ければ何も出さず exit 1）
 tsumugi next
 
+# 親の下にサブタスクを追加（--blocks / --force / --status / --due / --assignee / --note / --description）
+tsumugi add_subtask 18 "下調べ" --priority high --blocks 12
+
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
@@ -318,6 +321,10 @@ tsumugi complete_task 18 --reason "done" --commit abc1234
 
 # The single next ready task (nothing and exit 1 when there is none)
 tsumugi next
+
+# Add a subtask under a parent (--blocks / --force / --status / --due /
+# --assignee / --note / --description)
+tsumugi add_subtask 18 "investigate" --priority high --blocks 12
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref

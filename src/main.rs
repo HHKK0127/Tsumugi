@@ -207,6 +207,47 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Add a subtask under a parent (the CLI twin of the `add_subtask` MCP tool).
+    #[command(name = "add_subtask")]
+    AddSubtask {
+        /// Parent task id.
+        parent_id: String,
+        /// Short, action-oriented summary of the subtask.
+        title: String,
+        /// One of low, medium, high, urgent.
+        #[arg(long)]
+        priority: Option<String>,
+        /// Tag (repeatable; with or without a leading '#').
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Initial status (todo, in_progress, blocked, done, archived).
+        #[arg(long)]
+        status: Option<String>,
+        /// Due date (free text).
+        #[arg(long)]
+        due: Option<String>,
+        /// Assignee.
+        #[arg(long)]
+        assignee: Option<String>,
+        /// Description.
+        #[arg(long)]
+        description: Option<String>,
+        /// First note to attach.
+        #[arg(long)]
+        note: Option<String>,
+        /// Task this subtask is blocked by (repeatable).
+        #[arg(long = "blocks")]
+        blocks: Vec<String>,
+        /// Bypass the duplicate-title guard.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object with id / display_id / version.
+        #[arg(long)]
+        json: bool,
+        /// Report what would be added without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Add a note to a task (the CLI twin of the `add_note` MCP tool).
     #[command(name = "add_note")]
     AddNote {
@@ -1182,6 +1223,108 @@ fn run_command(
             } else {
                 outln!(
                     "Added task {} (version {}).",
+                    tsumugi::id::display_id(&task.id),
+                    task.version
+                );
+            }
+        }
+        Command::AddSubtask {
+            parent_id,
+            title,
+            priority,
+            tags,
+            status,
+            due,
+            assignee,
+            description,
+            note,
+            blocks,
+            force,
+            json,
+            dry_run,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            if title.trim().is_empty() {
+                eprintln!("error: VALIDATION: title must not be empty");
+                std::process::exit(2);
+            }
+            if let Some(value) = &priority {
+                if let Err(message) = tsumugi::models::Priority::parse(value) {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            }
+            if let Some(value) = &status {
+                if let Err(message) = tsumugi::models::Status::parse(value) {
+                    eprintln!("error: VALIDATION: {message}");
+                    std::process::exit(2);
+                }
+            }
+            let parent = tsumugi::id::clean(&parent_id);
+            // The parent must exist. Checked before the dry-run branch so both
+            // paths return the same code (NOT_FOUND).
+            if store.task_state(project_id, &parent)?.is_none() {
+                eprintln!("error: NOT_FOUND: parent task {parent:?} not found");
+                std::process::exit(2);
+            }
+            if !force {
+                if let Some(existing) = store.lookup_alias(project_id, &title)? {
+                    eprintln!("error: DUPLICATE: duplicate of #{existing}");
+                    std::process::exit(2);
+                }
+            }
+            let blocks: Vec<String> = blocks.iter().map(|b| tsumugi::id::clean(b)).collect();
+            if dry_run {
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::json!({
+                            "dry_run": true,
+                            "would": "add_subtask",
+                            "parent_id": parent,
+                            "title": title,
+                            "priority": priority,
+                            "tags": tags,
+                            "blocks": blocks,
+                        })
+                    );
+                } else {
+                    outln!(
+                        "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
+                        title,
+                        parent,
+                        priority.as_deref().unwrap_or("medium"),
+                        tags
+                    );
+                }
+                return Ok(());
+            }
+            let task = store.add_task_with_blockers(
+                project_id,
+                &title,
+                description.as_deref(),
+                status.as_deref(),
+                priority.as_deref(),
+                due.as_deref(),
+                assignee.as_deref(),
+                &tags,
+                Some(parent.as_str()),
+                note.as_deref(),
+                None,
+                &blocks,
+            )?;
+            if json {
+                outln!(
+                    "{}",
+                    serde_json::json!({
+                        "id": task.id,
+                        "display_id": tsumugi::id::display_id(&task.id),
+                        "version": task.version,
+                    })
+                );
+            } else {
+                outln!(
+                    "Added subtask {} (version {}).",
                     tsumugi::id::display_id(&task.id),
                     task.version
                 );

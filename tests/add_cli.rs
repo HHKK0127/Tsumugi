@@ -177,3 +177,54 @@ fn add_note_missing_is_not_found() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("NOT_FOUND"), "{err}");
 }
+
+// `add_subtask` applies every argument (the CLI twin of the MCP tool): the
+// parent, and blocks / description / note / priority / tags.
+#[test]
+fn add_subtask_applies_all_arguments() {
+    let (_dir, root, db) = setup();
+    for title in ["parent", "blocker"] {
+        let (out, code) = run(&root, &db, &["add_task", title, "--json"]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let (out, code) = run(
+        &root,
+        &db,
+        &[
+            "add_subtask",
+            "1",
+            "child",
+            "--priority",
+            "high",
+            "--tag",
+            "esm",
+            "--blocks",
+            "2",
+            "--description",
+            "d",
+            "--note",
+            "n",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["display_id"], "#001.001", "{out}");
+
+    let (out, code) = run(&root, &db, &["show", "1.1"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["parent_id"], "1", "{out}");
+    assert_eq!(v["priority"], "high", "{out}");
+    assert_eq!(v["description"], "d", "{out}");
+    assert_eq!(v["tags"][0], "esm", "{out}");
+    assert_eq!(v["notes"][0]["body"], "n", "{out}");
+    assert_eq!(v["blocked"], true, "{out}");
+
+    let (err, code) = run_err(&root, &db, &["add_subtask", "999", "x"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("NOT_FOUND"), "{err}");
+    let (err, code) = run_err(&root, &db, &["add_subtask", "1", "child"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("DUPLICATE"), "{err}");
+}
