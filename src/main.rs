@@ -1497,8 +1497,8 @@ fn run_command(
                     status.as_deref().unwrap_or(""),
                     due.as_deref().unwrap_or(""),
                     assignee.as_deref().unwrap_or(""),
-                    description.as_deref().map(|d| d.len()).unwrap_or(0),
-                    note.as_deref().map(|n| n.len()).unwrap_or(0),
+                    tsumugi::hash::sha256_hex(description.as_deref().unwrap_or("").as_bytes()),
+                    tsumugi::hash::sha256_hex(note.as_deref().unwrap_or("").as_bytes()),
                     blocks.join(",")
                 );
                 let token = plan_token(project_id, &versions, &body);
