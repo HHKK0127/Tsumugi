@@ -249,3 +249,50 @@ fn complete_task_dry_run_writes_nothing() {
     assert_eq!(task.status, "todo");
     assert_eq!(task.version, 1);
 }
+
+// `complete_task --commit` records `commit: <sha>` in a note (reason first); an
+// invalid sha is a VALIDATION error and writes nothing.
+#[test]
+fn complete_task_commit_records_a_note() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "work");
+    }
+    let (out, _err, code) = run(
+        &root,
+        &db,
+        &[
+            "complete_task",
+            "1",
+            "--reason",
+            "done",
+            "--commit",
+            "abc1234",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["commits"][0], "abc1234", "{out}");
+
+    let (out, _err, code) = run(&root, &db, &["show", "1"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["notes"][0]["body"], "done\ncommit: abc1234", "{out}");
+
+    // A bad sha is VALIDATION and completes nothing.
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "other");
+    }
+    let (_out, err, code) = run(&root, &db, &["complete_task", "2", "--commit", "ABC1234"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("VALIDATION"), "{err}");
+    let (out, _err, _code) = run(&root, &db, &["show", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "todo", "must not complete: {out}");
+    assert!(v["notes"].as_array().unwrap().is_empty(), "{out}");
+}

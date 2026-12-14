@@ -130,6 +130,9 @@ tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1
 # 整列表（ID / status / priority / blocked / title）
 tsumugi list --format table
 
+# 完了に commit sha を記録（git は叩かない。`commit: <sha>` のノートを足す）
+tsumugi complete_task 18 --reason "done" --commit abc1234
+
 # 状態をまたいで全件、元の ai-todo ID 付きで
 tsumugi list --all --with-source-ref
 
@@ -305,6 +308,10 @@ tsumugi show "$(tsumugi list --format plain | awk -F'\t' '{print $NF}' | head -1
 
 # Aligned table (ID / status / priority / blocked / title)
 tsumugi list --format table
+
+# Record a commit sha on completion (tsumugi never runs git; it adds a
+# `commit: <sha>` note)
+tsumugi complete_task 18 --reason "done" --commit abc1234
 
 # Every status, with the original ai-todo id
 tsumugi list --all --with-source-ref

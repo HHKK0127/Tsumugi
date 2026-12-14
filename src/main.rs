@@ -170,6 +170,10 @@ enum Command {
         /// Why the work is complete (recorded in the activity log).
         #[arg(long)]
         reason: Option<String>,
+        /// Record `commit: <sha>` in a completion note (repeatable). The sha
+        /// must be 7-40 lowercase hex; tsumugi never runs git.
+        #[arg(long = "commit")]
+        commits: Vec<String>,
         /// Report the verdict without writing.
         #[arg(long)]
         dry_run: bool,
@@ -974,11 +978,34 @@ fn run_command(
             id,
             expected_version,
             reason,
+            commits,
             dry_run,
             json,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let id = tsumugi::id::clean(&id);
+            for commit in &commits {
+                if !valid_commit(commit) {
+                    eprintln!("error: VALIDATION: --commit {commit:?} must be 7-40 lowercase hex");
+                    std::process::exit(2);
+                }
+            }
+            // The completion note: the reason first, then one `commit:` line
+            // per sha. Only written when `--commit` is given, so the
+            // note-less behaviour is unchanged otherwise.
+            let note_body = if commits.is_empty() {
+                None
+            } else {
+                let mut body = String::new();
+                if let Some(reason) = reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    body.push_str(reason);
+                    body.push('\n');
+                }
+                for commit in &commits {
+                    body.push_str(&format!("commit: {commit}\n"));
+                }
+                Some(body.trim_end().to_string())
+            };
             if dry_run {
                 match store.check_complete(project_id, &id, expected_version)? {
                     tsumugi::store::CompleteOutcome::Completed { .. } => {
@@ -991,8 +1018,12 @@ fn run_command(
                                     "id": id,
                                     "would": "done",
                                     "version": version,
+                                    "commits": commits,
                                 })
                             );
+                        } else if let Some(body) = &note_body {
+                            outln!("dry-run: would complete #{id} (now done)");
+                            outln!("dry-run: would add note:\n{body}");
                         } else {
                             outln!("dry-run: would complete #{id} (now done)");
                         }
@@ -1008,6 +1039,11 @@ fn run_command(
                     expected_version,
                 )? {
                     tsumugi::store::CompleteOutcome::Completed { affected } => {
+                        // The note is part of the completion, so it lands
+                        // before the version is read back.
+                        if let Some(body) = &note_body {
+                            store.add_note(project_id, &id, body)?;
+                        }
                         let task = store.get_task(project_id, &id)?;
                         let (status, version) = task
                             .map(|t| (t.status, t.version))
@@ -1020,6 +1056,7 @@ fn run_command(
                                     "status": status,
                                     "version": version,
                                     "affected": affected,
+                                    "commits": commits,
                                 })
                             );
                         } else {
@@ -1777,6 +1814,14 @@ fn start_outcome_failure(id: &str, outcome: tsumugi::store::StartOutcome, json: 
             json,
         ),
     }
+}
+
+/// `--commit` accepts a short or full git sha: 7-40 lowercase hex.
+fn valid_commit(sha: &str) -> bool {
+    (7..=40).contains(&sha.len())
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn complete_failure(outcome: tsumugi::store::CompleteOutcome, json: bool) -> ! {
