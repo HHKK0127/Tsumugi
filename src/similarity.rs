@@ -103,6 +103,19 @@ fn jaccard(a: &HashSet<u32>, b: &HashSet<u32>) -> f64 {
     a.intersection(b).count() as f64 / union as f64
 }
 
+/// Components of [`similarity`], so callers can show why a pair scored.
+///
+/// `score` is the combined value that thresholds compare against:
+/// `title_sim * sqrt(body_sim) + file/tag bonuses` when both tasks have a body,
+/// otherwise `title_sim + file/tag bonuses`. `body_sim` is `None` when either
+/// side has no body (the title-only path).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimilarityBreakdown {
+    pub title_sim: f64,
+    pub body_sim: Option<f64>,
+    pub score: f64,
+}
+
 /// Similarity score in `0.0..=1.0` (spec 3.1).
 ///
 /// `0.7 * jaccard(bigrams) + 0.3 * normalized_levenshtein`, plus small bonuses
@@ -113,19 +126,26 @@ fn jaccard(a: &HashSet<u32>, b: &HashSet<u32>) -> f64 {
 /// already returns a similarity (`1.0` for identical strings), the written form
 /// scores identical titles at only `0.7` and rewards *more* dissimilar titles.
 /// We use the term as a similarity so identical titles score `1.0`.
-pub fn similarity(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> f64 {
-    let title_score = text_similarity(&a.title, &b.title);
+pub fn similarity(a: &SimInput, b: &SimInput, cfg: &SimConfig) -> f64 {
+    similarity_breakdown(a, b, cfg).score
+}
+
+/// Like [`similarity`], but returns the title/body components alongside the
+/// combined score.
+pub fn similarity_breakdown(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> SimilarityBreakdown {
+    let title_sim = text_similarity(&a.title, &b.title);
     // When both tasks have a body, the title match must be corroborated by the
     // body: a shared template title with unrelated bodies is not a duplicate.
     // Geometric combination (`title * sqrt(body)`) keeps a near-identical title
     // at full weight when the body matches, while an unrelated body drags an
     // otherwise-high title score well below the suggest threshold. If either
     // side has no body, the title score stands on its own.
-    let body_factor = if a.body.trim().is_empty() || b.body.trim().is_empty() {
-        1.0
+    let body_sim = if a.body.trim().is_empty() || b.body.trim().is_empty() {
+        None
     } else {
-        text_similarity(&a.body, &b.body).sqrt()
+        Some(text_similarity(&a.body, &b.body))
     };
+    let body_factor = body_sim.map_or(1.0, f64::sqrt);
     let same_file = if a.files.is_disjoint(&b.files) {
         0.0
     } else {
@@ -136,7 +156,11 @@ pub fn similarity(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> f64 {
     } else {
         0.05
     };
-    (title_score * body_factor + same_file + tag_overlap).clamp(0.0, 1.0)
+    SimilarityBreakdown {
+        title_sim,
+        body_sim,
+        score: (title_sim * body_factor + same_file + tag_overlap).clamp(0.0, 1.0),
+    }
 }
 
 fn text_similarity(a: &str, b: &str) -> f64 {

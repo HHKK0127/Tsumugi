@@ -368,6 +368,28 @@ fn flatten(tasks: Vec<Task>, out: &mut Vec<Task>) {
 pub struct ImportPreview {
     pub count: usize,
     pub has_notes: bool,
+    /// Tasks currently in this project (all statuses, including deleted) that
+    /// `replace = true` would delete. Other projects are never touched.
+    pub existing: usize,
+    pub replace: bool,
+}
+
+impl ImportPreview {
+    /// Human-readable dry-run lines shared by the CLI and MCP.
+    pub fn summary_lines(&self, path: &str) -> Vec<String> {
+        let notes = if self.has_notes { "accepted" } else { "none" };
+        if self.replace {
+            vec![format!(
+                "dry-run: --replace would delete {} existing task(s) in this project (other projects unaffected); would import {} task(s) from {} (lossy notes: {})",
+                self.existing, self.count, path, notes
+            )]
+        } else {
+            vec![format!(
+                "dry-run: would import {} task(s) from {} (lossy notes: {})",
+                self.count, path, notes
+            )]
+        }
+    }
 }
 
 /// Validate and parse an import without touching the database.
@@ -378,14 +400,18 @@ pub fn preview_import(
     allow_lossy: bool,
     replace: bool,
 ) -> Result<ImportPreview> {
-    let (tasks, has_notes) = parse_import(store, project_id, path, allow_lossy, replace)?;
+    let (tasks, has_notes, existing) = parse_import(store, project_id, path, allow_lossy, replace)?;
     Ok(ImportPreview {
         count: tasks.len(),
         has_notes,
+        existing: if replace { existing } else { 0 },
+        replace,
     })
 }
 
-/// Import a Markdown file. Intended for an empty project or `replace = true`.
+/// Import a Markdown file. Intended for an empty project or `replace = true`
+/// (which deletes the tasks of this project only, then inserts the parsed
+/// tasks).
 pub fn import_markdown(
     store: &Store,
     project_id: i64,
@@ -393,11 +419,17 @@ pub fn import_markdown(
     allow_lossy: bool,
     replace: bool,
 ) -> Result<String> {
-    let (parsed_tasks, _has_notes) = parse_import(store, project_id, path, allow_lossy, replace)?;
+    let (parsed_tasks, _has_notes, existing) =
+        parse_import(store, project_id, path, allow_lossy, replace)?;
     let count = parsed_tasks.len();
     store.apply_import(project_id, replace, &parsed_tasks)?;
+    let replaced = if replace && existing > 0 {
+        format!("replaced {existing} task(s) in this project; ")
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "imported {count} task(s). lossy: notes, activity, blockers, merge targets, merge history"
+        "{replaced}imported {count} task(s). lossy: notes, activity, blockers, merge targets, merge history"
     ))
 }
 
@@ -408,7 +440,7 @@ fn parse_import(
     path: &Path,
     allow_lossy: bool,
     replace: bool,
-) -> Result<(Vec<ImportedTask>, bool)> {
+) -> Result<(Vec<ImportedTask>, bool, usize)> {
     let raw = std::fs::read_to_string(path)?;
     let content = normalize_newlines(&raw);
     let (_header, format) = parse_header(&content)?;
@@ -417,6 +449,7 @@ fn parse_import(
     if !existing.is_empty() && !replace {
         bail!("error: project is not empty; pass replace=true (CLI: --replace)");
     }
+    let existing_count = existing.len();
 
     let has_notes = content
         .lines()
@@ -472,7 +505,7 @@ fn parse_import(
         }
     }
 
-    Ok((parsed_tasks, has_notes))
+    Ok((parsed_tasks, has_notes, existing_count))
 }
 
 /// Strip leading zeros from each id segment: `02.01` -> `2.1`.

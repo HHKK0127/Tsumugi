@@ -120,6 +120,101 @@ fn duplicates_cli_reports_the_total() {
     );
 }
 
+// 0.2.9 soak follow-up: the CLI prints score/title_sim/body_sim, and
+// `--min-score` rescues body-rewritten pairs that the combined score suppresses.
+#[test]
+fn duplicates_cli_breakdown_and_min_score() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let root = dir.path().to_str().unwrap().to_string();
+    let title_a = "refactor bundle for v382 v389";
+    let title_b = "refactor bundle for v372 v381";
+    let body_a = "Rewrite the parser lexer and token stream for the parser module";
+    let body_b = "Add pagination and sorting to the web list endpoint cache";
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        let add_with_body = |title: &str, body: &str| {
+            store
+                .add_task(
+                    pid,
+                    title,
+                    Some(body),
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .id
+        };
+        add_with_body(title_a, body_a);
+        add_with_body(title_b, body_b);
+    }
+
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--root", &root, "duplicates"];
+        args.extend_from_slice(extra);
+        Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+            .env("TSUMUGI_DB", &db)
+            .args(&args)
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(
+        !stdout.contains("<->"),
+        "unrelated bodies must not pair at the default threshold: {stdout}"
+    );
+
+    let out = run(&["--min-score", "0.3"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("<->"))
+        .unwrap_or_else(|| panic!("--min-score 0.3 must show the pair: {stdout}"));
+    assert!(line.contains("score="), "{line}");
+    assert!(line.contains("title_sim="), "{line}");
+    assert!(line.contains("body_sim="), "{line}");
+    assert!(!line.contains("body_sim=-"), "both bodies exist: {line}");
+
+    // Title-only pairs show `body_sim=-`.
+    let dir2 = tempfile::tempdir().unwrap();
+    let db2 = dir2.path().join("t.db");
+    let root2 = dir2.path().to_str().unwrap().to_string();
+    {
+        let store = Store::new(db::connect(&db2).unwrap());
+        let pid = store.ensure_project(&root2, None).unwrap();
+        add(&store, pid, "alpha beta gamma delta");
+        add(&store, pid, "alpha beta gamma epsilon");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+        .env("TSUMUGI_DB", &db2)
+        .args(["--root", &root2, "duplicates"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("<->"))
+        .unwrap_or_else(|| panic!("title-only pair expected: {stdout}"));
+    assert!(line.contains("body_sim=-"), "{line}");
+
+    // Out-of-range thresholds are a validation error (exit 2).
+    let out = run(&["--min-score", "1.5"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("VALIDATION"), "{stderr}");
+}
+
 // The MCP default must match the CLI: archived tasks are compared unless
 // `live_only=true` is passed explicitly.
 #[test]
@@ -263,10 +358,18 @@ fn duplicates_compare_bodies() {
     let pairs = store
         .find_duplicates(pid, &cfg, cfg.suggest_threshold, usize::MAX, true)
         .unwrap();
+    let pair = pairs
+        .iter()
+        .find(|p| (p.a == a && p.b == c) || (p.a == c && p.b == a))
+        .unwrap_or_else(|| panic!("matching bodies should still be paired: {pairs:?}"));
+    assert!(pair.body_sim.is_some(), "both bodies exist: {pair:?}");
+    assert!(pair.title_sim > 0.0, "{pair:?}");
+    assert!(pair.score >= cfg.suggest_threshold, "{pair:?}");
+    let no_body = store
+        .find_duplicates(pid, &cfg, 0.0, usize::MAX, true)
+        .unwrap();
     assert!(
-        pairs
-            .iter()
-            .any(|p| (p.a == a && p.b == c) || (p.a == c && p.b == a)),
-        "matching bodies should still be paired: {pairs:?}"
+        no_body.iter().all(|p| p.body_sim.is_some()),
+        "all tasks in this test have bodies"
     );
 }

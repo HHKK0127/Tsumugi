@@ -166,7 +166,7 @@ tsumugi list --ready --tag esm
 tsumugi add_task "タイトル" --priority high --tag esm --json
 tsumugi add_note 18 "本文" --json
 
-# Markdown を取り込む（空のプロジェクト前提。上書きは --replace、--dry-run は plan_token も出す）
+# Markdown を取り込む（空のプロジェクト前提。--replace はこのプロジェクト内のタスクを全削除してから取り込む。--dry-run は削除/取り込み件数と plan_token を出す）
 tsumugi import_markdown docs/todo.md --dry-run
 ```
 
@@ -175,11 +175,11 @@ tsumugi import_markdown docs/todo.md --dry-run
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
-- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は件数と `plan_token` を出します。
+- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` は**このプロジェクト内のタスクを全削除してから**取り込みます（他プロジェクトには影響しません）。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
-- `duplicates` は**定型文テンプレートの類似で誤検知**することがあります（タイトルのみを比較するため）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
+- `duplicates` は1組ごとに `score` / `title_sim` / `body_sim` を出します。本文（description + notes）がある場合は `title_sim * sqrt(body_sim)` の合成、無い場合は `title_sim` のみを使い、file/tag ボーナスを加えた `score` に閾値（既定 0.50）が掛かります（`body_sim=-` は本文なし）。本文が書き換わった本物の重複は合成で抑制されるので、`--min-score <0..1>` を明示指定して救済できます（MCP は `threshold`）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 
 ### IDの書き方
 
@@ -369,7 +369,7 @@ tsumugi list --ready --tag esm
 tsumugi add_task "title" --priority high --tag esm --json
 tsumugi add_note 18 "body" --json
 
-# Import Markdown (empty project; --replace overwrites; --dry-run prints plan_token)
+# Import Markdown (empty project; --replace deletes this project's tasks first; --dry-run prints delete/import counts and plan_token)
 tsumugi import_markdown docs/todo.md --dry-run
 ```
 
@@ -398,10 +398,12 @@ tsumugi import_markdown docs/todo.md --dry-run
   recommended); `defer_until` must be strict UTC `YYYY-MM-DDTHH:MM:SSZ` and is
   rejected with `INVALID_TIMESTAMP`.
 - `import_markdown <PATH>` mirrors the MCP tool (format 1/2). It expects an
-  empty project unless `--replace` is given. Markdown cannot restore notes,
-  activity, blockers, or merge history, so a file with note lines (`> `) is
-  refused unless `--allow-lossy` is passed (the notes are then dropped).
-  `--dry-run` prints the task count and a `plan_token`.
+  empty project unless `--replace` is given. `--replace` **deletes all tasks in
+  this project** before importing; other projects are unaffected. Markdown
+  cannot restore notes, activity, blockers, or merge history, so a file with
+  note lines (`> `) is refused unless `--allow-lossy` is passed (the notes are
+  then dropped). `--dry-run` prints the delete count (with `--replace`), the
+  import count, and a `plan_token`.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
   status filter, and `--ready` stacks on top. `--max-title N` (default 120,
@@ -414,9 +416,13 @@ tsumugi import_markdown docs/todo.md --dry-run
   version it would allocate (`add` does not go through plan/apply).
 - `blocked` is **effective** (own plus inherited from ancestors); it drives
   display correctness.
-- `duplicates` can **false-positive on boilerplate templates** (titles only).
-  Treat results as a hint and check that the scope (e.g. a vNNN bundle) matches
-  before merging.
+- `duplicates` prints `score` / `title_sim` / `body_sim` per pair. With a body
+  (description + notes) on both sides the score is `title_sim * sqrt(body_sim)`,
+  otherwise `title_sim` alone, plus file/tag bonuses; the threshold (default
+  0.50) applies to the resulting `score` (`body_sim=-` means no body). A
+  rewritten body can suppress a real duplicate, so pass `--min-score <0..1>`
+  explicitly to rescue it (MCP: `threshold`). Treat results as a hint and check
+  that the scope (e.g. a vNNN bundle) matches before merging.
 
 ### Task ids
 

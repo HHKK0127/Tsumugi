@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`duplicates --min-score <0..1>`.** Explicitly lower (or raise) the
+  combined-score threshold; the default stays 0.50. Useful to rescue a real
+  duplicate whose body was rewritten (which the geometric title*body score
+  suppresses). MCP already exposes the same as `threshold`.
+
+### Changed
+
+- **`duplicates` shows the score breakdown.** CLI lines and MCP output now carry
+  `score`, `title_sim`, and `body_sim` (`-`/`null` when either side has no
+  body), so the meaning of the 0.50 threshold is visible: with bodies on both
+  sides it applies to `title_sim * sqrt(body_sim)` plus file/tag bonuses;
+  without bodies it applies to `title_sim` alone.
+- **`import_markdown --replace` dry-run reports deletions and additions.** Both
+  CLI and MCP previews now say how many existing tasks in the project would be
+  deleted and how many would be imported; the CLI token covers both counts. The
+  write message names the replaced count. README documents that `--replace`
+  deletes only the current project's tasks (other projects are unaffected).
+
 ## [0.2.9] - 2026-12-16
 
 ### Added

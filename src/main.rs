@@ -115,6 +115,10 @@ enum Command {
         /// Maximum pairs to print (default: all).
         #[arg(long)]
         limit: Option<usize>,
+        /// Minimum combined `score` to report (default 0.50). Lower it to
+        /// rescue body-rewritten duplicates that the title*body score suppresses.
+        #[arg(long)]
+        min_score: Option<f64>,
     },
     /// List open tasks as a JSON snapshot (read-only; for plugins/polling).
     #[command(name = "list")]
@@ -861,23 +865,15 @@ fn run_command(
                         std::process::exit(2);
                     }
                 };
-                let lines = vec![format!(
-                    "dry-run: would import {} task(s) from {} (lossy notes: {})",
-                    preview.count,
-                    path.display(),
-                    if preview.has_notes {
-                        "accepted"
-                    } else {
-                        "none"
-                    }
-                )];
+                let lines = preview.summary_lines(&path.display().to_string());
                 let tasks = store.list_tasks(project_id, None, None, true, None, true)?;
                 let versions: Vec<i64> = tasks.iter().map(|task| task.version).collect();
                 let body = format!(
-                    "import_markdown\u{1f}{}\u{1f}{allow_lossy}\u{1f}{replace}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    "import_markdown\u{1f}{}\u{1f}{allow_lossy}\u{1f}{replace}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
                     path.display(),
                     preview.count,
                     preview.has_notes,
+                    preview.existing,
                     lines.join("\n")
                 );
                 let token = plan_token(project_id, &versions, &body);
@@ -899,25 +895,38 @@ fn run_command(
                 }
             }
         }
-        Command::Duplicates { live_only, limit } => {
+        Command::Duplicates {
+            live_only,
+            limit,
+            min_score,
+        } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let cfg = tsumugi::similarity::SimConfig::default();
+            let threshold = min_score.unwrap_or(cfg.suggest_threshold);
+            if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+                eprintln!("error: VALIDATION: --min-score must be a number between 0 and 1");
+                std::process::exit(2);
+            }
             // Compute every pair so the reported total is exact; `--limit` only
             // trims what is printed.
-            let all = store.find_duplicates(
-                project_id,
-                &cfg,
-                cfg.suggest_threshold,
-                usize::MAX,
-                !live_only,
-            )?;
+            let all = store.find_duplicates(project_id, &cfg, threshold, usize::MAX, !live_only)?;
             let total = all.len();
             if total == 0 {
                 outln!("No duplicate candidates.");
             } else {
                 let shown = limit.map_or(total, |n| n.min(total));
                 for p in &all[..shown] {
-                    outln!("{:.2}  #{} <-> #{}", p.score, p.a, p.b);
+                    let body = p
+                        .body_sim
+                        .map_or_else(|| "-".to_string(), |v| format!("{v:.2}"));
+                    outln!(
+                        "score={:.2} title_sim={:.2} body_sim={}  #{} <-> #{}",
+                        p.score,
+                        p.title_sim,
+                        body,
+                        p.a,
+                        p.b
+                    );
                 }
                 if shown < total {
                     outln!("{shown} pairs (limited from {total})");

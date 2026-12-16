@@ -2768,16 +2768,7 @@ impl TodoServer {
                     return error_result_details("VALIDATION", &format!("{err}"), None, json!({}))
                 }
             };
-            let lines = vec![format!(
-                "dry-run: would import {} task(s) from {} (lossy notes: {})",
-                preview.count,
-                args.path,
-                if preview.has_notes {
-                    "accepted"
-                } else {
-                    "none"
-                }
-            )];
+            let lines = preview.summary_lines(&args.path);
             let versions = all_versions(&self.store, project_id)?;
             let token = preview_token(project_id, &versions, &lines, &fingerprint);
             if args.dry_run {
@@ -2822,6 +2813,8 @@ impl TodoServer {
                     use serde_json::Value;
                     crate::output::record(vec![
                         ("score", Value::from(p.score)),
+                        ("title_sim", Value::from(p.title_sim)),
+                        ("body_sim", p.body_sim.map_or(Value::Null, Value::from)),
                         ("a", Value::from(p.a.clone())),
                         ("b", Value::from(p.b.clone())),
                         ("same_file", Value::from(p.same_file)),
@@ -2847,10 +2840,14 @@ impl TodoServer {
         let mut lines: Vec<String> = pairs
             .iter()
             .map(|p| {
-                let tag = if p.same_file { "same_file" } else { "" };
-                format!("{:.2}  #{} <-> #{}  {}", p.score, p.a, p.b, tag)
-                    .trim_end()
-                    .to_string()
+                let body = p
+                    .body_sim
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.2}"));
+                let tag = if p.same_file { " same_file" } else { "" };
+                format!(
+                    "score={:.2} title_sim={:.2} body_sim={}  #{} <-> #{}{}",
+                    p.score, p.title_sim, body, p.a, p.b, tag
+                )
             })
             .collect();
         lines.push(format!("{} pairs", pairs.len()));

@@ -2753,10 +2753,12 @@ impl Store {
                 if !crate::similarity::is_candidate(a, b) {
                     continue;
                 }
-                let score = crate::similarity::similarity(a, b, cfg);
-                if score >= threshold {
+                let breakdown = crate::similarity::similarity_breakdown(a, b, cfg);
+                if breakdown.score >= threshold {
                     pairs.push(DuplicatePair {
-                        score,
+                        score: breakdown.score,
+                        title_sim: breakdown.title_sim,
+                        body_sim: breakdown.body_sim,
                         a: id_a.clone(),
                         b: id_b.clone(),
                         same_file: !a.files.is_disjoint(&b.files),
@@ -4948,7 +4950,12 @@ pub struct MergeMaterials {
 /// A pair of tasks that look like duplicates.
 #[derive(Debug, Clone)]
 pub struct DuplicatePair {
+    /// Combined score that `threshold` compares against.
     pub score: f64,
+    /// Title-only similarity (also the score base when either body is empty).
+    pub title_sim: f64,
+    /// Body (description + notes) similarity, `None` when either body is empty.
+    pub body_sim: Option<f64>,
     pub a: String,
     pub b: String,
     pub same_file: bool,
