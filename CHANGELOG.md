@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.13] - 2026-12-16
+
+### Changed
+
+- **Module split with no API or behaviour changes.** `src/store.rs` is split
+  into `src/store/{mod,read,mutate,relations,merge,views,sources}.rs`
+  (largest 49,683 bytes) and `src/server.rs` into the module root plus
+  `src/server/{helpers,tools_task,tools_query,tools_admin}.rs`; the three
+  `#[tool_router]` routers are combined in one place and all 34 tools remain
+  visible to `#[tool_handler]`. Existing call paths are preserved by
+  re-exports, no `pub` API was added, and no test file was changed.
+- **N+1 queries removed from two read paths.** `get_active_tasks --ready-only`
+  now selects open tasks with no open effective blocker in one query that
+  reuses `effective_cte` (and batch-loads tags/notes), instead of calling
+  `unresolved_blockers` per task. `ready --include-parents` fetches all
+  ancestor task rows for the body ids in one recursive `anc` CTE query
+  (body ids excluded, deduped) and batch-loads tags/notes instead of one
+  `ancestor_ids` query per body task plus one `get_task` per ancestor.
+  Measured on 47/223-task fixtures (debug build median): `ready-only`
+  38.8/137.3 ms -> 7.3/15.4 ms; `include-parents` 17.9/66.6 ms ->
+  12.8/32.6 ms; outputs identical.
+
 ## [0.2.12] - 2026-12-16
 
 ### Fixed
