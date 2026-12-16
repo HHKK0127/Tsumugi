@@ -1365,19 +1365,15 @@ impl TodoServer {
                     );
                 }
                 let id = &ids[0];
-                return match self
+                let outcome = self
                     .store
                     .check_complete(project_id, id, Some(expected))
-                    .map_err(internal)?
-                {
-                    crate::store::CompleteOutcome::Completed { .. } => {
-                        let lines = vec![format!("dry-run: would complete #{id} (now done)")];
-                        text_result(crate::plan::render(&crate::plan::preview(
-                            project_id, lines,
-                        )))
-                    }
-                    other => complete_error(other),
-                };
+                    .map_err(internal)?;
+                return complete_dry_run(
+                    outcome,
+                    project_id,
+                    format!("dry-run: would complete #{id} (now done)"),
+                );
             }
             let mut targets = Vec::new();
             for id in &ids {
@@ -1471,19 +1467,15 @@ impl TodoServer {
                     );
                 }
                 let id = &ids[0];
-                return match self
+                let outcome = self
                     .store
                     .check_complete(project_id, id, Some(expected))
-                    .map_err(internal)?
-                {
-                    crate::store::CompleteOutcome::Completed { .. } => {
-                        let lines = vec![format!("dry-run: would archive #{id} (now archived)")];
-                        text_result(crate::plan::render(&crate::plan::preview(
-                            project_id, lines,
-                        )))
-                    }
-                    other => complete_error(other),
-                };
+                    .map_err(internal)?;
+                return complete_dry_run(
+                    outcome,
+                    project_id,
+                    format!("dry-run: would archive #{id} (now archived)"),
+                );
             }
             let mut targets = Vec::new();
             for id in &ids {
@@ -1577,19 +1569,15 @@ impl TodoServer {
                     );
                 }
                 let id = &ids[0];
-                return match self
+                let outcome = self
                     .store
                     .check_complete(project_id, id, Some(expected))
-                    .map_err(internal)?
-                {
-                    crate::store::CompleteOutcome::Completed { .. } => {
-                        let lines = vec![format!("dry-run: would unarchive #{id} (now todo)")];
-                        text_result(crate::plan::render(&crate::plan::preview(
-                            project_id, lines,
-                        )))
-                    }
-                    other => complete_error(other),
-                };
+                    .map_err(internal)?;
+                return complete_dry_run(
+                    outcome,
+                    project_id,
+                    format!("dry-run: would unarchive #{id} (now todo)"),
+                );
             }
             let mut targets = Vec::new();
             for id in &ids {
@@ -3209,10 +3197,18 @@ fn error_result_details(
     Ok(result)
 }
 
-/// Map a non-`Completed` [`crate::store::CompleteOutcome`] to the structured
-/// error a dry-run must return (the same codes the real write would use).
-fn complete_error(outcome: crate::store::CompleteOutcome) -> Result<CallToolResult, McpError> {
+/// Turn a dry-run [`crate::store::CompleteOutcome`] into a tool result:
+/// `Completed` is the success preview (`preview_line`), while the failure
+/// variants become the structured errors the real write would return.
+fn complete_dry_run(
+    outcome: crate::store::CompleteOutcome,
+    project_id: i64,
+    preview_line: String,
+) -> Result<CallToolResult, McpError> {
     match outcome {
+        crate::store::CompleteOutcome::Completed { .. } => text_result(crate::plan::render(
+            &crate::plan::preview(project_id, vec![preview_line]),
+        )),
         crate::store::CompleteOutcome::VersionConflict {
             task_id,
             expected,
@@ -3229,9 +3225,6 @@ fn complete_error(outcome: crate::store::CompleteOutcome) -> Result<CallToolResu
             None,
             json!({ "task_id": task_id }),
         ),
-        crate::store::CompleteOutcome::Completed { .. } => {
-            error_result_details("INTERNAL", "unexpected completed outcome", None, json!({}))
-        }
     }
 }
 
