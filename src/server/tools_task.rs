@@ -291,6 +291,34 @@ pub(super) struct UpdateTaskArgs {
     plan_token: Option<String>,
 }
 
+/// Deserialize a three-state optional field: absent (default `None`), `null`
+/// (`Some(None)`), or a value (`Some(Some(v))`).
+pub(super) fn double_option<'de, D>(de: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(de).map(Some)
+}
+
+/// Serialize the three-state update fields distinctly (`omitted` / `null` /
+/// `set`) so the argument fingerprint can tell "leave unchanged" from "clear".
+pub(super) fn serialize_tri_state<S>(
+    value: &Option<Option<String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(1))?;
+    match value {
+        None => map.serialize_entry("omitted", &true)?,
+        Some(None) => map.serialize_entry("null", &true)?,
+        Some(Some(text)) => map.serialize_entry("set", text)?,
+    }
+    map.end()
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NoteArgs {
