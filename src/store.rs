@@ -2427,10 +2427,14 @@ impl Store {
         );
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id)];
         if let Some(tid) = task_id {
-            // Project-level `replace` markers are a boundary: older rows with
-            // the same task id belong to a different task (ids are reused).
+            // Include only the newest project-level `replace` marker as the
+            // boundary: older rows with the same task id belong to a different
+            // task (ids are reused). Project-wide queries keep every marker.
             sql.push_str(&format!(
-                " AND (task_id = ?{} OR (task_id IS NULL AND action = 'replace'))",
+                " AND (task_id = ?{} OR (task_id IS NULL AND action = 'replace' AND id = (
+                     SELECT MAX(a2.id) FROM activity_log a2
+                      WHERE a2.project_id = ?1 AND a2.task_id IS NULL AND a2.action = 'replace'
+                 )))",
                 args.len() + 1
             ));
             args.push(Box::new(tid.to_string()));

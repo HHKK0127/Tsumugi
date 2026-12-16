@@ -10,7 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`import_markdown --replace` writes an `action=replace` boundary marker.**
   The row is project-level and records `new_value = deleted=N imported=M`;
-  `activity --task <id>` and `show` include it so history before the marker is
+  `activity --task <id>` and `show` include only the newest `replace` marker
+  (project-wide `activity` keeps every marker) so history before it is
   recognizable as another task reusing the same id. Existing `activity_log`
   rows remain (dangling `task_id` rows are tolerated; no invariant added), and
   notes/tags/sources/blockers/aliases still cascade. README documents the
