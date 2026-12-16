@@ -920,10 +920,11 @@ fn run_command(
                         .body_sim
                         .map_or_else(|| "-".to_string(), |v| format!("{v:.2}"));
                     outln!(
-                        "score={:.2} title_sim={:.2} body_sim={}  #{} <-> #{}",
+                        "score={:.2} title_sim={:.2} body_sim={} bonus={:.2}  #{} <-> #{}",
                         p.score,
                         p.title_sim,
                         body,
+                        p.bonus,
                         p.a,
                         p.b
                     );

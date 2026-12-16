@@ -2759,6 +2759,7 @@ impl Store {
                         score: breakdown.score,
                         title_sim: breakdown.title_sim,
                         body_sim: breakdown.body_sim,
+                        bonus: breakdown.bonus,
                         a: id_a.clone(),
                         b: id_b.clone(),
                         same_file: !a.files.is_disjoint(&b.files),
@@ -4956,6 +4957,8 @@ pub struct DuplicatePair {
     pub title_sim: f64,
     /// Body (description + notes) similarity, `None` when either body is empty.
     pub body_sim: Option<f64>,
+    /// Shared-file (+0.10) and overlapping-tag (+0.05) bonus.
+    pub bonus: f64,
     pub a: String,
     pub b: String,
     pub same_file: bool,

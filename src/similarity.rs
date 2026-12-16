@@ -106,13 +106,17 @@ fn jaccard(a: &HashSet<u32>, b: &HashSet<u32>) -> f64 {
 /// Components of [`similarity`], so callers can show why a pair scored.
 ///
 /// `score` is the combined value that thresholds compare against:
-/// `title_sim * sqrt(body_sim) + file/tag bonuses` when both tasks have a body,
-/// otherwise `title_sim + file/tag bonuses`. `body_sim` is `None` when either
-/// side has no body (the title-only path).
+/// `min(1.0, title_sim * sqrt(body_sim) + bonus)` when both tasks have a body,
+/// otherwise `min(1.0, title_sim + bonus)`. `bonus` is the shared-file (+0.10)
+/// plus overlapping-tag (+0.05) bonus, so the printed fields reconstruct
+/// `score`. `body_sim` is `None` when either side has no body (the title-only
+/// path).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimilarityBreakdown {
     pub title_sim: f64,
     pub body_sim: Option<f64>,
+    /// Shared-file (+0.10) and overlapping-tag (+0.05) bonus.
+    pub bonus: f64,
     pub score: f64,
 }
 
@@ -156,10 +160,12 @@ pub fn similarity_breakdown(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> Sim
     } else {
         0.05
     };
+    let bonus = same_file + tag_overlap;
     SimilarityBreakdown {
         title_sim,
         body_sim,
-        score: (title_sim * body_factor + same_file + tag_overlap).clamp(0.0, 1.0),
+        bonus,
+        score: (title_sim * body_factor + bonus).clamp(0.0, 1.0),
     }
 }
 

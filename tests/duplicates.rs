@@ -184,6 +184,7 @@ fn duplicates_cli_breakdown_and_min_score() {
     assert!(line.contains("score="), "{line}");
     assert!(line.contains("title_sim="), "{line}");
     assert!(line.contains("body_sim="), "{line}");
+    assert!(line.contains("bonus="), "{line}");
     assert!(!line.contains("body_sim=-"), "both bodies exist: {line}");
 
     // Title-only pairs show `body_sim=-`.
@@ -207,6 +208,7 @@ fn duplicates_cli_breakdown_and_min_score() {
         .find(|l| l.contains("<->"))
         .unwrap_or_else(|| panic!("title-only pair expected: {stdout}"));
     assert!(line.contains("body_sim=-"), "{line}");
+    assert!(line.contains("bonus=0.00"), "{line}");
 
     // Out-of-range thresholds are a validation error (exit 2).
     let out = run(&["--min-score", "1.5"]);
@@ -365,6 +367,13 @@ fn duplicates_compare_bodies() {
     assert!(pair.body_sim.is_some(), "both bodies exist: {pair:?}");
     assert!(pair.title_sim > 0.0, "{pair:?}");
     assert!(pair.score >= cfg.suggest_threshold, "{pair:?}");
+    // score must be explainable from the printed fields.
+    let body_factor = pair.body_sim.map_or(1.0, f64::sqrt);
+    let reconstructed = (pair.title_sim * body_factor + pair.bonus).clamp(0.0, 1.0);
+    assert!(
+        (reconstructed - pair.score).abs() < 1e-12,
+        "printed fields must reconstruct score: {pair:?} -> {reconstructed}"
+    );
     let no_body = store
         .find_duplicates(pid, &cfg, 0.0, usize::MAX, true)
         .unwrap();

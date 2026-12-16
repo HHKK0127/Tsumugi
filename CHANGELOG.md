@@ -16,10 +16,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **`duplicates` shows the score breakdown.** CLI lines and MCP output now carry
-  `score`, `title_sim`, and `body_sim` (`-`/`null` when either side has no
-  body), so the meaning of the 0.50 threshold is visible: with bodies on both
-  sides it applies to `title_sim * sqrt(body_sim)` plus file/tag bonuses;
-  without bodies it applies to `title_sim` alone.
+  `score`, `title_sim`, `body_sim` (`-`/`null` when either side has no body),
+  and `bonus` (shared file +0.10, overlapping tags +0.05), so `score` can be
+  reconstructed from the printed fields: `min(1, title_sim * sqrt(body_sim) +
+  bonus)` with bodies on both sides, `min(1, title_sim + bonus)` without
+  bodies. The 0.50 threshold applies to that `score`.
+- **README documents view query semantics.** A blocked task has status
+  `blocked`; use `blocked:true` alone or `status:todo,blocked` (not
+  `status:todo blocked:true`, which is empty), and `ready:true` /
+  `blocked:true` are nearly complements.
 - **`import_markdown --replace` dry-run reports deletions and additions.** Both
   CLI and MCP previews now say how many existing tasks in the project would be
   deleted and how many would be imported; the CLI token covers both counts. The

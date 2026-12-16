@@ -179,7 +179,8 @@ tsumugi import_markdown docs/todo.md --dry-run
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
-- `duplicates` は1組ごとに `score` / `title_sim` / `body_sim` を出します。本文（description + notes）がある場合は `title_sim * sqrt(body_sim)` の合成、無い場合は `title_sim` のみを使い、file/tag ボーナスを加えた `score` に閾値（既定 0.50）が掛かります（`body_sim=-` は本文なし）。本文が書き換わった本物の重複は合成で抑制されるので、`--min-score <0..1>` を明示指定して救済できます（MCP は `threshold`）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
+- `duplicates` は1組ごとに `score` / `title_sim` / `body_sim` / `bonus` を出します。本文（description + notes）がある場合は `title_sim * sqrt(body_sim)`、無い場合は `title_sim` に、file/tag ボーナス `bonus`（同一ファイル +0.10、タグ重複 +0.05）を足して 0..1 に丸めた値が `score` です（`score = min(1, … + bonus)`、`body_sim=-` は本文なし）。閾値（既定 0.50）は `score` に掛かります。本文が書き換わった本物の重複は合成で抑制されるので、`--min-score <0..1>` を明示指定して救済できます（MCP は `threshold`）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
+- 保存済み view のクエリは空白区切りの `key:value` を AND で評価します（キー: `status` / `tag` / `priority` / `ready` / `blocked`。`status` / `tag` / `priority` はカンマ区切り可）。`blocked` は status の一種で、ブロック中のタスクは status が `blocked` になるため `status:todo blocked:true` は空になります。`blocked:true` 単独か `status:todo,blocked` を使ってください。`ready:true`（todo かつ未ブロック・未延期）と `blocked:true` はほぼ補集合です。
 
 ### IDの書き方
 
@@ -416,13 +417,21 @@ tsumugi import_markdown docs/todo.md --dry-run
   version it would allocate (`add` does not go through plan/apply).
 - `blocked` is **effective** (own plus inherited from ancestors); it drives
   display correctness.
-- `duplicates` prints `score` / `title_sim` / `body_sim` per pair. With a body
-  (description + notes) on both sides the score is `title_sim * sqrt(body_sim)`,
-  otherwise `title_sim` alone, plus file/tag bonuses; the threshold (default
-  0.50) applies to the resulting `score` (`body_sim=-` means no body). A
-  rewritten body can suppress a real duplicate, so pass `--min-score <0..1>`
-  explicitly to rescue it (MCP: `threshold`). Treat results as a hint and check
-  that the scope (e.g. a vNNN bundle) matches before merging.
+- `duplicates` prints `score` / `title_sim` / `body_sim` / `bonus` per pair.
+  With a body (description + notes) on both sides the base is `title_sim *
+  sqrt(body_sim)`, otherwise `title_sim` alone; adding `bonus` (shared file
+  +0.10, overlapping tags +0.05) and clamping to 0..1 gives `score` (`score =
+  min(1, ... + bonus)`; `body_sim=-` means no body). The threshold (default
+  0.50) applies to `score`. A rewritten body can suppress a real duplicate, so
+  pass `--min-score <0..1>` explicitly to rescue it (MCP: `threshold`). Treat
+  results as a hint and check that the scope (e.g. a vNNN bundle) matches
+  before merging.
+- A saved view query ANDs whitespace-separated `key:value` tokens (keys:
+  `status` / `tag` / `priority` / `ready` / `blocked`; `status`, `tag`, and
+  `priority` accept comma-separated values). A blocked task has status
+  `blocked`, so `status:todo blocked:true` matches nothing; use `blocked:true`
+  alone or `status:todo,blocked`. `ready:true` (todo and not blocked/deferred)
+  and `blocked:true` are nearly complements.
 
 ### Task ids
 

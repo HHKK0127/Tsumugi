@@ -2815,6 +2815,7 @@ impl TodoServer {
                         ("score", Value::from(p.score)),
                         ("title_sim", Value::from(p.title_sim)),
                         ("body_sim", p.body_sim.map_or(Value::Null, Value::from)),
+                        ("bonus", Value::from(p.bonus)),
                         ("a", Value::from(p.a.clone())),
                         ("b", Value::from(p.b.clone())),
                         ("same_file", Value::from(p.same_file)),
@@ -2845,8 +2846,8 @@ impl TodoServer {
                     .map_or_else(|| "-".to_string(), |v| format!("{v:.2}"));
                 let tag = if p.same_file { " same_file" } else { "" };
                 format!(
-                    "score={:.2} title_sim={:.2} body_sim={}  #{} <-> #{}{}",
-                    p.score, p.title_sim, body, p.a, p.b, tag
+                    "score={:.2} title_sim={:.2} body_sim={} bonus={:.2}  #{} <-> #{}{}",
+                    p.score, p.title_sim, body, p.bonus, p.a, p.b, tag
                 )
             })
             .collect();
