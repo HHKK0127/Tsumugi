@@ -12,6 +12,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previewed an invalid priority or status that the real write refuses; both now
   return `VALIDATION` before building the preview. `views save` rejects a query
   that `parse_strict` refuses before the dry-run preview too.
+- **MCP `plan_token` on every `dry_run` tool.** All 21 MCP tools that accept
+  `dry_run` now return `structuredContent.plan_token` and accept an optional
+  `plan_token` on the write. A mismatch is `PLAN_TOKEN_MISMATCH` with zero
+  writes; omitting it keeps the old behaviour. This brings the CLI's
+  dry-run/apply consistency guard to the main MCP surface.
+- **`complete_task` dry-run no longer has an INTERNAL fallback.** The result
+  match handles `Completed` as the success preview; failures map to their
+  structured codes.
 - **Error codes are typed, not parsed from message text.** Plan/store failures
   now carry a `CodedError { code, message }`; the MCP error mapper reads the code
   with `downcast_ref` instead of splitting an uppercase `CODE: ` prefix, so

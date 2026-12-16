@@ -388,12 +388,20 @@ fn mutations_return_the_new_version() {
     assert_eq!(sc["tasks"][0]["version"], 2, "{sc}");
     assert_eq!(sc["tasks"][0]["status"], "archived", "{sc}");
 
-    // A dry run reports no version (nothing changed).
+    // A dry run reports no version (nothing changed), only `plan_token`.
     let result = call(
         "archive_task",
         serde_json::json!({"task_ids": ["2"], "dry_run": true}),
     );
-    assert!(result.get("structuredContent").is_none(), "{result}");
+    let sc = &result["structuredContent"];
+    assert_eq!(sc["dry_run"], true, "{result}");
+    assert_eq!(
+        sc["plan_token"].as_str().map(str::len),
+        Some(64),
+        "{result}"
+    );
+    assert!(sc.get("version").is_none(), "{result}");
+    assert!(sc.get("tasks").is_none(), "{result}");
 }
 
 // The multi-id records must be unambiguous: merge says which row survives,

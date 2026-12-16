@@ -101,6 +101,10 @@ struct AddTaskArgs {
     /// Override the auto-detected project root.
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -214,6 +218,10 @@ struct ArchiveArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -230,6 +238,10 @@ struct UnarchiveArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -245,6 +257,10 @@ struct RestoreArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -260,6 +276,10 @@ struct PurgeArgs {
     force: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -282,6 +302,10 @@ struct StartTaskArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -381,6 +405,10 @@ struct CompleteTaskArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -402,6 +430,10 @@ struct DeleteTaskArgs {
     force: Option<bool>,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -466,6 +498,10 @@ struct UpdateTaskArgs {
     note: Option<String>,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 /// Deserialize a three-state optional field: absent (default `None`), `null`
@@ -488,6 +524,10 @@ struct NoteArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -519,6 +559,10 @@ struct ImportCommentsArgs {
     force: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -559,6 +603,10 @@ struct MergeTasksArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -571,6 +619,10 @@ struct UnmergeArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -593,6 +645,10 @@ struct SyncCommentsArgs {
     paths: Option<Vec<String>>,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -620,6 +676,10 @@ struct HookInstallArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -642,6 +702,10 @@ struct ExportMarkdownArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -660,6 +724,10 @@ struct ImportMarkdownArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -673,6 +741,10 @@ struct AutoArchiveArgs {
     dry_run: Option<bool>,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -692,6 +764,10 @@ struct ViewsArgs {
     dry_run: bool,
     #[serde(default)]
     project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -721,6 +797,10 @@ struct UseProjectArgs {
     /// Report the new default without saving the config.
     #[serde(default)]
     dry_run: bool,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -887,16 +967,20 @@ impl TodoServer {
         }
         let tags = args.tags.clone().unwrap_or_default();
         let blocks = args.blocks.clone().unwrap_or_default();
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add {:?} (priority {}, tags {:?})",
                 args.title,
                 args.priority.as_deref().unwrap_or("medium"),
                 tags
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let token = preview_token(project_id, &[], &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         let task = self
             .store
@@ -1000,7 +1084,7 @@ impl TodoServer {
         }
         let tags = args.tags.clone().unwrap_or_default();
         let blocks = args.blocks.clone().unwrap_or_default();
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
                 args.title,
@@ -1008,9 +1092,16 @@ impl TodoServer {
                 args.priority.as_deref().unwrap_or("medium"),
                 tags
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let mut version_ids = vec![parent.clone()];
+            version_ids.extend(blocks.iter().map(|blocker| clean_id(blocker)));
+            let versions = versions_of(&self.store, project_id, &version_ids)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         let task = self
             .store
@@ -1203,7 +1294,7 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let verdict = self
                 .store
                 .check_start(
@@ -1214,7 +1305,7 @@ impl TodoServer {
                     args.expected_version,
                 )
                 .map_err(internal)?;
-            return match verdict {
+            match verdict {
                 crate::store::StartCheck::Ready { from_status, why } => {
                     let version = args
                         .expected_version
@@ -1226,56 +1317,69 @@ impl TodoServer {
                     for reason in &why {
                         lines.push(format!("  overriding: {}", reason.code));
                     }
-                    text_result(crate::plan::render(&crate::plan::preview(
-                        project_id, lines,
-                    )))
+                    let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+                    let token = preview_token(project_id, &versions, &lines);
+                    if args.dry_run {
+                        return dry_run_result(project_id, lines, token);
+                    }
+                    if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                        return result;
+                    }
                 }
-                crate::store::StartCheck::NotFound => error_result_details(
-                    "NOT_FOUND",
-                    &format!("task {id:?} not found"),
-                    None,
-                    json!({ "task_id": id }),
-                ),
-                crate::store::StartCheck::AlreadyInProgress => error_result_details(
-                    "ALREADY_IN_PROGRESS",
-                    &format!("#{id} is already in progress"),
-                    None,
-                    json!({ "task_id": id }),
-                ),
-                crate::store::StartCheck::NotReady { why } => error_result_details(
-                    "NOT_READY",
-                    &format!("#{id} is not ready to start"),
-                    Some("inspect details.why, or pass force=true with a reason"),
-                    json!({ "task_id": id, "why": why }),
-                ),
-                crate::store::StartCheck::ForceReasonRequired => error_result_details(
-                    "FORCE_REASON_REQUIRED",
-                    &format!("force=true on #{id} requires a non-empty reason"),
-                    Some("pass reason=\"...\""),
-                    json!({ "task_id": id }),
-                ),
+                crate::store::StartCheck::NotFound => {
+                    return error_result_details(
+                        "NOT_FOUND",
+                        &format!("task {id:?} not found"),
+                        None,
+                        json!({ "task_id": id }),
+                    )
+                }
+                crate::store::StartCheck::AlreadyInProgress => {
+                    return error_result_details(
+                        "ALREADY_IN_PROGRESS",
+                        &format!("#{id} is already in progress"),
+                        None,
+                        json!({ "task_id": id }),
+                    )
+                }
+                crate::store::StartCheck::NotReady { why } => {
+                    return error_result_details(
+                        "NOT_READY",
+                        &format!("#{id} is not ready to start"),
+                        Some("inspect details.why, or pass force=true with a reason"),
+                        json!({ "task_id": id, "why": why }),
+                    )
+                }
+                crate::store::StartCheck::ForceReasonRequired => {
+                    return error_result_details(
+                        "FORCE_REASON_REQUIRED",
+                        &format!("force=true on #{id} requires a non-empty reason"),
+                        Some("pass reason=\"...\""),
+                        json!({ "task_id": id }),
+                    )
+                }
                 crate::store::StartCheck::ForceOnTerminal { status } => {
                     let code = if status == "done" {
                         "FORCE_ON_DONE"
                     } else {
                         "FORCE_ON_ARCHIVED"
                     };
-                    error_result_details(
+                    return error_result_details(
                         code,
                         &format!("cannot force #{id}: its status is {status}"),
                         None,
                         json!({ "task_id": id, "status": status }),
-                    )
+                    );
                 }
                 crate::store::StartCheck::VersionConflict { expected, actual } => {
-                    error_result_details(
+                    return error_result_details(
                         "VERSION_CONFLICT",
                         &format!("#{id} changed: expected version {expected}, found {actual}"),
                         Some("re-read the task and retry with the new version"),
                         json!({ "task_id": id, "expected": expected, "actual": actual }),
                     )
                 }
-            };
+            }
         }
         match self.store.start_task_versioned(
             project_id,
@@ -1354,8 +1458,8 @@ impl TodoServer {
             return error_result_details("VALIDATION", "reason required", None, json!({}));
         }
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
-        if args.dry_run {
-            if let Some(expected) = args.expected_version {
+        if args.dry_run || args.plan_token.is_some() {
+            let lines = if let Some(expected) = args.expected_version {
                 if ids.len() != 1 {
                     return error_result_details(
                         "VALIDATION",
@@ -1369,33 +1473,62 @@ impl TodoServer {
                     .store
                     .check_complete(project_id, id, Some(expected))
                     .map_err(internal)?;
-                return complete_dry_run(
-                    outcome,
-                    project_id,
-                    format!("dry-run: would complete #{id} (now done)"),
-                );
-            }
-            let mut targets = Vec::new();
-            for id in &ids {
-                if let Some(task) = self.store.get_task(project_id, id).map_err(internal)? {
-                    targets.push(format!("#{} {}", task.id, task.title));
+                match outcome {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        vec![format!("dry-run: would complete #{id} (now done)")]
+                    }
+                    crate::store::CompleteOutcome::VersionConflict {
+                        task_id,
+                        expected,
+                        actual,
+                    } => {
+                        return error_result_details(
+                            "VERSION_CONFLICT",
+                            &format!(
+                                "#{task_id} changed: expected version {expected}, found {actual}"
+                            ),
+                            Some("re-read the task and retry with the new version"),
+                            json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                        );
+                    }
+                    crate::store::CompleteOutcome::NotFound { task_id } => {
+                        return error_result_details(
+                            "NOT_FOUND",
+                            &format!("task {task_id:?} not found"),
+                            None,
+                            json!({ "task_id": task_id }),
+                        );
+                    }
                 }
-            }
-            let mut lines = vec![format!(
-                "dry-run: would complete {} task(s){}",
-                targets.len(),
-                if args.with_subtasks {
-                    " (and their subtasks)"
-                } else {
-                    ""
+            } else {
+                let mut targets = Vec::new();
+                for id in &ids {
+                    if let Some(task) = self.store.get_task(project_id, id).map_err(internal)? {
+                        targets.push(format!("#{} {}", task.id, task.title));
+                    }
                 }
-            )];
-            for target in &targets {
-                lines.push(format!("- {target}"));
+                let mut lines = vec![format!(
+                    "dry-run: would complete {} task(s){}",
+                    targets.len(),
+                    if args.with_subtasks {
+                        " (and their subtasks)"
+                    } else {
+                        ""
+                    }
+                )];
+                for target in &targets {
+                    lines.push(format!("- {target}"));
+                }
+                lines
+            };
+            let versions = versions_of(&self.store, project_id, &ids)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
             }
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         if let Some(expected) = args.expected_version {
             // A version identifies one row, so the lock is only meaningful for
@@ -1456,8 +1589,8 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
-        if args.dry_run {
-            if let Some(expected) = args.expected_version {
+        if args.dry_run || args.plan_token.is_some() {
+            let lines = if let Some(expected) = args.expected_version {
                 if ids.len() != 1 {
                     return error_result_details(
                         "VALIDATION",
@@ -1471,35 +1604,64 @@ impl TodoServer {
                     .store
                     .check_complete(project_id, id, Some(expected))
                     .map_err(internal)?;
-                return complete_dry_run(
-                    outcome,
-                    project_id,
-                    format!("dry-run: would archive #{id} (now archived)"),
-                );
-            }
-            let mut targets = Vec::new();
-            for id in &ids {
-                if let Some((title, status, _, _)) =
-                    self.store.task_state(project_id, id).map_err(internal)?
-                {
-                    targets.push(format!("#{id} {title} ({status})"));
+                match outcome {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        vec![format!("dry-run: would archive #{id} (now archived)")]
+                    }
+                    crate::store::CompleteOutcome::VersionConflict {
+                        task_id,
+                        expected,
+                        actual,
+                    } => {
+                        return error_result_details(
+                            "VERSION_CONFLICT",
+                            &format!(
+                                "#{task_id} changed: expected version {expected}, found {actual}"
+                            ),
+                            Some("re-read the task and retry with the new version"),
+                            json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                        );
+                    }
+                    crate::store::CompleteOutcome::NotFound { task_id } => {
+                        return error_result_details(
+                            "NOT_FOUND",
+                            &format!("task {task_id:?} not found"),
+                            None,
+                            json!({ "task_id": task_id }),
+                        );
+                    }
                 }
-            }
-            let mut lines = vec![format!(
-                "dry-run: would archive {} task(s){}",
-                targets.len(),
-                if args.with_subtasks {
-                    " (and their subtasks)"
-                } else {
-                    ""
+            } else {
+                let mut targets = Vec::new();
+                for id in &ids {
+                    if let Some((title, status, _, _)) =
+                        self.store.task_state(project_id, id).map_err(internal)?
+                    {
+                        targets.push(format!("#{id} {title} ({status})"));
+                    }
                 }
-            )];
-            for target in &targets {
-                lines.push(format!("- {target}"));
+                let mut lines = vec![format!(
+                    "dry-run: would archive {} task(s){}",
+                    targets.len(),
+                    if args.with_subtasks {
+                        " (and their subtasks)"
+                    } else {
+                        ""
+                    }
+                )];
+                for target in &targets {
+                    lines.push(format!("- {target}"));
+                }
+                lines
+            };
+            let versions = versions_of(&self.store, project_id, &ids)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
             }
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         if let Some(expected) = args.expected_version {
             if ids.len() != 1 {
@@ -1558,8 +1720,8 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
-        if args.dry_run {
-            if let Some(expected) = args.expected_version {
+        if args.dry_run || args.plan_token.is_some() {
+            let lines = if let Some(expected) = args.expected_version {
                 if ids.len() != 1 {
                     return error_result_details(
                         "VALIDATION",
@@ -1573,30 +1735,59 @@ impl TodoServer {
                     .store
                     .check_complete(project_id, id, Some(expected))
                     .map_err(internal)?;
-                return complete_dry_run(
-                    outcome,
-                    project_id,
-                    format!("dry-run: would unarchive #{id} (now todo)"),
-                );
-            }
-            let mut targets = Vec::new();
-            for id in &ids {
-                if let Some((title, status, _, _)) =
-                    self.store.task_state(project_id, id).map_err(internal)?
-                {
-                    targets.push(format!("#{id} {title} ({status})"));
+                match outcome {
+                    crate::store::CompleteOutcome::Completed { .. } => {
+                        vec![format!("dry-run: would unarchive #{id} (now todo)")]
+                    }
+                    crate::store::CompleteOutcome::VersionConflict {
+                        task_id,
+                        expected,
+                        actual,
+                    } => {
+                        return error_result_details(
+                            "VERSION_CONFLICT",
+                            &format!(
+                                "#{task_id} changed: expected version {expected}, found {actual}"
+                            ),
+                            Some("re-read the task and retry with the new version"),
+                            json!({ "task_id": task_id, "expected": expected, "actual": actual }),
+                        );
+                    }
+                    crate::store::CompleteOutcome::NotFound { task_id } => {
+                        return error_result_details(
+                            "NOT_FOUND",
+                            &format!("task {task_id:?} not found"),
+                            None,
+                            json!({ "task_id": task_id }),
+                        );
+                    }
                 }
+            } else {
+                let mut targets = Vec::new();
+                for id in &ids {
+                    if let Some((title, status, _, _)) =
+                        self.store.task_state(project_id, id).map_err(internal)?
+                    {
+                        targets.push(format!("#{id} {title} ({status})"));
+                    }
+                }
+                let mut lines = vec![format!(
+                    "dry-run: would move {} task(s) to todo",
+                    targets.len()
+                )];
+                for target in &targets {
+                    lines.push(format!("- {target}"));
+                }
+                lines
+            };
+            let versions = versions_of(&self.store, project_id, &ids)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
             }
-            let mut lines = vec![format!(
-                "dry-run: would move {} task(s) to todo",
-                targets.len()
-            )];
-            for target in &targets {
-                lines.push(format!("- {target}"));
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
             }
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
         }
         if let Some(expected) = args.expected_version {
             if ids.len() != 1 {
@@ -1662,14 +1853,35 @@ impl TodoServer {
             args.with_subtasks,
             args.dry_run,
         ) {
-            Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result_with(
-                    crate::plan::summary(&plan, &outcome),
-                    state_many_deleted(&self.store, project_id, &ids)?,
-                ),
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
-            },
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let version_ids: Vec<String> = match &plan {
+                    crate::plan::Plan::Restore(restore) => restore
+                        .targets
+                        .iter()
+                        .map(|target| target.id.clone())
+                        .chain(restore.descendants.iter().map(|d| d.id.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let versions = versions_of(&self.store, project_id, &version_ids)?;
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if args.dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result_with(
+                        crate::plan::summary(&plan, &outcome),
+                        state_many_deleted(&self.store, project_id, &ids)?,
+                    ),
+                    Err(err) => {
+                        error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+                    }
+                }
+            }
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
@@ -1681,7 +1893,7 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
-        self.run_purge(project_id, &ids, args.force, args.dry_run)
+        self.run_purge(project_id, &ids, args.force, args.dry_run, &args.plan_token)
     }
 
     #[tool(description = "Update fields on an existing task.")]
@@ -1728,14 +1940,24 @@ impl TodoServer {
         // `note` is written by `plan::commit` in the same transaction as the
         // field update (a separate `add_note` would break atomicity).
         match crate::plan::update(&self.store, project_id, &id, request, note, dry_run) {
-            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result_with(
-                    crate::plan::summary(&plan, &outcome),
-                    state_single(&self.store, project_id, &id)?,
-                ),
-                Err(err) => commit_error(&err),
-            },
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result_with(
+                        crate::plan::summary(&plan, &outcome),
+                        state_single(&self.store, project_id, &id)?,
+                    ),
+                    Err(err) => commit_error(&err),
+                }
+            }
             // The plan's own check (e.g. VERSION_CONFLICT) also carries a code.
             Err(err) => commit_error(&err),
         }
@@ -1771,9 +1993,21 @@ impl TodoServer {
         let ids: Vec<String> = args.task_ids.iter().map(|s| clean_id(s)).collect();
         if args.purge {
             // `delete_task(purge=true)` is a thin alias for the `purge` tool.
-            return self.run_purge(project_id, &ids, args.force.unwrap_or(false), args.dry_run);
+            return self.run_purge(
+                project_id,
+                &ids,
+                args.force.unwrap_or(false),
+                args.dry_run,
+                &args.plan_token,
+            );
         }
-        self.run_delete(project_id, &ids, args.with_subtasks, args.dry_run)
+        self.run_delete(
+            project_id,
+            &ids,
+            args.with_subtasks,
+            args.dry_run,
+            &args.plan_token,
+        )
     }
 
     fn run_delete(
@@ -1782,16 +2016,38 @@ impl TodoServer {
         ids: &[String],
         with_subtasks: bool,
         dry_run: bool,
+        plan_token: &Option<String>,
     ) -> Result<CallToolResult, McpError> {
         match crate::plan::delete(&self.store, project_id, ids, with_subtasks, dry_run) {
-            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result_with(
-                    crate::plan::summary(&plan, &outcome),
-                    state_many_deleted(&self.store, project_id, ids)?,
-                ),
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
-            },
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let version_ids: Vec<String> = match &plan {
+                    crate::plan::Plan::Delete(delete) => delete
+                        .targets
+                        .iter()
+                        .map(|target| target.id.clone())
+                        .chain(delete.descendants.iter().map(|d| d.id.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let versions = versions_of(&self.store, project_id, &version_ids)?;
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result_with(
+                        crate::plan::summary(&plan, &outcome),
+                        state_many_deleted(&self.store, project_id, ids)?,
+                    ),
+                    Err(err) => {
+                        error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+                    }
+                }
+            }
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
@@ -1802,20 +2058,44 @@ impl TodoServer {
         ids: &[String],
         force: bool,
         dry_run: bool,
+        plan_token: &Option<String>,
     ) -> Result<CallToolResult, McpError> {
         match crate::plan::purge(&self.store, project_id, ids, force, dry_run) {
-            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => {
-                    // Purged rows are gone; report the count, not the (empty) rows.
-                    let purged = match &outcome {
-                        crate::plan::CommitOutcome::Purge { purged } => *purged,
-                        _ => 0,
-                    };
-                    text_result_with(crate::plan::summary(&plan, &outcome), state_purged(purged))
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let version_ids: Vec<String> = match &plan {
+                    crate::plan::Plan::Purge(purge) => purge
+                        .targets
+                        .iter()
+                        .map(|target| target.id.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let versions = versions_of(&self.store, project_id, &version_ids)?;
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
                 }
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
-            },
+                if let Some(result) = plan_token_mismatch(plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => {
+                        // Purged rows are gone; report the count, not the (empty) rows.
+                        let purged = match &outcome {
+                            crate::plan::CommitOutcome::Purge { purged } => *purged,
+                            _ => 0,
+                        };
+                        text_result_with(
+                            crate::plan::summary(&plan, &outcome),
+                            state_purged(purged),
+                        )
+                    }
+                    Err(err) => {
+                        error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+                    }
+                }
+            }
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
@@ -1848,15 +2128,20 @@ impl TodoServer {
                 json!({ "task_id": id }),
             );
         }
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add a {}-char note to #{}",
                 args.note.chars().count(),
                 id
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         match self
             .store
@@ -1900,11 +2185,22 @@ impl TodoServer {
             args.force,
             dry_run,
         ) {
-            Ok(plan) if dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
-            },
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let token = crate::plan::token(project_id, &[], &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                    Err(err) => {
+                        error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+                    }
+                }
+            }
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
@@ -1922,7 +2218,7 @@ impl TodoServer {
         let config = lock_config(&self.config).clone();
         let from_explicit = args.from_git.is_some();
         let from = args.from_git.as_deref().unwrap_or("HEAD").to_string();
-        match crate::ops::sync(
+        let plan = match crate::plan::sync(
             &self.store,
             project_id,
             std::path::Path::new(&root),
@@ -1933,8 +2229,52 @@ impl TodoServer {
             args.paths.as_deref(),
             args.full.unwrap_or(false),
         ) {
-            Ok(rendered) => text_result(rendered),
-            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
+            Ok(plan) => plan,
+            Err(err) => {
+                return error_result_details("VALIDATION", &format!("{err}"), None, json!({}))
+            }
+        };
+        let rendered = crate::plan::render(&plan);
+        let version_ids: Vec<String> = match &plan {
+            crate::plan::Plan::Sync(sync) => {
+                sync.stale.iter().map(|target| target.id.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
+        let versions = versions_of(&self.store, project_id, &version_ids)?;
+        let token = crate::plan::token(project_id, &versions, &rendered);
+        if dry_run {
+            return dry_run_plan_result(rendered, token);
+        }
+        if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+            return result;
+        }
+        match crate::plan::commit(&self.store, &plan) {
+            Ok(outcome) => {
+                let mut out = crate::plan::summary(&plan, &outcome);
+                if let crate::plan::CommitOutcome::Sync { truncated, .. } = &outcome {
+                    if *truncated > 0 {
+                        let full = args.full.unwrap_or(false);
+                        let hint = if full {
+                            let dir = args
+                                .paths
+                                .as_deref()
+                                .and_then(|paths| paths.first())
+                                .map(String::as_str)
+                                .unwrap_or("<dir>");
+                            format!("run sync --full --paths {dir}")
+                        } else {
+                            "run sync --full".to_string()
+                        };
+                        out.push_str(&format!(
+                            "\nwarn: {truncated} {}; {hint}",
+                            crate::ops::DEFERRED_MARKER
+                        ));
+                    }
+                }
+                text_result(out)
+            }
+            Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
 
@@ -1950,16 +2290,20 @@ impl TodoServer {
                 return error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
             }
         };
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let path = std::path::Path::new(&root).join(".git/hooks/pre-commit");
             let lines = vec![format!(
                 "dry-run: would install the tsumugi block in {} (binary {})",
                 path.display(),
                 exe.display()
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let token = preview_token(project_id, &[], &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         match crate::hooks::hook_install(std::path::Path::new(&root), &exe, &self.db_path) {
             Ok(crate::hooks::HookOutcome::Installed { path, locked }) => {
@@ -1995,9 +2339,58 @@ impl TodoServer {
             Err(message) => return error_result_details("VALIDATION", &message, None, json!({})),
         };
         let config = lock_config(&self.config).clone();
-        match crate::ops::auto_archive(&self.store, project_id, &config, dry_run) {
-            Ok(rendered) => text_result(rendered),
-            Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
+        match config.auto_archive_days {
+            Some(days) => {
+                let plan = match crate::plan::auto_archive(&self.store, project_id, days, dry_run) {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        return error_result_details(
+                            "VALIDATION",
+                            &format!("{err}"),
+                            None,
+                            json!({}),
+                        )
+                    }
+                };
+                let rendered = crate::plan::render(&plan);
+                let version_ids: Vec<String> = match &plan {
+                    crate::plan::Plan::AutoArchive(auto) => auto
+                        .targets
+                        .iter()
+                        .map(|target| target.id.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let versions = versions_of(&self.store, project_id, &version_ids)?;
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result(crate::plan::summary(&plan, &outcome)),
+                    Err(err) => {
+                        error_result_details("VALIDATION", &format!("{err}"), None, json!({}))
+                    }
+                }
+            }
+            None => {
+                let rendered = if dry_run {
+                    "dry-run\nauto_archive: 0 task(s)".to_string()
+                } else {
+                    "auto_archive: 0 task(s)".to_string()
+                };
+                let token = crate::plan::token(project_id, &[], &rendered);
+                if dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                text_result(rendered)
+            }
         }
     }
 
@@ -2114,11 +2507,15 @@ impl TodoServer {
                 if let Err(err) = crate::ops::parse_strict(query) {
                     return commit_error(&err);
                 }
-                if args.dry_run {
+                if args.dry_run || args.plan_token.is_some() {
                     let lines = vec![format!("dry-run: would save view `{name}` = `{query}`")];
-                    return text_result(crate::plan::render(&crate::plan::preview(
-                        project_id, lines,
-                    )));
+                    let token = preview_token(project_id, &[], &lines);
+                    if args.dry_run {
+                        return dry_run_result(project_id, lines, token);
+                    }
+                    if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                        return result;
+                    }
                 }
                 self.store
                     .view_save(project_id, name, query)
@@ -2166,7 +2563,7 @@ impl TodoServer {
                         json!({ "action": "delete" }),
                     );
                 };
-                if args.dry_run {
+                if args.dry_run || args.plan_token.is_some() {
                     let count = self
                         .store
                         .view_list(project_id)
@@ -2177,9 +2574,13 @@ impl TodoServer {
                     let lines = vec![format!(
                         "dry-run: would delete {count} view(s) named `{name}`"
                     )];
-                    return text_result(crate::plan::render(&crate::plan::preview(
-                        project_id, lines,
-                    )));
+                    let token = preview_token(project_id, &[], &lines);
+                    if args.dry_run {
+                        return dry_run_result(project_id, lines, token);
+                    }
+                    if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                        return result;
+                    }
                 }
                 let deleted = self.store.view_delete(project_id, name).map_err(internal)?;
                 text_result(format!("Deleted {deleted} view(s)."))
@@ -2214,7 +2615,7 @@ impl TodoServer {
                 )
             }
         };
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let path = crate::ops::export_path(std::path::Path::new(&root), &config);
             let lines = vec![format!(
                 "dry-run: would export to {} (notes {}{})",
@@ -2222,9 +2623,14 @@ impl TodoServer {
                 args.notes.as_deref().unwrap_or("full"),
                 if args.check { " (check only)" } else { "" }
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let versions = all_versions(&self.store, project_id)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         match crate::export::export_markdown_with(
             &self.store,
@@ -2259,31 +2665,37 @@ impl TodoServer {
         Parameters(args): Parameters<ImportMarkdownArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        if args.dry_run {
-            return match crate::export::preview_import(
+        if args.dry_run || args.plan_token.is_some() {
+            let preview = match crate::export::preview_import(
                 &self.store,
                 project_id,
                 std::path::Path::new(&args.path),
                 args.allow_lossy,
                 args.replace,
             ) {
-                Ok(preview) => {
-                    let lines = vec![format!(
-                        "dry-run: would import {} task(s) from {} (lossy notes: {})",
-                        preview.count,
-                        args.path,
-                        if preview.has_notes {
-                            "accepted"
-                        } else {
-                            "none"
-                        }
-                    )];
-                    text_result(crate::plan::render(&crate::plan::preview(
-                        project_id, lines,
-                    )))
+                Ok(preview) => preview,
+                Err(err) => {
+                    return error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
                 }
-                Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
             };
+            let lines = vec![format!(
+                "dry-run: would import {} task(s) from {} (lossy notes: {})",
+                preview.count,
+                args.path,
+                if preview.has_notes {
+                    "accepted"
+                } else {
+                    "none"
+                }
+            )];
+            let versions = all_versions(&self.store, project_id)?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         match crate::export::import_markdown(
             &self.store,
@@ -2381,14 +2793,32 @@ impl TodoServer {
             priority,
             args.dry_run,
         ) {
-            Ok(plan) if args.dry_run => text_result(crate::plan::render(&plan)),
-            Ok(plan) => match crate::plan::commit(&self.store, &plan) {
-                Ok(outcome) => text_result_with(
-                    crate::plan::summary(&plan, &outcome),
-                    state_merge(&self.store, project_id, &keep, &merge_ids)?,
-                ),
-                Err(err) => commit_error(&err),
-            },
+            Ok(plan) => {
+                let rendered = crate::plan::render(&plan);
+                let versions: Vec<i64> = match &plan {
+                    crate::plan::Plan::Merge(merge) => merge
+                        .materials
+                        .versions
+                        .iter()
+                        .map(|(_, version)| *version)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let token = crate::plan::token(project_id, &versions, &rendered);
+                if args.dry_run {
+                    return dry_run_plan_result(rendered, token);
+                }
+                if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                    return result;
+                }
+                match crate::plan::commit(&self.store, &plan) {
+                    Ok(outcome) => text_result_with(
+                        crate::plan::summary(&plan, &outcome),
+                        state_merge(&self.store, project_id, &keep, &merge_ids)?,
+                    ),
+                    Err(err) => commit_error(&err),
+                }
+            }
             Err(err) => error_result_details("VALIDATION", &format!("{err}"), None, json!({})),
         }
     }
@@ -2400,7 +2830,7 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let id = clean_id(&args.task_id);
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let Some(task) = self.store.get_task(project_id, &id).map_err(internal)? else {
                 return error_result_details(
                     "VALIDATION",
@@ -2420,9 +2850,14 @@ impl TodoServer {
             let lines = vec![format!(
                 "dry-run: would unmerge #{id} (merged into #{target})"
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+            let token = preview_token(project_id, &versions, &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         match self.store.unmerge(project_id, &id) {
             Ok(true) => text_result_with(
@@ -2818,7 +3253,7 @@ impl TodoServer {
         &self,
         Parameters(args): Parameters<UseProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        if args.dry_run {
+        if args.dry_run || args.plan_token.is_some() {
             let project_id = self
                 .store
                 .find_project_id(&args.root)
@@ -2828,9 +3263,13 @@ impl TodoServer {
                 "dry-run: would set the default project to `{}`",
                 args.root
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(
-                project_id, lines,
-            )));
+            let token = preview_token(project_id, &[], &lines);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
         }
         {
             let mut config = lock_config(&self.config);
@@ -3066,6 +3505,70 @@ fn text_result_with(
     Ok(result)
 }
 
+/// Token for a preview-based dry run: the rendered preview lines, the project
+/// and the versions of the target tasks.
+fn preview_token(project_id: i64, versions: &[i64], lines: &[String]) -> String {
+    crate::plan::token(project_id, versions, &lines.join("\n"))
+}
+
+/// Versions of `ids` in order (`-1` for a missing row), for `plan_token`.
+fn versions_of(store: &Store, project_id: i64, ids: &[String]) -> Result<Vec<i64>, McpError> {
+    let states = store.task_states(project_id, ids).map_err(internal)?;
+    Ok(ids
+        .iter()
+        .map(|id| {
+            states
+                .iter()
+                .find(|state| &state.id == id)
+                .map(|state| state.version)
+                .unwrap_or(-1)
+        })
+        .collect())
+}
+
+/// Versions of every task in the project (for whole-ledger tools).
+fn all_versions(store: &Store, project_id: i64) -> Result<Vec<i64>, McpError> {
+    let tasks = store
+        .list_tasks(project_id, None, None, true, None, true)
+        .map_err(internal)?;
+    Ok(tasks.iter().map(|task| task.version).collect())
+}
+
+/// A preview dry-run result: the rendered preview plus `structuredContent`
+/// with `dry_run` and `plan_token`.
+fn dry_run_result(
+    project_id: i64,
+    lines: Vec<String>,
+    token: String,
+) -> Result<CallToolResult, McpError> {
+    let text = crate::plan::render(&crate::plan::preview(project_id, lines));
+    text_result_with(text, json!({ "dry_run": true, "plan_token": token }))
+}
+
+/// A plan-based dry-run result: the rendered plan plus `structuredContent`
+/// with `dry_run` and `plan_token`.
+fn dry_run_plan_result(rendered: String, token: String) -> Result<CallToolResult, McpError> {
+    text_result_with(rendered, json!({ "dry_run": true, "plan_token": token }))
+}
+
+/// Refuse an apply whose `plan_token` does not match the recomputed token
+/// (`PLAN_TOKEN_MISMATCH`, zero writes). `None` when it matches or is omitted.
+fn plan_token_mismatch(
+    expected: &Option<String>,
+    actual: &str,
+) -> Option<Result<CallToolResult, McpError>> {
+    let expected = expected.as_deref()?;
+    if expected == actual {
+        return None;
+    }
+    Some(error_result_details(
+        "PLAN_TOKEN_MISMATCH",
+        &format!("the state changed since the dry run (expected {expected}, now {actual})"),
+        Some("re-run with dry_run=true and pass the new plan_token"),
+        json!({ "expected": expected, "actual": actual }),
+    ))
+}
+
 /// `{"id","display_id","version","status"}` for one task (or `{"id"}` if gone).
 fn state_single(store: &Store, project_id: i64, id: &str) -> Result<serde_json::Value, McpError> {
     let rows = store
@@ -3195,37 +3698,6 @@ fn error_result_details(
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
     result.structured_content = Some(serde_json::Value::Object(root));
     Ok(result)
-}
-
-/// Turn a dry-run [`crate::store::CompleteOutcome`] into a tool result:
-/// `Completed` is the success preview (`preview_line`), while the failure
-/// variants become the structured errors the real write would return.
-fn complete_dry_run(
-    outcome: crate::store::CompleteOutcome,
-    project_id: i64,
-    preview_line: String,
-) -> Result<CallToolResult, McpError> {
-    match outcome {
-        crate::store::CompleteOutcome::Completed { .. } => text_result(crate::plan::render(
-            &crate::plan::preview(project_id, vec![preview_line]),
-        )),
-        crate::store::CompleteOutcome::VersionConflict {
-            task_id,
-            expected,
-            actual,
-        } => error_result_details(
-            "VERSION_CONFLICT",
-            &format!("#{task_id} changed: expected version {expected}, found {actual}"),
-            Some("re-read the task and retry with the new version"),
-            json!({ "task_id": task_id, "expected": expected, "actual": actual }),
-        ),
-        crate::store::CompleteOutcome::NotFound { task_id } => error_result_details(
-            "NOT_FOUND",
-            &format!("task {task_id:?} not found"),
-            None,
-            json!({ "task_id": task_id }),
-        ),
-    }
 }
 
 /// A task as an ordered M5 output record (used by the `json` modes).
