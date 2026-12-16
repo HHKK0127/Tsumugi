@@ -20,14 +20,15 @@ Part A（M3・M4・M2・M5・M10・M11）と Part B/C の B1〜B9（B4-16〜18 �
 
 ### リリース手順（0.2.0 以降）
 
-crates.io には publish しない（`publish = false`）。配布は git のタグ固定で行う。
+配布は crates.io（`cargo publish --locked`）と git のタグ固定（`--tag vX.Y.Z`）の両方。publish した SHA にタグを打つ（後続コミットに打たない。タグが指すツリーが配布物になる）。
 
 1. 変更をコミットし、CI（`test` / `msrv` / `sandbox`）を緑にする。
-2. **そのコミットに** `vX.Y.Z` タグを打って push する（後続コミットに打たない。タグが指すツリーが配布物になる）。
-3. 空ディレクトリで `cargo install --git https://github.com/HHKK0127/Tsumugi --tag vX.Y.Z --locked` が成功することを確認する（**GitHub Release の前**。ここを省くと Release で案内するコマンドが動かない可能性を残す）。
-4. GitHub Release を作成する。本文は `CHANGELOG.md` の該当節をそのまま使い、Breaking を先頭にする。**アセットに `LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md` の3点が揃っていることを確認する**（`release` ワークフローが自動添付する。手動で作る場合は必須）。
-5. **`README.md` のインストール手順の `--tag` を新バージョンへ更新する**（忘れると README が古い版を入れ続ける）。
-6. 破壊的な名前空間変更を伴う版のみ、クライアント設定（`~/.config/opencode/opencode.jsonc`）の旧キーを削除する。
+2. `Cargo.toml` / `Cargo.lock` を新バージョンにし、`CHANGELOG.md` の `[Unreleased]` を `[X.Y.Z] - <日付>` に、`README.md` の `--tag` を新バージョンへ更新する（`tests/readme_tag.rs` が担保）。
+3. CI が緑であることを確認して `cargo publish --locked`（トークンは `publish-update` が必要）。
+4. **publish した SHA に** `vX.Y.Z` タグを打って push する。
+5. リリースワークフロー（`release`）の完了後、ドラフトの本文（`CHANGELOG.md` の該当節）とアセット（`LICENSE-MIT`・`LICENSE-APACHE`・`THIRD-PARTY-LICENSES.md`）を確認し、`gh release edit vX.Y.Z --draft=false` で公開する。
+6. `cargo install tsumugi --version X.Y.Z --locked --root ~/.local --force` → `opencode reload`（長寿命 MCP セッションは旧バイナリを握り続ける）。
+7. 破壊的な名前空間変更を伴う版のみ、クライアント設定（`~/.config/opencode/opencode.jsonc`）の旧キーを削除する。
 
 ### ライセンス配布（2026-12-06 着手）
 
@@ -94,8 +95,6 @@ MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.na
 ## TODO（未対応・意図的）
 
 - **M5 出力契約の追加（意図的）**: ミューテーションが警告（例: 切り詰められた再計算）を出した場合、`json` エンベロープに `warnings: []` を追加し、非 JSON 出力には末尾に `warn: ...` 行を足す。成功・エラー応答の両方に載せる（`server.rs` の `append_warnings`）。
-- **`critical_path`**: M5 の対象一覧にあるが、ツール本体は **B8 で新設**する。B8 実装時に `json?: bool` を付けて閉じる。**現状は M5 未完了の1件**（ゲート表で「完了」と誤読しないこと）。
-- **ツール絞り込み（`TSUMUGI_TOOLS` 等）**: 未実装。Warp など承認を都度求めるクライアント向けに、公開するツールの許可リストを環境変数で絞れるようにする。**B9 以降**、ツール本数は増やさない（`docs/clients/warp.md` から参照）。
 - **`json` 経路の `total`**: 全件を実体化して件数を数えている。同じ WHERE で `SELECT COUNT(*)` を別に打てば行を作らずに済む（`list_tasks` が数千件のときに効く）。性能最適化として保留。
 - **B1（マイグレーション8）**: `tasks` 再構築は `sqlite_master` の前後 diff（`'superseded'` 追加のみ）・インデックス/トリガ再作成・行数一致・`foreign_key_check` 空・`integrity_check` ok・`backup/v8-*.db` 生成で検証する。
 - **スキーマ変更の版**: v8 は未リリースのため中身を差し替えた（`task_relations` 4列化など）。v9 で `blocked_manual` を追加済み。**次にスキーマを変えるときは v10 に切ること** — 既存の版を書き換えると、その版の環境が取り残される。
@@ -105,7 +104,6 @@ MCP の名前空間を `todo` → **`tsumugi`** に変更した（`serverInfo.na
 - **`duplicates` が定型文で誤検知する**: `load_sim_inputs` がタイトルのみを見ているため、「残点束」「次束」のような共通テンプレートで高い類似度になる（実例: `#99<->#100` 0.83）。定型文の除去か本文比較を検討する。当面は結果を目安として扱い、`docs/todo.md` の vNNN 束が同じかを目視で確認する。
 - **ai-todo importer は `parent_id` を張らない（意図的）**: `scripts/import-ai-todo.py` は `add_task` のみで親子を張らない（元データに階層がほぼ無いため。Oblivion の 223 件でドット付きIDは `#99.1` の1件だけ）。ドット付きIDが現れたら手当てする。実例として `#99.1` は手作業で親（`#99`）を設定した。
 - **`add_task` の重複ガードは正規化タイトルのみ（意図的）**: 同一タイトルは `force=true` で通す（既定で弾くのは意図的）。本文まで比較するには `task_aliases` が正規化タイトルをキーにしているため、スキーマか判定ロジックの作り直しが要る。今回の移行では変えない。
-- **`update_task` に `parent_id` が無い（再親付け不可・穴）**: 既存タスクの親を付け替える手段が無い（`UpdateTaskArgs`／`plan::UpdateRequest` に `parent_id` が無い）。Oblivion の `#99.1` は DB 直接 UPDATE で対応した。`update_task` に `parent_id` を三状態（省略=無変更／`null`=親解除／値=付け替え）で足す。
 
 ## 拡張バックログ v1（別紙）
 

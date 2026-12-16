@@ -1955,7 +1955,7 @@ impl TodoServer {
         &self,
         Parameters(args): Parameters<HookInstallArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let (_project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let exe = match std::env::current_exe() {
             Ok(path) => path,
             Err(err) => {
@@ -1970,8 +1970,7 @@ impl TodoServer {
                 exe.display()
             )];
             return text_result(crate::plan::render(&crate::plan::preview(
-                _project_id,
-                lines,
+                project_id, lines,
             )));
         }
         match crate::hooks::hook_install(std::path::Path::new(&root), &exe, &self.db_path) {
@@ -2832,11 +2831,18 @@ impl TodoServer {
         Parameters(args): Parameters<UseProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
         if args.dry_run {
+            let project_id = self
+                .store
+                .find_project_id(&args.root)
+                .map_err(internal)?
+                .unwrap_or(0);
             let lines = vec![format!(
                 "dry-run: would set the default project to `{}`",
                 args.root
             )];
-            return text_result(crate::plan::render(&crate::plan::preview(0, lines)));
+            return text_result(crate::plan::render(&crate::plan::preview(
+                project_id, lines,
+            )));
         }
         {
             let mut config = lock_config(&self.config);

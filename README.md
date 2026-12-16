@@ -37,7 +37,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 
 エージェントに書かせる前提で、壊さない・戻せることを優先しています。
 
-- **dry-run が既定**: 変更系ツールは `dry_run`（または `apply=false`）で「何が起きるか」だけを返す。`apply` を持つツールは `apply` を維持し、`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
+- **dry-run は明示的に指定**: 変更系ツールの多くは既定で書き込み、`dry_run: true` を渡すと「何が起きるか」だけを返します（プレビューは本番と同じ検証を通ります）。`apply` を持つ3ツール（`auto_archive` / `sync_comments` / `import_comments`）は `apply` が既定 false で、`apply=true` を渡すまで書き込みません。`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
 - **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違い・旧名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします
 - **生の JSON-RPC**: `initialize` を先に送る通常のハンドシェイクなら各リクエストの `_meta` は不要。`initialize` 無しの自己完結リクエスト（2026-07-28 以降のインラインライフサイクル。`discover` を含む）は `_meta` に `io.modelcontextprotocol/protocolVersion` と `io.modelcontextprotocol/clientCapabilities` が必要で、無いと `INVALID_PARAMS`（-32602）。最小例: `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 - **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
@@ -82,7 +82,7 @@ ai-todo（前身の MCP サーバー）からの呼び出し対応:
 ## インストール
 
 ```bash
-# crates.io から（公開後）
+# crates.io から
 cargo install tsumugi --locked
 # リポジトリのタグを固定して（--locked 必須）
 cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.6 --locked
@@ -184,11 +184,11 @@ tsumugi add_note 18 "本文" --json
 
 ### エクスポートのノート量
 
-`export --notes full|first|none`（既定 `full`）。**フックは `none` を使います**（ノート全文で約1.6MBになり、毎コミットの `git add` 差分が実用にならないため）。コマンド既定は `full` のままなので、人が `tsumugi export` を実行したときはノートが付きます。`first` は先頭ノート（と `ai-todo:#N` マーカー）だけを書きます。
+`export --notes full|first|none`（既定 `full`）。**フックは `none` を使います**（ノート全文で約1.6MBになり、毎コミットの `git add` 差分が実用にならないため）。コマンド既定は `full` のままなので、人が `tsumugi export` を実行したときはノートが付きます。`first` は先頭ノートと、先頭に無ければ `ai-todo:#N` マーカーを含む最初のノートだけを書きます。
 
 ### pre-commit フック
 
-`hook_install` が `.git/hooks/pre-commit` に自前ブロック（`# tsumugi` … `# tsumugi end`）を書きます。ブロックは `sync` と `export --notes first` を実行し、生成物を `git add` します。**生成器を変えたので、既存のフックは再実行して更新してください**（`hook_install` は冪等）。
+`hook_install` が `.git/hooks/pre-commit` に自前ブロック（`# tsumugi` … `# tsumugi end`）を書きます。ブロックは `sync` と `export --notes none` を実行し、生成物を `git add` します。**生成器を変えたので、既存のフックは再実行して更新してください**（`hook_install` は冪等）。
 
 ### OpenCode サイドバー（外部プラグイン）
 
@@ -293,7 +293,7 @@ Call mapping from ai-todo (the predecessor MCP server):
 ### Install
 
 ```bash
-# From crates.io (after publication)
+# From crates.io
 cargo install tsumugi --locked
 # From the repository (pinned tag; --locked is required)
 cargo install --git https://github.com/HHKK0127/Tsumugi --tag v0.2.6 --locked
@@ -412,7 +412,7 @@ tsumugi add_note 18 "body" --json
 
 `export --notes full|first|none` (default `full`). **The hook uses `none`** (the
 notes made the file ~1.6 MB and the per-commit diff unusable); the CLI default
-stays `full`. `first` writes the head note (and any `ai-todo:#N` marker).
+stays `full`. `first` writes the head note and, if the head does not already carry one, the first note with an `ai-todo:#N` marker.
 `config.export_path` may be absolute or
 **project-root-relative** (a relative path is no longer cwd-relative as of
 0.2.3); `export-path` prints the resolved absolute path.

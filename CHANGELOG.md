@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **MCP dry-run validates before the preview.** `add_task` / `add_subtask`
+  previewed an invalid priority or status that the real write refuses; both now
+  return `VALIDATION` before building the preview. `views save` rejects a query
+  that `parse_strict` refuses before the dry-run preview too.
+- **Error codes are typed, not parsed from message text.** Plan/store failures
+  now carry a `CodedError { code, message }`; the MCP error mapper reads the code
+  with `downcast_ref` instead of splitting an uppercase `CODE: ` prefix, so
+  rewording a message can no longer turn a code into `INTERNAL`. Defer
+  timestamp validation reports `INVALID_TIMESTAMP`.
+
 ## [0.2.6] - 2026-12-14
 
 ### Added

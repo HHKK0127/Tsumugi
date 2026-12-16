@@ -318,6 +318,17 @@ impl Store {
         Ok(id)
     }
 
+    /// Look up an already-registered project id without creating a row (for
+    /// read-only previews).
+    pub fn find_project_id(&self, root: &str) -> Result<Option<i64>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row("SELECT id FROM projects WHERE root = ?1", [root], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
     pub fn list_projects(&self) -> Result<Vec<ProjectRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
