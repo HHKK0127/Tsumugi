@@ -12,7 +12,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
+
+use crate::coded::coded;
 use chrono::{Duration, SecondsFormat};
 
 use crate::comments;
@@ -711,21 +713,25 @@ pub fn restore(
 /// write transaction (`ensure_parentable`).
 fn validate_parent(store: &Store, project_id: i64, task_id: &str, parent: &str) -> Result<()> {
     if parent == task_id {
-        bail!("CYCLE: #{task_id} -> #{task_id}");
+        return Err(coded("CYCLE", format!("#{task_id} -> #{task_id}")));
     }
     match store.task_state(project_id, parent)? {
         Some((_title, status, deleted_at, _reason)) => {
             if deleted_at.is_some() || status == "merged" {
-                bail!("VALIDATION: cannot parent under #{parent} (merged or deleted)");
+                return Err(coded(
+                    "VALIDATION",
+                    format!("cannot parent under #{parent} (merged or deleted)"),
+                ));
             }
         }
         None => {
             if store.task_owner(parent)?.is_some() {
-                bail!(
-                    "CROSS_PROJECT: parent #{parent} is in another project (a parent must be in the same project)"
-                );
+                return Err(coded(
+                    "CROSS_PROJECT",
+                    format!("parent #{parent} is in another project (a parent must be in the same project)"),
+                ));
             }
-            bail!("NOT_FOUND: parent #{parent} not found");
+            return Err(coded("NOT_FOUND", format!("parent #{parent} not found")));
         }
     }
     if store
@@ -733,7 +739,10 @@ fn validate_parent(store: &Store, project_id: i64, task_id: &str, parent: &str) 
         .iter()
         .any(|d| d == parent)
     {
-        bail!("CYCLE: #{parent} is a descendant of #{task_id}");
+        return Err(coded(
+            "CYCLE",
+            format!("#{parent} is a descendant of #{task_id}"),
+        ));
     }
     Ok(())
 }
@@ -750,29 +759,32 @@ pub fn update(
 ) -> Result<Plan> {
     if let Some(body) = &note {
         if body.trim().is_empty() {
-            bail!("VALIDATION: note body must not be empty");
+            return Err(coded("VALIDATION", "note body must not be empty"));
         }
     }
     let current = store
         .get_task(project_id, task_id)?
-        .ok_or_else(|| anyhow!("NOT_FOUND: task #{task_id} not found"))?;
+        .ok_or_else(|| coded("NOT_FOUND", format!("task #{task_id} not found")))?;
     if let Some(expected) = request.expected_version {
         if expected != current.version {
-            bail!(
-                "VERSION_CONFLICT: #{task_id} changed: expected version {expected}, found {}",
-                current.version
-            );
+            return Err(coded(
+                "VERSION_CONFLICT",
+                format!(
+                    "#{task_id} changed: expected version {expected}, found {}",
+                    current.version
+                ),
+            ));
         }
     }
     if let Some(status) = &request.status {
-        Status::parse(status).map_err(|e| anyhow!("VALIDATION: {e}"))?;
+        Status::parse(status).map_err(|e| coded("VALIDATION", e))?;
     }
     if let Some(priority) = &request.priority {
-        Priority::parse(priority).map_err(|e| anyhow!("VALIDATION: {e}"))?;
+        Priority::parse(priority).map_err(|e| coded("VALIDATION", e))?;
     }
     if is_starting(&request) && !request.force {
         if let Some(message) = blocked_message(store, project_id, task_id)? {
-            bail!("NOT_READY: {message}");
+            return Err(coded("NOT_READY", message));
         }
     }
 
@@ -823,8 +835,8 @@ pub fn update(
     // Three-state defer: validate, then keep only a real change.
     match &effective.defer_until {
         Some(Some(value)) => {
-            let value =
-                crate::models::parse_defer_until(value).map_err(|e| anyhow!("error: {e}"))?;
+            let value = crate::models::parse_defer_until(value)
+                .map_err(|e| coded("INVALID_TIMESTAMP", e))?;
             if current.defer_until.as_deref() == Some(value.as_str()) {
                 effective.defer_until = None;
             } else {

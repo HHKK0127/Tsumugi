@@ -2125,9 +2125,7 @@ impl TodoServer {
                 // check runs before the dry-run branch so the preview cannot
                 // claim a broken query would be saved.
                 if let Err(err) = crate::ops::parse_strict(query) {
-                    let message = err.to_string();
-                    let message = message.strip_prefix("VALIDATION: ").unwrap_or(&message);
-                    return error_result_details("VALIDATION", message, None, json!({}));
+                    return commit_error(&err);
                 }
                 if args.dry_run {
                     let lines = vec![format!("dry-run: would save view `{name}` = `{query}`")];
@@ -3166,13 +3164,10 @@ fn state_purged(purged: usize) -> serde_json::Value {
 /// `VALIDATION`) would mislabel it. Callers that mean a specific code carry it
 /// in the message (see `plan::update` / `apply::commit`).
 fn commit_error(err: &anyhow::Error) -> Result<CallToolResult, McpError> {
-    let message = format!("{err}");
-    if let Some((code, rest)) = message.split_once(": ") {
-        if !code.is_empty() && code.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
-            return error_result_details(code, rest, None, json!({}));
-        }
+    match err.downcast_ref::<crate::coded::CodedError>() {
+        Some(coded) => error_result_details(coded.code, &coded.message, None, json!({})),
+        None => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
     }
-    error_result_details("INTERNAL", &message, None, json!({}))
 }
 
 /// An error result that also carries the M5 structured envelope (with
@@ -3479,33 +3474,29 @@ mod tests {
         )
     }
 
-    // A message with no `CODE: ` prefix must not be guessed into a "helpful"
-    // code: it falls back to INTERNAL, verbatim. Mislabeling a plain error is
-    // the failure mode this guards against.
+    // A plain error (no CodedError) falls back to INTERNAL, verbatim. The code
+    // is never guessed from the message text any more: rewording a message
+    // must not be able to change the code.
     #[test]
-    fn commit_error_defaults_to_internal_without_a_code_prefix() {
+    fn commit_error_defaults_to_internal_without_a_coded_error() {
         let (code, message) = commit_code(&anyhow::anyhow!("database is locked"));
         assert_eq!(code, "INTERNAL");
         assert_eq!(message, "database is locked");
 
-        // A lowercase first word is not a code, even with a colon.
-        let (code, message) = commit_code(&anyhow::anyhow!("error: something went wrong"));
+        // A message that merely looks like a code prefix is still INTERNAL.
+        let (code, message) = commit_code(&anyhow::anyhow!("VERSION_CONFLICT: #1 changed"));
         assert_eq!(code, "INTERNAL");
-        assert_eq!(message, "error: something went wrong");
-
-        // A prefix with no separator is not a code either.
-        let (code, _) = commit_code(&anyhow::anyhow!("VERSION_CONFLICT"));
-        assert_eq!(code, "INTERNAL");
+        assert_eq!(message, "VERSION_CONFLICT: #1 changed");
     }
 
-    // An uppercase `CODE: ` prefix is carried through as the code.
+    // A `CodedError` carries its code as data.
     #[test]
-    fn commit_error_uses_an_uppercase_code_prefix() {
-        let (code, message) = commit_code(&anyhow::anyhow!("VERSION_CONFLICT: #1 changed"));
+    fn commit_error_uses_a_coded_error() {
+        let (code, message) = commit_code(&crate::coded::coded("VERSION_CONFLICT", "#1 changed"));
         assert_eq!(code, "VERSION_CONFLICT");
         assert_eq!(message, "#1 changed");
 
-        let (code, message) = commit_code(&anyhow::anyhow!("NOT_FOUND: task #9 not found"));
+        let (code, message) = commit_code(&crate::coded::coded("NOT_FOUND", "task #9 not found"));
         assert_eq!(code, "NOT_FOUND");
         assert_eq!(message, "task #9 not found");
     }

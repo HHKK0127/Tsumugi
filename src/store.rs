@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use crate::coded::coded;
 pub use crate::models::Task;
 use crate::models::{now_iso, Note, Priority, Status, OPEN_STATUSES};
 use crate::similarity::{SimConfig, SimInput};
@@ -697,7 +698,7 @@ impl Store {
             match defer {
                 Some(value) => {
                     let value = crate::models::parse_defer_until(value)
-                        .map_err(|e| anyhow!("error: {e}"))?;
+                        .map_err(|e| coded("INVALID_TIMESTAMP", e))?;
                     sets.push(format!("defer_until = ?{}", args.len() + 1));
                     args.push(Box::new(value));
                 }
@@ -3085,10 +3086,13 @@ impl Store {
                 .optional()?;
             match actual {
                 Some(actual) if actual == *expected => {}
-                Some(actual) => bail!(
-                    "VERSION_CONFLICT: #{id} changed: expected version {expected}, found {actual}"
-                ),
-                None => bail!("VERSION_CONFLICT: #{id} disappeared"),
+                Some(actual) => {
+                    return Err(coded(
+                        "VERSION_CONFLICT",
+                        format!("#{id} changed: expected version {expected}, found {actual}"),
+                    ))
+                }
+                None => return Err(coded("VERSION_CONFLICT", format!("#{id} disappeared"))),
             }
         }
 
@@ -5324,9 +5328,10 @@ fn ensure_blockable(
                 )
                 .optional()?;
             if elsewhere.is_some() {
-                bail!(
-                    "CROSS_PROJECT: blocker #{blocker_id} is in another project (use relates, or move the task)"
-                );
+                return Err(coded(
+                    "CROSS_PROJECT",
+                    format!("blocker #{blocker_id} is in another project (use relates, or move the task)"),
+                ));
             }
             bail!("error: blocker #{blocker_id} not found");
         }
@@ -5344,12 +5349,15 @@ fn ensure_parentable(
     parent_id: &str,
 ) -> Result<()> {
     if task_id == parent_id {
-        bail!("CYCLE: #{task_id} -> #{task_id}");
+        return Err(coded("CYCLE", format!("#{task_id} -> #{task_id}")));
     }
     match task_state(conn, project_id, parent_id)? {
         Some((status, deleted)) => {
             if deleted.is_some() || status == "merged" {
-                bail!("VALIDATION: cannot parent under #{parent_id} (merged or deleted)");
+                return Err(coded(
+                    "VALIDATION",
+                    format!("cannot parent under #{parent_id} (merged or deleted)"),
+                ));
             }
         }
         None => {
@@ -5361,18 +5369,22 @@ fn ensure_parentable(
                 )
                 .optional()?;
             if elsewhere.is_some() {
-                bail!(
-                    "CROSS_PROJECT: parent #{parent_id} is in another project (a parent must be in the same project)"
-                );
+                return Err(coded(
+                    "CROSS_PROJECT",
+                    format!("parent #{parent_id} is in another project (a parent must be in the same project)"),
+                ));
             }
-            bail!("NOT_FOUND: parent #{parent_id} not found");
+            return Err(coded("NOT_FOUND", format!("parent #{parent_id} not found")));
         }
     }
     if descendant_ids(conn, project_id, task_id)?
         .iter()
         .any(|d| d == parent_id)
     {
-        bail!("CYCLE: #{parent_id} is a descendant of #{task_id}");
+        return Err(coded(
+            "CYCLE",
+            format!("#{parent_id} is a descendant of #{task_id}"),
+        ));
     }
     Ok(())
 }
@@ -5524,11 +5536,11 @@ fn supersede_task(
 
 fn add_blocker(conn: &Connection, project_id: i64, task_id: &str, blocker_id: &str) -> Result<()> {
     if task_id == blocker_id {
-        bail!("CYCLE: #{task_id} -> #{task_id}");
+        return Err(coded("CYCLE", format!("#{task_id} -> #{task_id}")));
     }
     ensure_blockable(conn, project_id, task_id, blocker_id)?;
     if let Some(path) = find_cycle(conn, project_id, task_id, blocker_id)? {
-        bail!("CYCLE: {}", format_cycle(&path));
+        return Err(coded("CYCLE", format_cycle(&path)));
     }
     conn.execute(
         "INSERT OR IGNORE INTO task_blockers(project_id, task_id, blocker_id) VALUES(?1, ?2, ?3)",

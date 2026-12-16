@@ -258,9 +258,10 @@ pub(crate) fn parse_strict(query: &str) -> Result<ViewQuery> {
                 parsed.excludes.push(v.to_lowercase());
             }
         } else if let Some((key, _)) = token.split_once(':') {
-            anyhow::bail!(
-                "VALIDATION: unknown view key {key:?} (use status/tag/priority/ready/blocked)"
-            );
+            return Err(crate::coded::coded(
+                "VALIDATION",
+                format!("unknown view key {key:?} (use status/tag/priority/ready/blocked)"),
+            ));
         } else {
             parsed.words.push(token.to_lowercase());
         }
@@ -273,7 +274,10 @@ fn parse_view_bool(value: &str) -> Result<bool> {
     match value.to_lowercase().as_str() {
         "true" | "yes" | "1" => Ok(true),
         "false" | "no" | "0" => Ok(false),
-        other => anyhow::bail!("VALIDATION: expected a boolean for a view key, got {other:?}"),
+        other => Err(crate::coded::coded(
+            "VALIDATION",
+            format!("expected a boolean for a view key, got {other:?}"),
+        )),
     }
 }
 

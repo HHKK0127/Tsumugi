@@ -14,6 +14,7 @@
 
 pub mod apply;
 pub mod closure;
+pub mod coded;
 pub mod comments;
 pub mod config;
 pub mod db;

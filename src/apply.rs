@@ -5,8 +5,9 @@
 //! (no writes, no activity logging, no direct clock reads). `commit` is the one
 //! place that touches the database, and it is a no-op for a dry-run plan.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 
+use crate::coded::coded;
 use crate::plan::{blocked_message, is_starting, CommentAction, CommitOutcome, Plan};
 use crate::store::{Store, TaskUpdate};
 
@@ -151,7 +152,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
             // Re-check the start guard at commit time (the plan's check is advisory).
             if is_starting(request) && !request.force {
                 if let Some(message) = blocked_message(store, plan.project_id, &plan.task_id)? {
-                    bail!("NOT_READY: {message}");
+                    return Err(coded("NOT_READY", message));
                 }
             }
             let update = TaskUpdate {
@@ -184,15 +185,19 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 crate::store::UpdateOutcome::Updated(_) => Ok(CommitOutcome::Update {
                     changed: plan.changes.len(),
                 }),
-                crate::store::UpdateOutcome::NotFound => {
-                    bail!("NOT_FOUND: task #{} not found", plan.task_id)
-                }
+                crate::store::UpdateOutcome::NotFound => Err(coded(
+                    "NOT_FOUND",
+                    format!("task #{} not found", plan.task_id),
+                )),
                 crate::store::UpdateOutcome::Conflict { current_version } => {
                     let expected = request.expected_version.unwrap_or_default();
-                    bail!(
-                        "VERSION_CONFLICT: #{} changed: expected version {expected}, found {current_version}",
-                        plan.task_id
-                    )
+                    Err(coded(
+                        "VERSION_CONFLICT",
+                        format!(
+                            "#{} changed: expected version {expected}, found {current_version}",
+                            plan.task_id
+                        ),
+                    ))
                 }
             }
         }
