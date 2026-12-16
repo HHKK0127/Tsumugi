@@ -269,6 +269,16 @@ fn replace_preview_counts_subtasks() {
         message.contains("replaced 2 task(s)"),
         "write message must report the same count: {message}"
     );
+    let activity = store.activity(pid, None, None, 100).unwrap();
+    let replace_row = activity
+        .iter()
+        .find(|r| r.action == "replace")
+        .expect("replace marker expected");
+    assert_eq!(
+        replace_row.new_value.as_deref(),
+        Some("deleted=2 imported=2"),
+        "marker must carry the deleted/imported counts"
+    );
 }
 
 // 30 (cond 27): export -> import round-trips title/status/source and numbers ids.
@@ -414,6 +424,31 @@ fn replace_import_keeps_activity_and_records_import() {
     assert!(
         activity.iter().any(|r| r.action == "import"),
         "the import must be recorded"
+    );
+    let replace_row = activity
+        .iter()
+        .find(|r| r.action == "replace")
+        .unwrap_or_else(|| panic!("replace must leave an action=replace marker"));
+    assert_eq!(
+        replace_row.new_value.as_deref(),
+        Some("deleted=1 imported=1")
+    );
+    assert!(replace_row.task_id.is_none(), "replace is project-level");
+
+    // Per-task activity (and `show`) includes the replace marker ahead of the
+    // old task-1 history, so readers can tell the old rows are another task.
+    let per_task = store.activity(pid, Some("1"), None, 100).unwrap();
+    let replace_pos = per_task
+        .iter()
+        .position(|r| r.action == "replace")
+        .expect("task activity must include the project-level replace marker");
+    let old_add_pos = per_task
+        .iter()
+        .position(|r| r.action == "add")
+        .expect("old task-1 history must still be present");
+    assert!(
+        replace_pos < old_add_pos,
+        "newest-first: replace marker must appear before old history: {per_task:?}"
     );
 }
 

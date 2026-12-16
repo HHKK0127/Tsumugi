@@ -800,7 +800,8 @@ struct ActivityArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
-    /// Only entries for this task.
+    /// Only entries for this task, plus project-level `replace` markers
+    /// (history before a `replace` row belongs to a different task reusing the id).
     #[serde(default)]
     task_id: Option<String>,
     /// Only entries at or after this ISO timestamp.

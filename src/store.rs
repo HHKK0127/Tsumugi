@@ -2427,7 +2427,12 @@ impl Store {
         );
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id)];
         if let Some(tid) = task_id {
-            sql.push_str(&format!(" AND task_id = ?{}", args.len() + 1));
+            // Project-level `replace` markers are a boundary: older rows with
+            // the same task id belong to a different task (ids are reused).
+            sql.push_str(&format!(
+                " AND (task_id = ?{} OR (task_id IS NULL AND action = 'replace'))",
+                args.len() + 1
+            ));
             args.push(Box::new(tid.to_string()));
         }
         if let Some(since) = since {
@@ -2591,8 +2596,10 @@ impl Store {
     ///
     /// `replace` clears the project's tasks first (cascading to
     /// `task_sources`/`task_aliases`/`task_blockers`); `saved_views` and —
-    /// critically — `activity_log` are preserved, and one `import` row is
-    /// recorded so the replacement can be traced.
+    /// critically — `activity_log` are preserved. A `replace` row records the
+    /// deleted/imported counts as the boundary after which old task-id history
+    /// belongs to a different task, and one `import` row is recorded so the
+    /// replacement can be traced.
     pub fn apply_import(
         &self,
         project_id: i64,
@@ -2601,13 +2608,28 @@ impl Store {
     ) -> Result<()> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ts = now_iso();
         if replace {
+            let deleted: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )?;
             tx.execute(
                 "DELETE FROM tasks WHERE project_id = ?1",
                 params![project_id],
             )?;
+            log_activity(
+                &tx,
+                project_id,
+                None,
+                "replace",
+                None,
+                None,
+                Some(&format!("deleted={deleted} imported={}", tasks.len())),
+                &ts,
+            )?;
         }
-        let ts = now_iso();
         for task in tasks {
             let parsed = Status::parse(&task.status).map_err(|e| anyhow!(e))?;
             let completed_at = parsed.is_done().then(|| ts.clone());
