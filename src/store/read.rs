@@ -570,6 +570,9 @@ pub(super) fn collect_counts(
     Ok(out)
 }
 
+/// Maximum tree depth walked when recomputing `id_sort` (guards runaway data).
+pub(super) const ID_SORT_MAX_DEPTH: usize = 16;
+
 pub(super) fn format_cycle(path: &[String]) -> String {
     path.iter()
         .take(3)
@@ -581,6 +584,17 @@ pub(super) fn format_cycle(path: &[String]) -> String {
 // ---------------------------------------------------------------------- //
 // B6: ordering, why, unblocks (connection-based so invariants can share them)
 // ---------------------------------------------------------------------- //
+
+/// A single task, or `None`.
+pub(super) fn task_opt(conn: &Connection, project_id: i64, id: &str) -> Result<Option<Task>> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM tasks WHERE project_id = ?1 AND id = ?2"),
+        params![project_id, id],
+        task_from_row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
 
 /// The B6-1 four-tier sort key of *id*.
 pub(crate) fn tier_key(
