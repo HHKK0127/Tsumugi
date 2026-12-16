@@ -235,6 +235,42 @@ fn import_refuses_non_empty_without_replace() {
     assert!(err.contains("not empty"), "{err}");
 }
 
+// Soak finding (0.2.10): --replace deletes every task row in the project,
+// including subtasks; the preview count must match that, not just the roots.
+#[test]
+fn replace_preview_counts_subtasks() {
+    let (store, _d, root, pid) = setup();
+    add(&store, pid, "parent");
+    store
+        .add_task(
+            pid,
+            "child",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            Some("1"),
+            None,
+            None,
+        )
+        .unwrap();
+    let cfg = Config::default();
+    export::export_markdown(&store, pid, &root, &cfg, false, false).unwrap();
+    let path = export_path(&root, &cfg);
+    let preview = export::preview_import(&store, pid, &path, true, true).unwrap();
+    assert_eq!(
+        preview.existing, 2,
+        "replace must count subtasks that the DELETE removes"
+    );
+    let message = export::import_markdown(&store, pid, &path, true, true).unwrap();
+    assert!(
+        message.contains("replaced 2 task(s)"),
+        "write message must report the same count: {message}"
+    );
+}
+
 // 30 (cond 27): export -> import round-trips title/status/source and numbers ids.
 #[test]
 fn roundtrip_preserves_title_status_and_source() {

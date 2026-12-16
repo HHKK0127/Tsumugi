@@ -132,7 +132,8 @@ fn import_markdown_cli_allow_lossy_and_replace() {
     assert!(stderr.contains("project is not empty"), "{stderr}");
     assert!(stderr.contains("--replace"), "{stderr}");
 
-    // Another project's task must survive a --replace of this project.
+    // Another project's task must survive a --replace of this project, and a
+    // subtask in this project must be included in the delete count.
     {
         let store = Store::new(db::connect(&db).unwrap());
         let other = store.ensure_project("/other", None).unwrap();
@@ -147,6 +148,22 @@ fn import_markdown_cli_allow_lossy_and_replace() {
                 None,
                 &[],
                 None,
+                None,
+                None,
+            )
+            .unwrap();
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .add_task(
+                pid,
+                "subtask under imported task",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                Some("1"),
                 None,
                 None,
             )
@@ -167,13 +184,13 @@ fn import_markdown_cli_allow_lossy_and_replace() {
     );
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.contains("would delete 1 existing task(s)"),
+        stdout.contains("would delete 2 existing task(s)"),
         "{stdout}"
     );
     assert!(stdout.contains("other projects unaffected"), "{stdout}");
     assert!(stdout.contains("would import 1 task(s)"), "{stdout}");
     let token = token_of(&stdout);
-    assert_eq!(task_count(&db, &root), 1, "dry-run must not delete");
+    assert_eq!(task_count(&db, &root), 2, "dry-run must not delete");
     let store = Store::new(db::connect(&db).unwrap());
     let other = store.ensure_project("/other", None).unwrap();
     assert_eq!(store.stats(other).unwrap().total, 1);
@@ -190,7 +207,7 @@ fn import_markdown_cli_allow_lossy_and_replace() {
         ],
     );
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("replaced 1 task(s)"), "{stdout}");
+    assert!(stdout.contains("replaced 2 task(s)"), "{stdout}");
     assert!(stdout.contains("imported 1 task(s)"), "{stdout}");
     assert_eq!(task_count(&db, &root), 1);
     assert_eq!(

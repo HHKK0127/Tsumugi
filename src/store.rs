@@ -616,6 +616,19 @@ impl Store {
         Ok(build_tree(tasks, parent_id))
     }
 
+    /// Count every row in `tasks` for the project, including subtasks,
+    /// soft-deleted rows and merged rows. This is exactly the set that
+    /// `apply_import(replace = true)` deletes.
+    pub fn task_row_count(&self, project_id: i64) -> Result<usize> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE project_id = ?1",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn get_active_tasks(&self, project_id: i64) -> Result<Vec<Task>> {
         let open: Vec<String> = OPEN_STATUSES.iter().map(|s| s.to_string()).collect();
         let tree = self.list_tasks(project_id, Some(&open), None, false, None, false)?;

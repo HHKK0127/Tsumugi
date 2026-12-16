@@ -445,11 +445,12 @@ fn parse_import(
     let content = normalize_newlines(&raw);
     let (_header, format) = parse_header(&content)?;
 
-    let existing = store.list_tasks(project_id, None, None, true, None, true)?;
-    if !existing.is_empty() && !replace {
+    // Count rows directly: `list_tasks` returns a tree of roots, which would
+    // undercount subtasks compared with the DELETE that `replace` performs.
+    let existing_count = store.task_row_count(project_id)?;
+    if existing_count > 0 && !replace {
         bail!("error: project is not empty; pass replace=true (CLI: --replace)");
     }
-    let existing_count = existing.len();
 
     let has_notes = content
         .lines()

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`import_markdown --replace` preview/delete count includes subtasks.** The
+  dry-run and write message counted `list_tasks` roots (e.g. 24), while the
+  actual `DELETE` removed every task row in the project (e.g. 31 including
+  subtasks). Both now use the exact row count that the replace deletes,
+  including subtasks and soft-deleted rows.
+
 ## [0.2.10] - 2026-12-16
 
 ### Added
