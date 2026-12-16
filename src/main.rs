@@ -1477,6 +1477,12 @@ fn run_command(
                 }
             }
             let blocks: Vec<String> = blocks.iter().map(|b| tsumugi::id::clean(b)).collect();
+            // Parent state and blockers are checked before the preview too so
+            // dry-run fails with the same code as the write.
+            if let Err(err) = store.validate_add_inputs(project_id, Some(&parent), &blocks) {
+                eprintln!("error: {err}");
+                std::process::exit(2);
+            }
             if dry_run || expected_token.is_some() {
                 // The parent and every blocker are the inputs; their versions
                 // are the state the dry-run saw.

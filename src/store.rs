@@ -391,6 +391,35 @@ impl Store {
         )
     }
 
+    /// Read-only validation of the inputs shared by `add_task` / `add_subtask`:
+    /// the parent (if any) must exist in this project and be live, and every
+    /// blocker must exist in this project and be live. The write path repeats
+    /// the checks inside its transaction; the dry run calls this so the
+    /// preview cannot succeed where the write would fail.
+    pub fn validate_add_inputs(
+        &self,
+        project_id: i64,
+        parent_id: Option<&str>,
+        blocks: &[String],
+    ) -> Result<()> {
+        let conn = self.lock();
+        if let Some(parent) = parent_id {
+            ensure_parent_for_new(&conn, project_id, parent)?;
+        }
+        let predicted = match parent_id {
+            Some(parent) => next_child_id(&conn, project_id, parent)?,
+            None => next_top_id(&conn, project_id)?,
+        };
+        for blocker in blocks {
+            let blocker = clean_ref(blocker);
+            if blocker == predicted {
+                return Err(coded("VALIDATION", "cannot block the task being created"));
+            }
+            ensure_blocker_live(&conn, project_id, &blocker)?;
+        }
+        Ok(())
+    }
+
     /// Like `add_task`, but declares initial `blocks` in the same transaction.
     ///
     /// The new task's id is only known after the insert, so a `blocks` entry
@@ -428,16 +457,7 @@ impl Store {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(parent) = parent_id {
-            let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM tasks WHERE project_id = ?1 AND id = ?2",
-                    params![project_id, parent],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if exists.is_none() {
-                return Err(anyhow!("parent task {parent:?} not found"));
-            }
+            ensure_parent_for_new(&tx, project_id, parent)?;
         }
 
         let task_id = match parent_id {
@@ -491,7 +511,7 @@ impl Store {
         for blocker in blocks {
             let blocker = clean_ref(blocker);
             if blocker == task_id {
-                bail!("error: cannot block the task being created");
+                return Err(coded("VALIDATION", "cannot block the task being created"));
             }
             add_blocker(&tx, project_id, &task_id, &blocker)?;
             log_relation(&tx, project_id, &task_id, "blockers_add", &blocker)?;
@@ -5323,12 +5343,25 @@ fn ensure_blockable(
 ) -> Result<()> {
     match task_state(conn, project_id, task_id)? {
         Some((status, deleted)) if deleted.is_none() && status != "merged" => {}
-        _ => bail!("error: #{task_id} is merged or deleted"),
+        _ => {
+            return Err(coded(
+                "VALIDATION",
+                format!("#{task_id} is merged or deleted"),
+            ))
+        }
     }
+    ensure_blocker_live(conn, project_id, blocker_id)
+}
+
+/// The blocker side of `ensure_blockable`: exists in this project and is live.
+fn ensure_blocker_live(conn: &Connection, project_id: i64, blocker_id: &str) -> Result<()> {
     match task_state(conn, project_id, blocker_id)? {
         Some((status, deleted)) => {
             if deleted.is_some() || status == "merged" {
-                bail!("error: cannot block on #{blocker_id} (merged or deleted)");
+                return Err(coded(
+                    "VALIDATION",
+                    format!("cannot block on #{blocker_id} (merged or deleted)"),
+                ));
             }
         }
         None => {
@@ -5345,7 +5378,45 @@ fn ensure_blockable(
                     format!("blocker #{blocker_id} is in another project (use relates, or move the task)"),
                 ));
             }
-            bail!("error: blocker #{blocker_id} not found");
+            return Err(coded(
+                "NOT_FOUND",
+                format!("blocker #{blocker_id} not found"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A parent specified while creating a task: it must exist in this project
+/// and be live (not merged/deleted).
+fn ensure_parent_for_new(conn: &Connection, project_id: i64, parent: &str) -> Result<()> {
+    match task_state(conn, project_id, parent)? {
+        Some((status, deleted)) => {
+            if deleted.is_some() || status == "merged" {
+                return Err(coded(
+                    "VALIDATION",
+                    format!("cannot parent under #{parent} (merged or deleted)"),
+                ));
+            }
+        }
+        None => {
+            let elsewhere: Option<i64> = conn
+                .query_row(
+                    "SELECT project_id FROM tasks WHERE id = ?1 LIMIT 1",
+                    params![parent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if elsewhere.is_some() {
+                return Err(coded(
+                    "CROSS_PROJECT",
+                    format!("parent #{parent} is in another project (a parent must be in the same project)"),
+                ));
+            }
+            return Err(coded(
+                "NOT_FOUND",
+                format!("parent task {parent:?} not found"),
+            ));
         }
     }
     Ok(())

@@ -992,6 +992,15 @@ impl TodoServer {
         }
         let tags = args.tags.clone().unwrap_or_default();
         let blocks = args.blocks.clone().unwrap_or_default();
+        // Parent and blockers are checked before the preview so a dry run
+        // fails with the same code as the write (NOT_FOUND / CROSS_PROJECT /
+        // VALIDATION).
+        if let Err(err) =
+            self.store
+                .validate_add_inputs(project_id, args.parent_id.as_deref(), &blocks)
+        {
+            return commit_error(&err);
+        }
         if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add {:?} (priority {}, tags {:?})",
@@ -1007,23 +1016,23 @@ impl TodoServer {
                 return result;
             }
         }
-        let task = self
-            .store
-            .add_task_with_blockers(
-                project_id,
-                &args.title,
-                args.description.as_deref(),
-                args.status.as_deref(),
-                args.priority.as_deref(),
-                args.due.as_deref(),
-                args.assignee.as_deref(),
-                &tags,
-                args.parent_id.as_deref(),
-                args.note.as_deref(),
-                None,
-                &blocks,
-            )
-            .map_err(logical)?;
+        let task = match self.store.add_task_with_blockers(
+            project_id,
+            &args.title,
+            args.description.as_deref(),
+            args.status.as_deref(),
+            args.priority.as_deref(),
+            args.due.as_deref(),
+            args.assignee.as_deref(),
+            &tags,
+            args.parent_id.as_deref(),
+            args.note.as_deref(),
+            None,
+            &blocks,
+        ) {
+            Ok(task) => task,
+            Err(err) => return commit_error(&err),
+        };
         if args.quiet {
             return text_result(format!("Created {}.", crate::id::display_id(&task.id)));
         }
@@ -1110,6 +1119,14 @@ impl TodoServer {
         }
         let tags = args.tags.clone().unwrap_or_default();
         let blocks = args.blocks.clone().unwrap_or_default();
+        // Parent state and blockers are checked before the preview too (same
+        // code as the write).
+        if let Err(err) = self
+            .store
+            .validate_add_inputs(project_id, Some(parent.as_str()), &blocks)
+        {
+            return commit_error(&err);
+        }
         if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add subtask {:?} under #{} (priority {}, tags {:?})",
@@ -1129,23 +1146,23 @@ impl TodoServer {
                 return result;
             }
         }
-        let task = self
-            .store
-            .add_task_with_blockers(
-                project_id,
-                &args.title,
-                args.description.as_deref(),
-                args.status.as_deref(),
-                args.priority.as_deref(),
-                args.due.as_deref(),
-                args.assignee.as_deref(),
-                &tags,
-                Some(parent.as_str()),
-                args.note.as_deref(),
-                None,
-                &blocks,
-            )
-            .map_err(logical)?;
+        let task = match self.store.add_task_with_blockers(
+            project_id,
+            &args.title,
+            args.description.as_deref(),
+            args.status.as_deref(),
+            args.priority.as_deref(),
+            args.due.as_deref(),
+            args.assignee.as_deref(),
+            &tags,
+            Some(parent.as_str()),
+            args.note.as_deref(),
+            None,
+            &blocks,
+        ) {
+            Ok(task) => task,
+            Err(err) => return commit_error(&err),
+        };
         if args.quiet {
             return text_result(format!("Created {}.", crate::id::display_id(&task.id)));
         }
@@ -2338,6 +2355,10 @@ impl TodoServer {
                 }
                 text_result(out)
             }
+            // Commit failures are SQLite/IO errors inside the store (disk full,
+            // locked/corrupt DB): nothing the caller can fix by changing
+            // arguments, so INTERNAL. Plan failures above (git diff, unreadable
+            // inputs, bad config) are VALIDATION.
             Err(err) => error_result_details("INTERNAL", &format!("{err}"), None, json!({})),
         }
     }
@@ -3957,11 +3978,6 @@ fn wants_json(format: &Option<String>) -> bool {
         .as_deref()
         .map(|value| value.eq_ignore_ascii_case("json"))
         .unwrap_or(false)
-}
-
-/// Errors the caller can fix (bad id, bad value) become visible tool results.
-fn logical(err: anyhow::Error) -> McpError {
-    McpError::invalid_params(format!("{err}"), None)
 }
 
 /// Unexpected failures surface as protocol errors.

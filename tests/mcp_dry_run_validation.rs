@@ -179,3 +179,115 @@ fn add_note_dry_run_validates_the_body() {
         assert_eq!(error_code(&result), "VALIDATION", "{result}");
     }
 }
+
+// 0.2.8 A: add_task / add_subtask validate the parent and blockers before the
+// dry-run preview, with the same codes as the write.
+#[test]
+fn add_tools_dry_run_validate_parent_and_blockers() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    let parent = call("add_task", json!({"title": "p"}));
+    assert_ne!(parent["isError"], true, "{parent}");
+    let blocker = call("add_task", json!({"title": "b"}));
+    assert_ne!(blocker["isError"], true, "{blocker}");
+    let dead = call("add_task", json!({"title": "d"}));
+    assert_ne!(dead["isError"], true, "{dead}");
+    let _ = call("delete_task", json!({"task_ids": ["3"]}));
+
+    // Missing parent: NOT_FOUND on both paths.
+    for dry in [true, false] {
+        let r = call(
+            "add_task",
+            json!({"title": "child", "parent_id": "999", "dry_run": dry}),
+        );
+        assert_eq!(error_code(&r), "NOT_FOUND", "parent dry={dry}: {r}");
+    }
+    // Missing blocker: NOT_FOUND on both paths.
+    for dry in [true, false] {
+        let r = call(
+            "add_task",
+            json!({"title": "blocked", "blocks": ["999"], "dry_run": dry}),
+        );
+        assert_eq!(error_code(&r), "NOT_FOUND", "blocker dry={dry}: {r}");
+    }
+    // Deleted blocker: VALIDATION on both paths.
+    for dry in [true, false] {
+        let r = call(
+            "add_task",
+            json!({"title": "blocked", "blocks": ["3"], "dry_run": dry}),
+        );
+        assert_eq!(error_code(&r), "VALIDATION", "dead blocker dry={dry}: {r}");
+    }
+    // add_subtask's blockers are validated too.
+    for dry in [true, false] {
+        let r = call(
+            "add_subtask",
+            json!({"title": "sub", "parent_id": "1", "blocks": ["999"], "dry_run": dry}),
+        );
+        assert_eq!(error_code(&r), "NOT_FOUND", "subtask dry={dry}: {r}");
+    }
+    // Self-block by the id the new task would get: VALIDATION on both paths.
+    for dry in [true, false] {
+        let r = call(
+            "add_task",
+            json!({"title": "self", "blocks": ["4"], "dry_run": dry}),
+        );
+        assert_eq!(error_code(&r), "VALIDATION", "self-block dry={dry}: {r}");
+    }
+    // A valid blocker still passes the dry run and the write.
+    let dry = call(
+        "add_task",
+        json!({"title": "ok", "blocks": ["2"], "dry_run": true}),
+    );
+    assert_ne!(dry["isError"], true, "{dry}");
+    let real = call("add_task", json!({"title": "ok", "blocks": ["2"]}));
+    assert_ne!(real["isError"], true, "{real}");
+}
+
+// 0.2.8 B: sync_comments maps plan failures (git diff/scan/config) to
+// VALIDATION and store/IO failures at commit to INTERNAL.
+#[test]
+fn sync_comments_error_classification() {
+    let (dir, db, log) = setup();
+    // Not a git repository: the plan's git diff fails -> VALIDATION.
+    let plan_err = call_tool_result(
+        dir.path(),
+        &db,
+        &log,
+        "sync_comments",
+        json!({"dry_run": true}),
+    );
+    assert_eq!(error_code(&plan_err), "VALIDATION", "{plan_err}");
+
+    // A valid plan with `full: true` scanning a TODO file, then make the store
+    // reject the insert (simulating a disk/DB failure at commit) -> INTERNAL.
+    std::fs::write(dir.path().join("a.rs"), "// TODO: make it fail\n").unwrap();
+    let dry = call_tool_result(
+        dir.path(),
+        &db,
+        &log,
+        "sync_comments",
+        json!({"full": true, "dry_run": true}),
+    );
+    assert_ne!(dry["isError"], true, "{dry}");
+    let token = dry["structuredContent"]["plan_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(token.len(), 64, "{dry}");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_insert BEFORE INSERT ON tasks
+         BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END;",
+    )
+    .unwrap();
+    let commit_err = call_tool_result(
+        dir.path(),
+        &db,
+        &log,
+        "sync_comments",
+        json!({"full": true, "apply": true, "plan_token": token}),
+    );
+    assert_eq!(error_code(&commit_err), "INTERNAL", "{commit_err}");
+}

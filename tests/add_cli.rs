@@ -356,3 +356,26 @@ fn update_task_cli_set_tags_applies() {
     let v: serde_json::Value = serde_json::from_str(&show).unwrap();
     assert_eq!(v["tags"], serde_json::json!(["alpha"]), "{show}");
 }
+
+// 0.2.8 A: the CLI add_subtask dry run validates blockers before previewing,
+// matching the write's NOT_FOUND.
+#[test]
+fn add_subtask_cli_dry_run_validates_blocks() {
+    let (_dir, root, db) = setup();
+    let (out, code) = run(&root, &db, &["add_task", "parent", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &["add_subtask", "1", "child", "--blocks", "999", "--dry-run"],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("NOT_FOUND"), "{err}");
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &["add_subtask", "1", "child", "--blocks", "999"],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("NOT_FOUND"), "{err}");
+}
