@@ -165,6 +165,9 @@ tsumugi list --ready --tag esm
 # 追加（CLI）
 tsumugi add_task "タイトル" --priority high --tag esm --json
 tsumugi add_note 18 "本文" --json
+
+# Markdown を取り込む（空のプロジェクト前提。上書きは --replace、--dry-run は plan_token も出す）
+tsumugi import_markdown docs/todo.md --dry-run
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
@@ -172,6 +175,7 @@ tsumugi add_note 18 "本文" --json
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
+- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は件数と `plan_token` を出します。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
@@ -364,6 +368,9 @@ tsumugi list --ready --tag esm
 # Add (CLI)
 tsumugi add_task "title" --priority high --tag esm --json
 tsumugi add_note 18 "body" --json
+
+# Import Markdown (empty project; --replace overwrites; --dry-run prints plan_token)
+tsumugi import_markdown docs/todo.md --dry-run
 ```
 
 - `list` defaults to JSON and includes an `etag`; pass `--etag <prev>` and an
@@ -390,6 +397,11 @@ tsumugi add_note 18 "body" --json
 - Dates: `due` is free text and is not validated (ISO `YYYY-MM-DD` is
   recommended); `defer_until` must be strict UTC `YYYY-MM-DDTHH:MM:SSZ` and is
   rejected with `INVALID_TIMESTAMP`.
+- `import_markdown <PATH>` mirrors the MCP tool (format 1/2). It expects an
+  empty project unless `--replace` is given. Markdown cannot restore notes,
+  activity, blockers, or merge history, so a file with note lines (`> `) is
+  refused unless `--allow-lossy` is passed (the notes are then dropped).
+  `--dry-run` prints the task count and a `plan_token`.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
   status filter, and `--ready` stacks on top. `--max-title N` (default 120,

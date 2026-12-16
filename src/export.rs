@@ -415,14 +415,14 @@ fn parse_import(
 
     let existing = store.list_tasks(project_id, None, None, true, None, true)?;
     if !existing.is_empty() && !replace {
-        bail!("error: project is not empty; pass replace=true");
+        bail!("error: project is not empty; pass replace=true (CLI: --replace)");
     }
 
     let has_notes = content
         .lines()
         .any(|line| line.trim_start().starts_with("> ") && !line.contains("merged into"));
     if has_notes && !allow_lossy {
-        bail!("error: notes cannot be restored; pass allow_lossy=true");
+        bail!("error: notes cannot be restored; pass allow_lossy=true (CLI: --allow-lossy)");
     }
 
     let task_re = match format {

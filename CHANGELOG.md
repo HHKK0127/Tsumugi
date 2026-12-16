@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **CLI `import_markdown`.** `tsumugi import_markdown <PATH>` mirrors the MCP
+  tool (format 1/2, parents/sources/status): `--replace` overwrites a non-empty
+  project, `--dry-run` prints the task count and a `plan_token`, and
+  `--plan-token <t>` refuses a mismatch with `PLAN_TOKEN_MISMATCH` (exit 2,
+  zero writes). `--allow-lossy` semantics: Markdown cannot restore notes,
+  activity, blockers, or merge history; a file containing note lines (`> `) is
+  refused unless `--allow-lossy` is passed, which accepts dropping the notes.
 - **`restore --dry-run`.** The DB-level `restore <FILE>` now accepts
   `--dry-run`: it runs the read-only checks (existence, `integrity_check`,
   schema version / `--force`) and prints the task breakdown — live / archived /
@@ -25,6 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **MCP `import_markdown` dry-run errors are `VALIDATION`.** The preview path
+  returned `INTERNAL` for a bad file/missing path while the write returned
+  `VALIDATION`; both now use `VALIDATION`.
 - **`restore` refuses a missing backup file.** Opening the path with SQLite
   created a 0-byte file, passed `integrity_check`, and replaced the database
   with an empty one. It now fails with `backup not found`; a corrupt file also

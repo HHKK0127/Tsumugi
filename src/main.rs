@@ -85,6 +85,26 @@ enum Command {
     /// Print where the export is written.
     #[command(name = "export-path")]
     ExportPath,
+    /// Import a format 1/2 Markdown file into an empty project (or --replace).
+    #[command(name = "import_markdown")]
+    ImportMarkdown {
+        /// Path to the Markdown file to import.
+        path: PathBuf,
+        /// Accept that Markdown cannot restore notes/activity/blockers/merge
+        /// history. Required when the file contains note lines (`> `).
+        #[arg(long)]
+        allow_lossy: bool,
+        /// Replace an existing non-empty project.
+        #[arg(long)]
+        replace: bool,
+        /// Report the import (task count) without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Refuse to write unless this matches the `plan_token` printed by the
+        /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
+    },
     /// List candidate duplicate task pairs (archived included by default).
     #[command(name = "duplicates")]
     Duplicates {
@@ -811,6 +831,73 @@ fn run_command(
         Command::ExportPath => {
             let (_store, config, root, _project_id) = open(root_override, db_path)?;
             outln!("{}", ops::export_path(Path::new(&root), &config).display());
+        }
+        Command::ImportMarkdown {
+            path,
+            allow_lossy,
+            replace,
+            dry_run,
+            plan_token: expected_token,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let validation_error = |err: &anyhow::Error| -> String {
+                let mut text = err.to_string();
+                while let Some(rest) = text.strip_prefix("error: ") {
+                    text = rest.to_string();
+                }
+                text
+            };
+            if dry_run || expected_token.is_some() {
+                let preview = match tsumugi::export::preview_import(
+                    &store,
+                    project_id,
+                    &path,
+                    allow_lossy,
+                    replace,
+                ) {
+                    Ok(preview) => preview,
+                    Err(err) => {
+                        eprintln!("error: VALIDATION: {}", validation_error(&err));
+                        std::process::exit(2);
+                    }
+                };
+                let lines = vec![format!(
+                    "dry-run: would import {} task(s) from {} (lossy notes: {})",
+                    preview.count,
+                    path.display(),
+                    if preview.has_notes {
+                        "accepted"
+                    } else {
+                        "none"
+                    }
+                )];
+                let tasks = store.list_tasks(project_id, None, None, true, None, true)?;
+                let versions: Vec<i64> = tasks.iter().map(|task| task.version).collect();
+                let body = format!(
+                    "import_markdown\u{1f}{}\u{1f}{allow_lossy}\u{1f}{replace}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    path.display(),
+                    preview.count,
+                    preview.has_notes,
+                    lines.join("\n")
+                );
+                let token = plan_token(project_id, &versions, &body);
+                if dry_run {
+                    for line in &lines {
+                        outln!("{line}");
+                    }
+                    outln!("plan_token: {token}");
+                    return Ok(());
+                }
+                verify_plan_token(&expected_token, &token);
+            }
+            match tsumugi::export::import_markdown(&store, project_id, &path, allow_lossy, replace)
+            {
+                Ok(message) => outln!("{message}"),
+                Err(err) => {
+                    eprintln!("error: VALIDATION: {}", validation_error(&err));
+                    std::process::exit(2);
+                }
+            }
         }
         Command::Duplicates { live_only, limit } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;

@@ -2765,7 +2765,7 @@ impl TodoServer {
             ) {
                 Ok(preview) => preview,
                 Err(err) => {
-                    return error_result_details("INTERNAL", &format!("{err}"), None, json!({}))
+                    return error_result_details("VALIDATION", &format!("{err}"), None, json!({}))
                 }
             };
             let lines = vec![format!(
