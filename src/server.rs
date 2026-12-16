@@ -49,7 +49,7 @@ impl<S, T: DeserializeOwned> FromContextPart<ToolCallContext<'_, S>> for Paramet
 use crate::config::{self, Config};
 use crate::db;
 use crate::formatting;
-use crate::models::{Status, OPEN_STATUSES};
+use crate::models::{Priority, Status, OPEN_STATUSES};
 use crate::project::{self, Reason};
 use crate::similarity::SimConfig;
 use crate::store::{DuePolicy, PriorityPolicy, StartOutcome, Stats, Store};
@@ -863,6 +863,28 @@ impl TodoServer {
                 );
             }
         }
+        // Validate the enums before the dry-run branch, so a dry run fails
+        // with the same VALIDATION code as a real write.
+        if let Some(value) = args.priority.as_deref() {
+            if let Err(message) = Priority::parse(value) {
+                return error_result_details(
+                    "VALIDATION",
+                    &message,
+                    None,
+                    json!({ "priority": value }),
+                );
+            }
+        }
+        if let Some(value) = args.status.as_deref() {
+            if let Err(message) = Status::parse(value) {
+                return error_result_details(
+                    "VALIDATION",
+                    &message,
+                    None,
+                    json!({ "status": value }),
+                );
+            }
+        }
         let tags = args.tags.clone().unwrap_or_default();
         let blocks = args.blocks.clone().unwrap_or_default();
         if args.dry_run {
@@ -952,6 +974,27 @@ impl TodoServer {
                     &format!("duplicate of #{existing}"),
                     Some("use force=true to add anyway"),
                     json!({ "task_id": existing }),
+                );
+            }
+        }
+        // Same validation as the write path, before the preview.
+        if let Some(value) = args.priority.as_deref() {
+            if let Err(message) = Priority::parse(value) {
+                return error_result_details(
+                    "VALIDATION",
+                    &message,
+                    None,
+                    json!({ "priority": value }),
+                );
+            }
+        }
+        if let Some(value) = args.status.as_deref() {
+            if let Err(message) = Status::parse(value) {
+                return error_result_details(
+                    "VALIDATION",
+                    &message,
+                    None,
+                    json!({ "status": value }),
                 );
             }
         }
@@ -2077,18 +2120,20 @@ impl TodoServer {
                         json!({}),
                     );
                 };
+                // Reject a view that would not run, with the same parser
+                // `list --view` uses (so a broken view cannot be saved). The
+                // check runs before the dry-run branch so the preview cannot
+                // claim a broken query would be saved.
+                if let Err(err) = crate::ops::parse_strict(query) {
+                    let message = err.to_string();
+                    let message = message.strip_prefix("VALIDATION: ").unwrap_or(&message);
+                    return error_result_details("VALIDATION", message, None, json!({}));
+                }
                 if args.dry_run {
                     let lines = vec![format!("dry-run: would save view `{name}` = `{query}`")];
                     return text_result(crate::plan::render(&crate::plan::preview(
                         project_id, lines,
                     )));
-                }
-                // Reject a view that would not run, with the same parser
-                // `list --view` uses (so a broken view cannot be saved).
-                if let Err(err) = crate::ops::parse_strict(query) {
-                    let message = err.to_string();
-                    let message = message.strip_prefix("VALIDATION: ").unwrap_or(&message);
-                    return error_result_details("VALIDATION", message, None, json!({}));
                 }
                 self.store
                     .view_save(project_id, name, query)
