@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP error log uses `structuredContent.error.code`.** `log_tool_error` now
+  reads the explicit code from the tool result (so `CodedError` codes such as
+  `CYCLE`, `CROSS_PROJECT`, `PLAN_TOKEN_MISMATCH`, and a `NOT_READY` whose
+  message says "blocked by" are logged with their real code instead of a
+  message guess); `McpError` protocol errors and results without a code still
+  fall back to `ErrorCode::classify`, and unknown codes map to `INTERNAL`.
+
 ### Changed
 
 - **`import_markdown --replace` requires confirmation.** Applying `replace`

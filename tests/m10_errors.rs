@@ -281,6 +281,127 @@ fn call_tool(project: &Path, db: &Path, log: &Path, tool: &str, args: serde_json
     String::new()
 }
 
+/// Full JSON-RPC response for a tools/call (including protocol errors).
+fn call_tool_response(
+    project: &Path,
+    db: &Path,
+    log: &Path,
+    tool: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let bin = env!("CARGO_BIN_EXE_tsumugi");
+    let mut child = Command::new(bin)
+        .env("TSUMUGI_DB", db)
+        .env("TSUMUGI_ERROR_LOG", log)
+        .current_dir(project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let init = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "t", "version": "1"}}
+    });
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": tool, "arguments": args}
+    });
+    writeln!(stdin, "{init}").unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(stdin, "{call}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+            if value.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                return value;
+            }
+        }
+    }
+    serde_json::Value::Null
+}
+
+// 0.2.12 stage 2: a CodedError's explicit code is logged from
+// structuredContent.error.code, not guessed by classifying the message.
+// `update_task status=in_progress` on a blocked task is NOT_READY with a
+// message containing "blocked by", which classify would call BLOCKED.
+#[test]
+fn coded_error_logs_its_structured_code() {
+    let project = tempfile::tempdir().unwrap();
+    let db = project.path().join("t.db");
+    let log = project.path().join("errors.log");
+    call_tool(
+        project.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "blocker"}),
+    );
+    call_tool(
+        project.path(),
+        &db,
+        &log,
+        "add_task",
+        serde_json::json!({"title": "blocked", "blocks": ["1"]}),
+    );
+    let err = call_tool(
+        project.path(),
+        &db,
+        &log,
+        "update_task",
+        serde_json::json!({"task_id": "2", "status": "in_progress"}),
+    );
+    assert!(err.contains("NOT_READY"), "{err}");
+
+    let records = Logger::with_path(&log).read(None, None, 10).unwrap();
+    assert_eq!(records.len(), 1, "one failed call is logged once");
+    assert_eq!(records[0].tool, "update_task");
+    assert_eq!(records[0].code, "NOT_READY");
+    assert!(
+        records[0].message.contains("blocked by"),
+        "message classification would have said BLOCKED: {}",
+        records[0].message
+    );
+}
+
+// 0.2.12 stage 2: protocol errors (McpError) keep the old message-classify
+// path, since they have no structuredContent.error.code.
+#[test]
+fn mcp_protocol_error_still_classifies_the_message() {
+    let project = tempfile::tempdir().unwrap();
+    let db = project.path().join("t.db");
+    let log = project.path().join("errors.log");
+    let response = call_tool_response(
+        project.path(),
+        &db,
+        &log,
+        "list_tasks",
+        serde_json::json!({"__unknown__": true}),
+    );
+    let message = response["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(message.starts_with("INVALID_PARAMS:"), "{response}");
+
+    let records = Logger::with_path(&log).read(None, None, 10).unwrap();
+    assert_eq!(records.len(), 1, "the protocol error is logged once");
+    assert_eq!(records[0].tool, "list_tasks");
+    assert_eq!(
+        records[0].code,
+        ErrorCode::classify(&message).as_str(),
+        "McpError must keep message classification: {message}"
+    );
+}
+
 // M10-10: a dry-run validation error is recorded.
 #[test]
 fn dry_run_validation_error_is_recorded() {

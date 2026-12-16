@@ -50,6 +50,9 @@ pub enum ErrorCode {
     AlreadyInProgress,
     ForceOnDone,
     ForceOnArchived,
+    Cycle,
+    CrossProject,
+    PlanTokenMismatch,
     Sql,
     Io,
     Panic,
@@ -71,6 +74,9 @@ impl ErrorCode {
             ErrorCode::AlreadyInProgress => "ALREADY_IN_PROGRESS",
             ErrorCode::ForceOnDone => "FORCE_ON_DONE",
             ErrorCode::ForceOnArchived => "FORCE_ON_ARCHIVED",
+            ErrorCode::Cycle => "CYCLE",
+            ErrorCode::CrossProject => "CROSS_PROJECT",
+            ErrorCode::PlanTokenMismatch => "PLAN_TOKEN_MISMATCH",
             ErrorCode::Sql => "SQL",
             ErrorCode::Io => "IO",
             ErrorCode::Panic => "PANIC",
@@ -93,12 +99,26 @@ impl ErrorCode {
             "ALREADY_IN_PROGRESS" => ErrorCode::AlreadyInProgress,
             "FORCE_ON_DONE" => ErrorCode::ForceOnDone,
             "FORCE_ON_ARCHIVED" => ErrorCode::ForceOnArchived,
+            "CYCLE" => ErrorCode::Cycle,
+            "CROSS_PROJECT" => ErrorCode::CrossProject,
+            "PLAN_TOKEN_MISMATCH" => ErrorCode::PlanTokenMismatch,
             "SQL" => ErrorCode::Sql,
             "IO" => ErrorCode::Io,
             "PANIC" => ErrorCode::Panic,
             "INTERNAL" => ErrorCode::Internal,
             _ => return None,
         })
+    }
+
+    /// Resolve the code to log for an MCP tool error: prefer the explicit
+    /// `structuredContent.error.code` when present (unknown codes become
+    /// `INTERNAL`, never guessed from the message), and fall back to message
+    /// classification only when no structured code is available.
+    pub fn from_structured_code(code: Option<&str>, message: &str) -> Self {
+        match code {
+            Some(code) => Self::parse(code).unwrap_or(Self::Internal),
+            None => Self::classify(message),
+        }
     }
 
     /// Best-effort classification of a human-readable error message.
@@ -1045,4 +1065,28 @@ pub fn replay(
         }
     }
     bail!("error: no response from replay")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_code_wins_and_unknown_is_internal() {
+        assert_eq!(
+            ErrorCode::from_structured_code(Some("NOT_READY"), "blocked by #1"),
+            ErrorCode::NotReady,
+            "an explicit structured code must not be overridden by the message"
+        );
+        assert_eq!(
+            ErrorCode::from_structured_code(Some("NO_SUCH_CODE"), "invalid"),
+            ErrorCode::Internal,
+            "an unknown structured code is INTERNAL, not guessed from the message"
+        );
+        assert_eq!(
+            ErrorCode::from_structured_code(None, "unknown status"),
+            ErrorCode::Validation,
+            "no structured code falls back to message classification"
+        );
+    }
 }

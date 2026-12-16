@@ -3463,8 +3463,14 @@ impl TodoServer {
                 while let Some(rest) = stripped.strip_prefix("error: ") {
                     stripped = rest;
                 }
+                let structured_code = res
+                    .structured_content
+                    .as_ref()
+                    .and_then(|content| content.get("error"))
+                    .and_then(|error| error.get("code"))
+                    .and_then(|code| code.as_str());
                 (
-                    crate::errors::ErrorCode::classify(&message),
+                    crate::errors::ErrorCode::from_structured_code(structured_code, &message),
                     stripped.to_string(),
                     extract_task_id(args),
                 )
