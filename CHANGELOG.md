@@ -4,17 +4,19 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.8] - 2026-12-16
 
 ### Fixed
 
-- **`plan_token` covers every request input.** The MCP token hashed only the
-  preview lines, so changing fields the preview does not print (add_task
-  status/description/blocks, add_note body of the same length, update_task
-  note, complete/archive `with_subtasks`, start `reason`, export `reflow`, ...)
-  still matched the token. The token now also hashes a canonical fingerprint of
-  the tool arguments. The CLI token covers the note body, the force reason and
-  add_subtask's `--force` the same way.
+- **`plan_token` covers every request input.** In 0.2.7 the MCP token hashed
+  only the preview lines, so changing fields the preview does not print
+  (add_task status/description/blocks, add_note body of the same length,
+  update_task note, complete/archive `with_subtasks`, start `reason`, export
+  `reflow`, ...) still matched the token. The token now also hashes a canonical
+  fingerprint of the tool arguments. The CLI token covers the note body, the
+  force reason and add_subtask's `--force` the same way. A field-level suite
+  asserts that changing each argument of each `dry_run` tool changes the
+  token, and the schema field list is pinned so a new argument fails the test.
 - **`update_task` `set_tags` actually applies.** `set_tags` alone was a silent
   no-op: `apply::commit`'s no-change guard did not count it as a side effect
   and the plan did not record a tag-set change. It is now a real diff line in
@@ -22,6 +24,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`archive_task` with `expected_version` honours `with_subtasks`.** The
   store's versioned status change hardcoded `with_subtasks = false`; it now
   takes the flag and archives descendants (the preview mentions them too).
+- **`add_task` / `add_subtask` dry-run validates the parent and blockers.** A
+  dry run previewed a missing, deleted, or merged parent/blocker (or a
+  self-block by the id the new task would get) while the write refused; both
+  now validate with the same codes (`NOT_FOUND` / `CROSS_PROJECT` /
+  `VALIDATION`) before the preview, and the write path returns structured codes
+  via `CodedError`. CLI `add_subtask --blocks` validates too.
+- **`sync_comments` error classification.** Plan failures (git diff, comment
+  scan/config) are `VALIDATION`; only store/IO failures at commit (locked,
+  corrupt, or unwritable DB) are `INTERNAL`. Covered by a test.
 
 ## [0.2.7] - 2026-12-16
 
