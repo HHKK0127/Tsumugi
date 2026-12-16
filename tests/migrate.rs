@@ -341,3 +341,143 @@ fn restore_failure_is_reported_and_db_kept() {
     assert_eq!(task_count(&db), 1);
     assert_eq!(integrity(&db), "ok");
 }
+
+fn seed_counts(db: &Path) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO projects(root, name, created_at, updated_at) VALUES('/p', 'p', 't', 't')",
+        [],
+    )
+    .unwrap();
+    let pid = conn.last_insert_rowid();
+    let rows: [(&str, &str, &str, Option<&str>); 5] = [
+        ("1", "live todo", "todo", None),
+        ("2", "live done", "done", None),
+        ("3", "archived", "archived", None),
+        ("4", "merged", "merged", None),
+        ("5", "deleted", "todo", Some("2026-01-01T00:00:00Z")),
+    ];
+    for (id, title, status, deleted_at) in rows {
+        conn.execute(
+            "INSERT INTO tasks(project_id, id, id_sort, title, status, deleted_at, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 't', 't')",
+            rusqlite::params![pid, id, id, title, status, deleted_at],
+        )
+        .unwrap();
+    }
+}
+
+// 0.2.9 #022: `restore --dry-run` prints the backup/current task breakdown
+// (live / archived / deleted) and writes nothing.
+#[test]
+fn restore_dry_run_reports_counts_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    build_versioned(&db, 7, false);
+    seed_counts(&db);
+    let bak = dir.path().join("bak.db");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!("VACUUM INTO '{}'", bak.display()))
+        .unwrap();
+
+    // Change the current db after the backup: one more live task.
+    {
+        let conn = Connection::open(&db).unwrap();
+        let pid: i64 = conn
+            .query_row("SELECT id FROM projects LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO tasks(project_id, id, id_sort, title, status, created_at, updated_at)
+             VALUES(?1, '6', '6', 'added later', 'todo', 't', 't')",
+            rusqlite::params![pid],
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&db).unwrap();
+    let out = run(&["restore", bak.to_str().unwrap(), "--dry-run"], &db, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("dry-run: would restore"), "{stdout}");
+    assert!(
+        stdout.contains("backup:  5 task(s): live 2, archived 2, deleted 1 (schema v7)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("current: 6 task(s): live 3, archived 2, deleted 1 (schema v7)"),
+        "{stdout}"
+    );
+    assert_eq!(task_count(&db), 6, "the database must be untouched");
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "db bytes must be unchanged"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with("pre-restore-"))
+        .collect();
+    assert!(leftovers.is_empty(), "no pre-restore file: {leftovers:?}");
+}
+
+// A missing backup file is refused (and restore never replaces the db with an
+// empty database); a corrupt/newer backup is refused by the dry run too.
+#[test]
+fn restore_dry_run_validates_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    build_versioned(&db, 7, true);
+
+    let missing = dir.path().join("missing.db");
+    for args in [
+        vec!["restore", missing.to_str().unwrap(), "--dry-run"],
+        vec!["restore", missing.to_str().unwrap()],
+    ] {
+        let out = run(&args, &db, &[]);
+        assert!(!out.status.success(), "{args:?} must fail");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("backup not found"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(task_count(&db), 1, "db must be kept");
+        assert!(db.is_file(), "db must still exist");
+    }
+
+    let corrupt = dir.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"this is not a sqlite database").unwrap();
+    let out = run(
+        &["restore", corrupt.to_str().unwrap(), "--dry-run"],
+        &db,
+        &[],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("integrity check failed"));
+
+    let newer = dir.path().join("newer.db");
+    {
+        let conn = Connection::open(&newer).unwrap();
+        conn.execute_batch("CREATE TABLE t(x)").unwrap();
+        conn.pragma_update(None, "user_version", 999i64).unwrap();
+    }
+    let refused = run(&["restore", newer.to_str().unwrap(), "--dry-run"], &db, &[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("pass --force"));
+    let forced = run(
+        &["restore", newer.to_str().unwrap(), "--force", "--dry-run"],
+        &db,
+        &[],
+    );
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(task_count(&db), 1, "dry-run still writes nothing");
+}

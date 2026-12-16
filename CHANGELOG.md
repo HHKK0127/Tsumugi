@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`restore --dry-run`.** The DB-level `restore <FILE>` now accepts
+  `--dry-run`: it runs the read-only checks (existence, `integrity_check`,
+  schema version / `--force`) and prints the task breakdown — live / archived /
+  deleted — for both the backup and the current database, without writing
+  anything or taking the server lock.
+
+### Fixed
+
+- **`restore` refuses a missing backup file.** Opening the path with SQLite
+  created a 0-byte file, passed `integrity_check`, and replaced the database
+  with an empty one. It now fails with `backup not found`; a corrupt file also
+  reports `backup integrity check failed`.
+
 ## [0.2.8] - 2026-12-16
 
 ### Fixed

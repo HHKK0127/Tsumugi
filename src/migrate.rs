@@ -5,11 +5,12 @@
 //! applying anything we take a verified `VACUUM INTO` snapshot; if a version
 //! fails, the snapshot is copied back over the database.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::migrations;
 
@@ -464,10 +465,20 @@ pub fn list_backups(db_path: &Path) -> Result<Vec<BackupInfo>> {
     Ok(out)
 }
 
-/// Restore the database from *file*.
-pub fn restore(db_path: &Path, file: &Path, force: bool) -> Result<PathBuf> {
-    let conn = Connection::open(file).map_err(|e| anyhow!("cannot open backup: {e}"))?;
-    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+/// Open *file* as a backup and run the read-only restore checks (existence,
+/// integrity, schema version). Read-only, so it never creates a missing file.
+fn check_backup(file: &Path, force: bool) -> Result<Connection> {
+    if !file.is_file() {
+        bail!("backup not found: {}", file.display());
+    }
+    let conn = Connection::open_with_flags(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| anyhow!("cannot open backup: {e}"))?;
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| anyhow!("backup integrity check failed: {}: {e}", file.display()))?;
     if integrity != "ok" {
         bail!("backup integrity check failed: {}", file.display());
     }
@@ -478,7 +489,103 @@ pub fn restore(db_path: &Path, file: &Path, force: bool) -> Result<PathBuf> {
             migrations::SCHEMA_VERSION
         );
     }
+    Ok(conn)
+}
+
+/// Restore the database from *file*.
+pub fn restore(db_path: &Path, file: &Path, force: bool) -> Result<PathBuf> {
+    let conn = check_backup(file, force)?;
     drop(conn);
     let _lock = MigrateLock::acquire(db_path)?;
     restore_from(db_path, file)
+}
+
+/// Task counts in one database file (for the restore preview).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DbSummary {
+    pub schema_version: u32,
+    pub total: usize,
+    /// Not deleted and not archived/merged.
+    pub live: usize,
+    /// Not deleted, status `archived` or `merged`.
+    pub archived: usize,
+    /// `deleted_at IS NOT NULL`.
+    pub deleted: usize,
+}
+
+/// The read-only preview of a restore: counts in the backup and in the database
+/// that would be replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePreview {
+    pub backup: DbSummary,
+    pub current: Option<DbSummary>,
+}
+
+fn summarize_conn(conn: &Connection) -> Result<DbSummary> {
+    let schema_version = migrations::user_version(conn)?;
+    let has_tasks: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_tasks {
+        return Ok(DbSummary {
+            schema_version,
+            ..Default::default()
+        });
+    }
+    let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+    let columns: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))?;
+    let deleted: i64 = if columns.contains("deleted_at") {
+        conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE deleted_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    let archived: i64 = if columns.contains("status") {
+        let guard = if columns.contains("deleted_at") {
+            "deleted_at IS NULL AND status IN ('archived','merged')"
+        } else {
+            "status IN ('archived','merged')"
+        };
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM tasks WHERE {guard}"),
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    let live = (total - deleted - archived).max(0);
+    Ok(DbSummary {
+        schema_version,
+        total: total.max(0) as usize,
+        live: live as usize,
+        archived: archived.max(0) as usize,
+        deleted: deleted.max(0) as usize,
+    })
+}
+
+/// Validate *file* as a restore source and summarize the task counts in it and
+/// in the current database, without writing anything.
+pub fn restore_preview(db_path: &Path, file: &Path, force: bool) -> Result<RestorePreview> {
+    let backup_conn = check_backup(file, force)?;
+    let backup = summarize_conn(&backup_conn)?;
+    let current = if db_path.is_file() {
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| anyhow!("cannot open current database: {e}"))?;
+        Some(summarize_conn(&conn)?)
+    } else {
+        None
+    };
+    Ok(RestorePreview { backup, current })
 }

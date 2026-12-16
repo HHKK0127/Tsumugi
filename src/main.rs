@@ -424,6 +424,9 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         force: bool,
+        /// Show what would be restored (task counts) without writing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Read (or clear) the persistent error log.
     #[command(name = "errors")]
@@ -1950,8 +1953,36 @@ fn run_command(
                 outln!("wrote {}", path.display());
             }
         }
-        Command::Restore { file, force } => {
+        Command::Restore {
+            file,
+            force,
+            dry_run,
+        } => {
             let db = db_path.unwrap_or_else(config::db_path);
+            if dry_run {
+                let preview = tsumugi::migrate::restore_preview(&db, &file, force)?;
+                let describe = |summary: &tsumugi::migrate::DbSummary| {
+                    format!(
+                        "{} task(s): live {}, archived {}, deleted {} (schema v{})",
+                        summary.total,
+                        summary.live,
+                        summary.archived,
+                        summary.deleted,
+                        summary.schema_version
+                    )
+                };
+                outln!(
+                    "dry-run: would restore {} over {}",
+                    file.display(),
+                    db.display()
+                );
+                outln!("backup:  {}", describe(&preview.backup));
+                match &preview.current {
+                    Some(current) => outln!("current: {}", describe(current)),
+                    None => outln!("current: (missing)"),
+                }
+                return Ok(());
+            }
             let _guard = tsumugi::migrate::lock_for_write(&db, force)?;
             let pre = tsumugi::migrate::restore(&db, &file, force)?;
             outln!(
