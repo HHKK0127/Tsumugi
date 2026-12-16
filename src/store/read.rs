@@ -43,18 +43,30 @@ impl Store {
         let open: Vec<String> = OPEN_STATUSES.iter().map(|s| s.to_string()).collect();
         let tree = self.list_tasks(project_id, Some(&open), None, false, None, false)?;
         let mut flat = flatten(tree);
-        flat.sort_by(|a, b| {
-            let pa = Priority::parse(&a.priority).map(|p| p.rank()).unwrap_or(9);
-            let pb = Priority::parse(&b.priority).map(|p| p.rank()).unwrap_or(9);
-            pa.cmp(&pb)
-                .then_with(|| {
-                    a.due
-                        .clone()
-                        .unwrap_or_else(|| "9999".into())
-                        .cmp(&b.due.clone().unwrap_or_else(|| "9999".into()))
-                })
-                .then_with(|| a.id_sort.cmp(&b.id_sort))
-        });
+        sort_active(&mut flat);
+        Ok(flat)
+    }
+
+    /// `get_active_tasks --ready-only`: open tasks with no open effective
+    /// blocker, selected by one query that reuses `effective_cte` (the
+    /// previous implementation queried `unresolved_blockers` once per task).
+    pub(crate) fn get_active_tasks_ready(&self, project_id: i64) -> Result<Vec<Task>> {
+        let conn = self.lock();
+        let sql = format!(
+            "{}
+             SELECT {COLUMNS} FROM tasks
+              WHERE project_id = ?1 AND deleted_at IS NULL
+                AND status IN ('todo','in_progress','blocked')
+                AND NOT EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = tasks.id)
+              ORDER BY position, id_sort",
+            effective_cte(crate::closure::RECOMPUTE_MAX_DEPTH)
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut flat = stmt
+            .query_map(params![project_id], task_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        populate_tags_notes(&conn, project_id, &mut flat)?;
+        sort_active(&mut flat);
         Ok(flat)
     }
 
@@ -317,6 +329,50 @@ impl Store {
         Ok(rows)
     }
 
+    /// Ancestor tasks of all *body_ids* in one query (anc CTE). Body ids are
+    /// excluded; each ancestor appears once and carries tags/notes. Used by
+    /// `ready --include-parents` (previously one query per body task and one
+    /// `get_task` per ancestor).
+    pub(crate) fn ancestor_tasks(&self, project_id: i64, body_ids: &[String]) -> Result<Vec<Task>> {
+        if body_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock();
+        let depth = crate::closure::RECOMPUTE_MAX_DEPTH;
+        let placeholders = (0..body_ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "WITH RECURSIVE anc(task_id, ancestor_id, depth) AS (
+                 SELECT id, parent_id, 0 FROM tasks
+                  WHERE project_id = ?1 AND id IN ({placeholders})
+                 UNION
+                 SELECT a.task_id, t.parent_id, a.depth + 1
+                   FROM anc a
+                   JOIN tasks t ON t.project_id = ?1 AND t.id = a.ancestor_id
+                  WHERE a.depth < {depth} AND t.parent_id IS NOT NULL
+             )
+             SELECT {COLUMNS} FROM tasks
+              WHERE project_id = ?1
+                AND id IN (SELECT ancestor_id FROM anc WHERE ancestor_id IS NOT NULL)
+                AND id NOT IN ({placeholders})
+              ORDER BY id_sort, id"
+        );
+        let pid = project_id;
+        let mut refs: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(body_ids.len() + 1);
+        refs.push(&pid);
+        for id in body_ids {
+            refs.push(id);
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let mut tasks = stmt
+            .query_map(refs.as_slice(), task_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        populate_tags_notes(&conn, project_id, &mut tasks)?;
+        Ok(tasks)
+    }
+
     /// `EXPLAIN QUERY PLAN` for the ready query (used to prove there is no
     /// per-row correlated subquery and that the defer index is used).
     pub fn ready_query_plan(&self, project_id: i64) -> Result<Vec<String>> {
@@ -528,6 +584,112 @@ impl Store {
             tags,
         })
     }
+}
+
+fn sort_active(tasks: &mut [Task]) {
+    tasks.sort_by(|a, b| {
+        let pa = Priority::parse(&a.priority).map(|p| p.rank()).unwrap_or(9);
+        let pb = Priority::parse(&b.priority).map(|p| p.rank()).unwrap_or(9);
+        pa.cmp(&pb)
+            .then_with(|| {
+                a.due
+                    .clone()
+                    .unwrap_or_else(|| "9999".into())
+                    .cmp(&b.due.clone().unwrap_or_else(|| "9999".into()))
+            })
+            .then_with(|| a.id_sort.cmp(&b.id_sort))
+    });
+}
+
+fn fetch_tags_many(
+    conn: &Connection,
+    project_id: i64,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<String>>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let placeholders = (0..ids.len())
+        .map(|i| format!("?{}", i + 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT task_id, tag FROM tags
+          WHERE project_id = ?1 AND task_id IN ({placeholders})
+          ORDER BY task_id, tag"
+    );
+    let pid = project_id;
+    let mut refs: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+    refs.push(&pid);
+    for id in ids {
+        refs.push(id);
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(refs.as_slice(), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (task_id, tag) = row?;
+        out.entry(task_id).or_default().push(tag);
+    }
+    Ok(out)
+}
+
+fn fetch_notes_many(
+    conn: &Connection,
+    project_id: i64,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Note>>> {
+    let mut out: HashMap<String, Vec<Note>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let placeholders = (0..ids.len())
+        .map(|i| format!("?{}", i + 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT task_id, body, created_at FROM notes
+          WHERE project_id = ?1 AND task_id IN ({placeholders})
+          ORDER BY task_id, id"
+    );
+    let pid = project_id;
+    let mut refs: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+    refs.push(&pid);
+    for id in ids {
+        refs.push(id);
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(refs.as_slice(), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            Note {
+                body: r.get(1)?,
+                created_at: r.get(2)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (task_id, note) = row?;
+        out.entry(task_id).or_default().push(note);
+    }
+    Ok(out)
+}
+
+fn populate_tags_notes(conn: &Connection, project_id: i64, tasks: &mut [Task]) -> Result<()> {
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let mut tags = fetch_tags_many(conn, project_id, &ids)?;
+    let mut notes = fetch_notes_many(conn, project_id, &ids)?;
+    for task in tasks {
+        if let Some(found) = tags.remove(&task.id) {
+            task.tags = found;
+        }
+        if let Some(found) = notes.remove(&task.id) {
+            task.notes = found;
+        }
+    }
+    Ok(())
 }
 
 /// Numeric priority rank (matches the ready ORDER BY).

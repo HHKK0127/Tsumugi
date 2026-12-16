@@ -326,21 +326,13 @@ impl TodoServer {
         Parameters(args): Parameters<ActiveTasksArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let mut tasks = self.store.get_active_tasks(project_id).map_err(internal)?;
-        if args.ready_only {
-            let mut ready = Vec::new();
-            for task in tasks {
-                if self
-                    .store
-                    .unresolved_blockers(project_id, &task.id)
-                    .map_err(internal)?
-                    .is_empty()
-                {
-                    ready.push(task);
-                }
-            }
-            tasks = ready;
-        }
+        let tasks = if args.ready_only {
+            self.store
+                .get_active_tasks_ready(project_id)
+                .map_err(internal)?
+        } else {
+            self.store.get_active_tasks(project_id).map_err(internal)?
+        };
         if tasks.is_empty() {
             return text_result(format!("No open tasks in `{root}`."));
         }
@@ -692,26 +684,11 @@ impl TodoServer {
         // and sorted by id_sort. Ancestors are emitted even if blocked.
         let mut context: Vec<crate::models::Task> = Vec::new();
         if args.include_parents {
-            use std::collections::HashSet;
-            let body_ids: HashSet<&str> = body.iter().map(|r| r.task.id.as_str()).collect();
-            let mut seen: HashSet<String> = HashSet::new();
-            let mut ids: Vec<String> = Vec::new();
-            for row in &body {
-                for aid in self
-                    .store
-                    .ancestor_ids(project_id, &row.task.id)
-                    .map_err(internal)?
-                {
-                    if !body_ids.contains(aid.as_str()) && seen.insert(aid.clone()) {
-                        ids.push(aid);
-                    }
-                }
-            }
-            for id in ids {
-                if let Some(task) = self.store.get_task(project_id, &id).map_err(internal)? {
-                    context.push(task);
-                }
-            }
+            let body_ids: Vec<String> = body.iter().map(|r| r.task.id.clone()).collect();
+            context = self
+                .store
+                .ancestor_tasks(project_id, &body_ids)
+                .map_err(internal)?;
             context.sort_by(|a, b| a.id_sort.cmp(&b.id_sort).then_with(|| a.id.cmp(&b.id)));
         }
         let context_count = context.len();
