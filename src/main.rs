@@ -104,6 +104,9 @@ enum Command {
         /// `--dry-run` you reviewed (otherwise PLAN_TOKEN_MISMATCH, exit 2).
         #[arg(long = "plan-token")]
         plan_token: Option<String>,
+        /// Confirm applying --replace without a plan token (no effect without --replace).
+        #[arg(long)]
+        yes: bool,
     },
     /// List candidate duplicate task pairs (archived included by default).
     #[command(name = "duplicates")]
@@ -842,8 +845,16 @@ fn run_command(
             replace,
             dry_run,
             plan_token: expected_token,
+            yes,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            if replace && !dry_run && expected_token.is_none() && !yes {
+                eprintln!(
+                    "error: VALIDATION: {}",
+                    tsumugi::export::REPLACE_CONFIRM_MESSAGE
+                );
+                std::process::exit(2);
+            }
             let validation_error = |err: &anyhow::Error| -> String {
                 let mut text = err.to_string();
                 while let Some(rest) = text.strip_prefix("error: ") {

@@ -235,3 +235,98 @@ fn import_markdown_cli_rejects_bad_files() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("VALIDATION"), "{stderr}");
 }
+
+// 0.2.12 stage 1: applying --replace requires either --plan-token or --yes;
+// --dry-run stays exempt, and --yes alone succeeds.
+#[test]
+fn import_markdown_cli_replace_requires_token_or_yes() {
+    let (dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .add_task(
+                pid,
+                "old task",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let file = dir.path().join("in.md");
+    std::fs::write(&file, DOC_NO_NOTES).unwrap();
+    let path = file.to_str().unwrap();
+
+    // Neither --plan-token nor --yes: VALIDATION, zero writes.
+    let (_out, stderr, code) = run(&root, &db, &["import_markdown", path, "--replace"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("VALIDATION"), "{stderr}");
+    assert!(stderr.contains("--dry-run"), "{stderr}");
+    assert!(stderr.contains("--plan-token"), "{stderr}");
+    assert!(stderr.contains("--yes"), "{stderr}");
+    assert!(stderr.contains("--yes を付けてください"), "{stderr}");
+    assert_eq!(task_count(&db, &root), 1, "refusal must not write");
+
+    // --dry-run alone (with --replace) succeeds and does not write.
+    let (stdout, stderr, code) = run(
+        &root,
+        &db,
+        &["import_markdown", path, "--replace", "--dry-run"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("would delete 1 existing task(s)"),
+        "{stdout}"
+    );
+    let token = token_of(&stdout);
+    assert_eq!(task_count(&db, &root), 1, "dry-run must not write");
+
+    // --plan-token path still works as before.
+    let (stdout, stderr, code) = run(
+        &root,
+        &db,
+        &["import_markdown", path, "--replace", "--plan-token", &token],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("replaced 1 task(s)"), "{stdout}");
+    assert_eq!(task_count(&db, &root), 1);
+
+    // Re-seed an old task, then --yes alone succeeds without a token.
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .add_task(
+                pid,
+                "old task 2",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let (stdout, stderr, code) = run(&root, &db, &["import_markdown", path, "--replace", "--yes"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("replaced 2 task(s)"), "{stdout}");
+    assert!(stdout.contains("imported 1 task(s)"), "{stdout}");
+    let store = Store::new(db::connect(&db).unwrap());
+    let pid = store.ensure_project(&root, None).unwrap();
+    let tasks = store
+        .list_tasks(pid, None, None, true, None, false)
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "imported task");
+}

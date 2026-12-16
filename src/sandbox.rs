@@ -649,7 +649,7 @@ pub fn scenarios() -> Vec<Scenario> {
                     .expect_contains("sandbox-export"),
                 Step::tool(
                     "import_markdown",
-                    json!({ "path": "docs/todo.md", "replace": true }),
+                    json!({ "path": "docs/todo.md", "replace": true, "yes": true }),
                 ),
                 Step::read("list_tasks", json!({})),
             ],

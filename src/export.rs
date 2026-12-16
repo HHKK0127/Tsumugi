@@ -363,6 +363,10 @@ fn flatten(tasks: Vec<Task>, out: &mut Vec<Task>) {
 // ---------------------------------------------------------------------- //
 // import (bootstrap only)
 // ---------------------------------------------------------------------- //
+/// Validation message shared by the CLI and MCP when `--replace` is applied
+/// without either a reviewed `plan_token` or an explicit `--yes`.
+pub const REPLACE_CONFIRM_MESSAGE: &str = "import_markdown --replace requires --plan-token or --yes: --dry-run で件数を確認し、--plan-token を付けて再実行するか、--yes を付けてください";
+
 /// What a dry-run import would do (read-only; no writes).
 #[derive(Debug, Clone)]
 pub struct ImportPreview {

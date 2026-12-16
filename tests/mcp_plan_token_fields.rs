@@ -153,7 +153,15 @@ fn token_of(result: &Value) -> String {
 /// The fields declared in this test: transport/presentation fields (not part
 /// of the request fingerprint) are common to several tools; every other field
 /// needs a variant pair below.
-const TRANSPORT: &[&str] = &["dry_run", "plan_token", "project", "apply", "json", "quiet"];
+const TRANSPORT: &[&str] = &[
+    "dry_run",
+    "plan_token",
+    "project",
+    "apply",
+    "json",
+    "quiet",
+    "yes",
+];
 
 /// Every field of every `dry_run` tool (from `tools/list`).
 const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
@@ -275,6 +283,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "plan_token",
             "project",
             "replace",
+            "yes",
         ],
     ),
     (

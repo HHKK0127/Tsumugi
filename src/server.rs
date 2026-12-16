@@ -752,6 +752,9 @@ struct ImportMarkdownArgs {
     /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
     #[serde(default)]
     plan_token: Option<String>,
+    /// Confirm applying `replace` without a plan token (no effect without `replace`).
+    #[serde(default)]
+    yes: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -2755,6 +2758,14 @@ impl TodoServer {
         Parameters(args): Parameters<ImportMarkdownArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        if args.replace && !args.dry_run && args.plan_token.is_none() && !args.yes {
+            return error_result_details(
+                "VALIDATION",
+                crate::export::REPLACE_CONFIRM_MESSAGE,
+                None,
+                json!({}),
+            );
+        }
         let fingerprint = args_fingerprint(&args);
         if args.dry_run || args.plan_token.is_some() {
             let preview = match crate::export::preview_import(
@@ -3604,7 +3615,15 @@ fn text_result_with(
 fn args_fingerprint<T: serde::Serialize>(args: &T) -> String {
     let mut value = serde_json::to_value(args).unwrap_or(serde_json::Value::Null);
     if let Some(map) = value.as_object_mut() {
-        for key in ["dry_run", "apply", "plan_token", "project", "json", "quiet"] {
+        for key in [
+            "dry_run",
+            "apply",
+            "plan_token",
+            "project",
+            "json",
+            "quiet",
+            "yes",
+        ] {
             map.remove(key);
         }
     }

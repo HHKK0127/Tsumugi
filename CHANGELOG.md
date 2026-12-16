@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`import_markdown --replace` requires confirmation.** Applying `replace`
+  now requires either `plan_token` (from a reviewed `dry_run`) or explicit
+  `yes` (`--yes` on the CLI); with neither it stops with `VALIDATION` and
+  writes nothing. `--dry-run` remains exempt and the `plan_token` mismatch
+  path is unchanged. Applies to both the CLI and MCP tool.
 - **`import_markdown --replace` writes an `action=replace` boundary marker.**
   The row is project-level and records `new_value = deleted=N imported=M`;
   `activity --task <id>` and `show` include only the newest `replace` marker

@@ -166,8 +166,10 @@ tsumugi list --ready --tag esm
 tsumugi add_task "タイトル" --priority high --tag esm --json
 tsumugi add_note 18 "本文" --json
 
-# Markdown を取り込む（空のプロジェクト前提。--replace はこのプロジェクト内のタスクを全削除してから取り込む。--dry-run は削除/取り込み件数と plan_token を出す）
+# Markdown を取り込む（空のプロジェクト前提。--replace はこのプロジェクト内のタスクを全削除してから取り込む。
+# 適用には --plan-token か --yes が必要。--dry-run は削除/取り込み件数と plan_token を出す）
 tsumugi import_markdown docs/todo.md --dry-run
+tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
@@ -175,7 +177,7 @@ tsumugi import_markdown docs/todo.md --dry-run
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
-- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` は**このプロジェクト内の全行（サブタスク・ゴミ箱の `deleted_at` 行・`merged` 行を含む）を物理削除**してから取り込みます。ゴミ箱から戻したいものがあるなら `--replace` の前に `restore_task` で戻してください。他プロジェクトには影響しません。削除に伴い notes / tags / sources / blockers / aliases は CASCADE で消え、これらは復元できません。`activity_log` の既存行は残ります（削除したタスクの `task_id` を指す行は参照先を失ったまま、または同じ id で再取り込みされたタスクに紐づいたまま残る。`ACTIVITY_ORPHAN_PROJECT` はプロジェクト欠落のみ検査）。`--replace` は `action=replace` の行を残します。それより前の履歴は、同じ id の別タスクのものです（id は再利用されるため）。この行の `new_value` は `deleted=<削除件数> imported=<取り込み件数>` です。プロジェクト全体の `activity` には全件の `replace` 行が残り、`activity --task <id>` と `show` の activity には最新の `replace` 行だけが現れます。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
+- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` を適用するには `--plan-token` か `--yes` のどちらかが必須です（`--dry-run` は不要）。どちらも無ければ `VALIDATION` で止まり何も書きません。`--replace` は**このプロジェクト内の全行（サブタスク・ゴミ箱の `deleted_at` 行・`merged` 行を含む）を物理削除**してから取り込みます。ゴミ箱から戻したいものがあるなら `--replace` の前に `restore_task` で戻してください。他プロジェクトには影響しません。削除に伴い notes / tags / sources / blockers / aliases は CASCADE で消え、これらは復元できません。`activity_log` の既存行は残ります（削除したタスクの `task_id` を指す行は参照先を失ったまま、または同じ id で再取り込みされたタスクに紐づいたまま残る。`ACTIVITY_ORPHAN_PROJECT` はプロジェクト欠落のみ検査）。`--replace` は `action=replace` の行を残します。それより前の履歴は、同じ id の別タスクのものです（id は再利用されるため）。この行の `new_value` は `deleted=<削除件数> imported=<取り込み件数>` です。プロジェクト全体の `activity` には全件の `replace` 行が残り、`activity --task <id>` と `show` の activity には最新の `replace` 行だけが現れます。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
@@ -370,8 +372,10 @@ tsumugi list --ready --tag esm
 tsumugi add_task "title" --priority high --tag esm --json
 tsumugi add_note 18 "body" --json
 
-# Import Markdown (empty project; --replace deletes this project's tasks first; --dry-run prints delete/import counts and plan_token)
+# Import Markdown (empty project; --replace deletes this project's tasks first;
+# applying it requires --plan-token or --yes; --dry-run prints delete/import counts and plan_token)
 tsumugi import_markdown docs/todo.md --dry-run
+tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
 ```
 
 - `list` defaults to JSON and includes an `etag`; pass `--etag <prev>` and an
@@ -399,7 +403,9 @@ tsumugi import_markdown docs/todo.md --dry-run
   recommended); `defer_until` must be strict UTC `YYYY-MM-DDTHH:MM:SSZ` and is
   rejected with `INVALID_TIMESTAMP`.
 - `import_markdown <PATH>` mirrors the MCP tool (format 1/2). It expects an
-  empty project unless `--replace` is given. `--replace` **physically deletes
+  empty project unless `--replace` is given. Applying `--replace` requires
+  either `--plan-token` or `--yes` (`--dry-run` is exempt); with neither it
+  stops with `VALIDATION` and writes nothing. `--replace` **physically deletes
   every row in this project** (subtasks, trash rows with `deleted_at`, and
   `merged` rows) before importing. If you have anything to recover from the
   trash, run `restore_task` before `--replace`. Other projects are unaffected.
