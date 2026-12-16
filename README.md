@@ -175,11 +175,11 @@ tsumugi import_markdown docs/todo.md --dry-run
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
-- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` は**このプロジェクト内のタスクを全削除してから**取り込みます（サブタスクや論理削除済みの行も含む。他プロジェクトには影響しません）。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
+- `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` は**このプロジェクト内の全行（サブタスク・ゴミ箱の `deleted_at` 行・`merged` 行を含む）を物理削除**してから取り込みます。ゴミ箱から戻したいものがあるなら `--replace` の前に `restore_task` で戻してください。他プロジェクトには影響しません。削除に伴い notes / tags / sources / blockers / aliases は CASCADE で消え、`activity_log` の既存行は残ります（削除したタスクの `task_id` を指す行は参照先を失ったまま、または同じ id で再取り込みされたタスクに紐づいたまま残る。`ACTIVITY_ORPHAN_PROJECT` はプロジェクト欠落のみ検査）。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
-- `duplicates` は1組ごとに `score` / `title_sim` / `body_sim` / `bonus` を出します。本文（description + notes）がある場合は `title_sim * sqrt(body_sim)`、無い場合は `title_sim` に、file/tag ボーナス `bonus`（同一ファイル +0.10、タグ重複 +0.05）を足して 0..1 に丸めた値が `score` です（`score = min(1, … + bonus)`、`body_sim=-` は本文なし）。閾値（既定 0.50）は `score` に掛かります。本文が書き換わった本物の重複は合成で抑制されるので、`--min-score <0..1>` を明示指定して救済できます（MCP は `threshold`）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
+- `duplicates` は1組ごとに `score` / `title_sim` / `body_sim` / `bonus` を出します。本文（description + notes）がある場合は `title_sim * sqrt(body_sim)`、無い場合は `title_sim` に、file/tag ボーナス `bonus`（同一ファイル +0.10、タグ重複 +0.05）を足して 0..1 に丸めた値が `score` です（`score = min(1, … + bonus)`、`body_sim=-` は本文なし）。本文の無いタスク同士では `title_sim` のみで判定されます。閾値（既定 0.50）は `score` に掛かります。本文が書き換わった本物の重複は合成で抑制されるので、`--min-score <0..1>` を明示指定して救済できます（MCP は `threshold`）。結果は目安として扱い、対象範囲（vNNN 束など）が同じかを確認してから統合してください。
 - 保存済み view のクエリは空白区切りの `key:value` を AND で評価します（キー: `status` / `tag` / `priority` / `ready` / `blocked`。`status` / `tag` / `priority` はカンマ区切り可）。`blocked` は status の一種で、ブロック中のタスクは status が `blocked` になるため `status:todo blocked:true` は空になります。`blocked:true` 単独か `status:todo,blocked` を使ってください。`ready:true`（todo かつ未ブロック・未延期）と `blocked:true` はほぼ補集合です。
 
 ### IDの書き方
@@ -399,13 +399,18 @@ tsumugi import_markdown docs/todo.md --dry-run
   recommended); `defer_until` must be strict UTC `YYYY-MM-DDTHH:MM:SSZ` and is
   rejected with `INVALID_TIMESTAMP`.
 - `import_markdown <PATH>` mirrors the MCP tool (format 1/2). It expects an
-  empty project unless `--replace` is given. `--replace` **deletes all tasks in
-  this project** (including subtasks and soft-deleted rows) before importing;
-  other projects are unaffected. Markdown
-  cannot restore notes, activity, blockers, or merge history, so a file with
-  note lines (`> `) is refused unless `--allow-lossy` is passed (the notes are
-  then dropped). `--dry-run` prints the delete count (with `--replace`), the
-  import count, and a `plan_token`.
+  empty project unless `--replace` is given. `--replace` **physically deletes
+  every row in this project** (subtasks, trash rows with `deleted_at`, and
+  `merged` rows) before importing. If you have anything to recover from the
+  trash, run `restore_task` before `--replace`. Other projects are unaffected.
+  The delete cascades to notes, tags, sources, blockers, and aliases, while
+  existing `activity_log` rows are preserved (rows pointing at deleted tasks
+  keep their `task_id` with no target, or attach to a newly imported task that
+  reuses the same id; `ACTIVITY_ORPHAN_PROJECT` only checks missing projects).
+  Markdown cannot restore notes, activity, blockers, or merge history, so a
+  file with note lines (`> `) is refused unless `--allow-lossy` is passed (the
+  notes are then dropped). `--dry-run` prints the delete count (with
+  `--replace`), the import count, and a `plan_token`.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
   status filter, and `--ready` stacks on top. `--max-title N` (default 120,
@@ -422,8 +427,9 @@ tsumugi import_markdown docs/todo.md --dry-run
   With a body (description + notes) on both sides the base is `title_sim *
   sqrt(body_sim)`, otherwise `title_sim` alone; adding `bonus` (shared file
   +0.10, overlapping tags +0.05) and clamping to 0..1 gives `score` (`score =
-  min(1, ... + bonus)`; `body_sim=-` means no body). The threshold (default
-  0.50) applies to `score`. A rewritten body can suppress a real duplicate, so
+  min(1, ... + bonus)`; `body_sim=-` means no body). Tasks without bodies are
+  scored by `title_sim` alone. The threshold (default 0.50) applies to
+  `score`. A rewritten body can suppress a real duplicate, so
   pass `--min-score <0..1>` explicitly to rescue it (MCP: `threshold`). Treat
   results as a hint and check that the scope (e.g. a vNNN bundle) matches
   before merging.

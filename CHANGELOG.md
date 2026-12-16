@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **README documents `--replace` deletion scope and history.** `--replace`
+  physically deletes every row in the project (subtasks, trash `deleted_at`
+  rows, and `merged` rows); run `restore_task` before `--replace` to recover
+  anything from the trash. notes/tags/sources/blockers/aliases cascade,
+  `activity_log` rows are preserved (dangling `task_id` rows are not reported
+  by `ACTIVITY_ORPHAN_PROJECT`), and bodyless duplicate comparisons use
+  `title_sim` alone.
+
 ## [0.2.11] - 2026-12-16
 
 ### Fixed
