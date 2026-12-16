@@ -28,6 +28,9 @@ impl Default for SimConfig {
 #[derive(Debug, Clone, Default)]
 pub struct SimInput {
     pub title: String,
+    /// Description + notes (used to corroborate a title match when both sides
+    /// have a body; empty bodies fall back to not penalising).
+    pub body: String,
     pub files: HashSet<String>,
     pub tags: HashSet<String>,
 }
@@ -111,10 +114,18 @@ fn jaccard(a: &HashSet<u32>, b: &HashSet<u32>) -> f64 {
 /// scores identical titles at only `0.7` and rewards *more* dissimilar titles.
 /// We use the term as a similarity so identical titles score `1.0`.
 pub fn similarity(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> f64 {
-    let na = normalize(&a.title);
-    let nb = normalize(&b.title);
-    let jac = jaccard(&bigrams(&na), &bigrams(&nb));
-    let lev = strsim::normalized_levenshtein(&na, &nb);
+    let title_score = text_similarity(&a.title, &b.title);
+    // When both tasks have a body, the title match must be corroborated by the
+    // body: a shared template title with unrelated bodies is not a duplicate.
+    // Geometric combination (`title * sqrt(body)`) keeps a near-identical title
+    // at full weight when the body matches, while an unrelated body drags an
+    // otherwise-high title score well below the suggest threshold. If either
+    // side has no body, the title score stands on its own.
+    let body_factor = if a.body.trim().is_empty() || b.body.trim().is_empty() {
+        1.0
+    } else {
+        text_similarity(&a.body, &b.body).sqrt()
+    };
     let same_file = if a.files.is_disjoint(&b.files) {
         0.0
     } else {
@@ -125,7 +136,15 @@ pub fn similarity(a: &SimInput, b: &SimInput, _cfg: &SimConfig) -> f64 {
     } else {
         0.05
     };
-    (0.7 * jac + 0.3 * lev + same_file + tag_overlap).clamp(0.0, 1.0)
+    (title_score * body_factor + same_file + tag_overlap).clamp(0.0, 1.0)
+}
+
+fn text_similarity(a: &str, b: &str) -> f64 {
+    let na = normalize(a);
+    let nb = normalize(b);
+    let jac = jaccard(&bigrams(&na), &bigrams(&nb));
+    let lev = strsim::normalized_levenshtein(&na, &nb);
+    0.7 * jac + 0.3 * lev
 }
 
 /// Short titles only count as candidates when they share a source file.

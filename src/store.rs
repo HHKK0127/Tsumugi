@@ -2671,21 +2671,37 @@ impl Store {
         // repeated); `include_archived = false` restores the live-only
         // behaviour. Merged and soft-deleted tasks are never candidates.
         let sql = if include_archived {
-            "SELECT id, title FROM tasks
+            "SELECT id, title, description FROM tasks
               WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged')"
         } else {
-            "SELECT id, title FROM tasks
+            "SELECT id, title, description FROM tasks
               WHERE project_id = ?1 AND deleted_at IS NULL AND status NOT IN ('merged','archived')"
         };
-        let rows: Vec<(String, String)> = {
+        let rows: Vec<(String, String, Option<String>)> = {
             let mut stmt = conn.prepare(sql)?;
             let collected = stmt
-                .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             collected
         };
         let mut out = Vec::with_capacity(rows.len());
-        for (id, title) in rows {
+        for (id, title, description) in rows {
+            let body = {
+                let mut stmt = conn.prepare(
+                    "SELECT body FROM notes WHERE project_id = ?1 AND task_id = ?2 ORDER BY id",
+                )?;
+                let notes = stmt
+                    .query_map(params![project_id, id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut body = description.unwrap_or_default();
+                for note in notes {
+                    if !body.is_empty() {
+                        body.push('\n');
+                    }
+                    body.push_str(&note);
+                }
+                body
+            };
             let tags: HashSet<String> = {
                 let mut stmt =
                     conn.prepare("SELECT tag FROM tags WHERE project_id = ?1 AND task_id = ?2")?;
@@ -2703,7 +2719,15 @@ impl Store {
                     .collect::<rusqlite::Result<HashSet<_>>>()?;
                 rows
             };
-            out.push((id, SimInput { title, files, tags }));
+            out.push((
+                id,
+                SimInput {
+                    title,
+                    body,
+                    files,
+                    tags,
+                },
+            ));
         }
         Ok(out)
     }

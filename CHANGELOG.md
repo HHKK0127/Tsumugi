@@ -14,6 +14,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleted — for both the backup and the current database, without writing
   anything or taking the server lock.
 
+### Changed
+
+- **`duplicates` compares task bodies.** `load_sim_inputs` now feeds the
+  description and notes into `SimInput.body`; when both tasks have a body, the
+  title score is corroborated geometrically (`title * sqrt(body)`), so a
+  shared template title with unrelated bodies no longer pairs above the
+  suggest threshold. Empty bodies keep the title-only score, and the
+  `add_task` duplicate-title alias guard is unchanged.
+
 ### Fixed
 
 - **`restore` refuses a missing backup file.** Opening the path with SQLite

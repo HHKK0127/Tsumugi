@@ -198,3 +198,75 @@ fn find_duplicates_mcp_default_includes_archived() {
         "live_only=true must exclude the archived pair: {live}"
     );
 }
+
+// 0.2.9 #024: a shared template title with unrelated bodies is not a
+// duplicate; the same title template with the same body still is.
+#[test]
+fn duplicates_compare_bodies() {
+    let (store, _dir) = setup();
+    let pid = store.ensure_project("/p", None).unwrap();
+    let cfg = SimConfig::default();
+    let title_a = "refactor bundle for v382 v389";
+    let title_b = "refactor bundle for v372 v381";
+    let body_a = "Rewrite the parser lexer and token stream for the parser module";
+    let body_b = "Add pagination and sorting to the web list endpoint cache";
+
+    // Title alone is similar enough to be suggested.
+    let title_score = similarity(
+        &SimInput {
+            title: title_a.into(),
+            ..Default::default()
+        },
+        &SimInput {
+            title: title_b.into(),
+            ..Default::default()
+        },
+        &cfg,
+    );
+    assert!(
+        title_score >= cfg.suggest_threshold,
+        "fixture titles must look similar by title alone: {title_score}"
+    );
+
+    let add_with_body = |title: &str, body: &str| {
+        store
+            .add_task(
+                pid,
+                title,
+                Some(body),
+                None,
+                None,
+                None,
+                None,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .id
+    };
+    let a = add_with_body(title_a, body_a);
+    let b = add_with_body(title_b, body_b);
+    let pairs = store
+        .find_duplicates(pid, &cfg, cfg.suggest_threshold, usize::MAX, true)
+        .unwrap();
+    assert!(
+        !pairs
+            .iter()
+            .any(|p| (p.a == a && p.b == b) || (p.a == b && p.b == a)),
+        "different bodies must not pair: {pairs:?}"
+    );
+
+    // Same body text: the pair is still reported.
+    let c = add_with_body("refactor bundle for v392 v399", body_a);
+    let pairs = store
+        .find_duplicates(pid, &cfg, cfg.suggest_threshold, usize::MAX, true)
+        .unwrap();
+    assert!(
+        pairs
+            .iter()
+            .any(|p| (p.a == a && p.b == c) || (p.a == c && p.b == a)),
+        "matching bodies should still be paired: {pairs:?}"
+    );
+}
