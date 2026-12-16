@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.7] - 2026-12-16
 
 ### Fixed
 
@@ -20,11 +20,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`complete_task` dry-run no longer has an INTERNAL fallback.** The result
   match handles `Completed` as the success preview; failures map to their
   structured codes.
-- **Error codes are typed, not parsed from message text.** Plan/store failures
-  now carry a `CodedError { code, message }`; the MCP error mapper reads the code
-  with `downcast_ref` instead of splitting an uppercase `CODE: ` prefix, so
-  rewording a message can no longer turn a code into `INTERNAL`. Defer
-  timestamp validation reports `INVALID_TIMESTAMP`.
+- **Error codes are typed, not parsed from message text (`CodedError`).**
+  Plan/store failures now carry `CodedError { code, message }`; the MCP error
+  mapper reads the code with `downcast_ref` instead of splitting an uppercase
+  `CODE: ` prefix, so rewording a message can no longer turn a code into
+  `INTERNAL`. Defer timestamp validation reports `INVALID_TIMESTAMP`.
+
+### Changed
+
+- **Error-code classification is typed rather than parsed from message text**
+  (`commit_error` no longer inspects an uppercase `CODE: ` prefix).
+- **`due` remains free text** (unvalidated); `defer_until` is strict UTC and
+  rejects an invalid value with `INVALID_TIMESTAMP`.
 
 ## [0.2.6] - 2026-12-14
 
