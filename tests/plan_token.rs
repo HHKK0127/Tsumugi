@@ -168,3 +168,88 @@ fn plan_token_is_in_the_json_dry_run() {
     let (_out, err, code) = run(&root, &db, &["add_task", "json", "--plan-token", token]);
     assert_eq!(code, 0, "{err}");
 }
+
+// The CLI token covers the inputs that the rendered plan does not print:
+// the note body, the force reason, and `--force` on add_subtask.
+#[test]
+fn plan_token_binds_unprinted_cli_inputs() {
+    let (_dir, root, db) = setup();
+    let id = {
+        let store = open(&db);
+        let pid = store.ensure_project(&root, None).unwrap();
+        add(&store, pid, "task")
+    };
+
+    // Note body: same length, different text.
+    let (dry, _err, code) = run(
+        &root,
+        &db,
+        &["update_task", &id, "--note", "aaaa", "--dry-run"],
+    );
+    assert_eq!(code, 0, "{dry}");
+    let token = token_of(&dry);
+    let (_out, err, code) = run(
+        &root,
+        &db,
+        &["update_task", &id, "--note", "bbbb", "--plan-token", &token],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+    let (_out, err, code) = run(
+        &root,
+        &db,
+        &["update_task", &id, "--note", "aaaa", "--plan-token", &token],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    // start_task: the force reason is part of the request.
+    let (dry, _err, code) = run(
+        &root,
+        &db,
+        &[
+            "start_task",
+            &id,
+            "--expected-version",
+            "2",
+            "--force",
+            "--reason",
+            "why A",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{dry}");
+    let token = token_of(&dry);
+    let (_out, err, code) = run(
+        &root,
+        &db,
+        &[
+            "start_task",
+            &id,
+            "--expected-version",
+            "2",
+            "--force",
+            "--reason",
+            "why B",
+            "--plan-token",
+            &token,
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+
+    // add_subtask: `--force` is part of the request even when the title is new.
+    let (dry, _err, code) = run(
+        &root,
+        &db,
+        &["add_subtask", &id, "child", "--force", "--dry-run"],
+    );
+    assert_eq!(code, 0, "{dry}");
+    let token = token_of(&dry);
+    let (_out, err, code) = run(
+        &root,
+        &db,
+        &["add_subtask", &id, "child", "--plan-token", &token],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+}

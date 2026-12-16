@@ -832,6 +832,30 @@ pub fn update(
     if effective.assignee == current.assignee {
         effective.assignee = None;
     }
+    // `set_tags` replaces the whole tag set; compare normalised sets so a
+    // same-set reorder is a no-op, and record a real change for the diff.
+    if let Some(tags) = &effective.set_tags {
+        let mut wanted: Vec<String> = tags
+            .iter()
+            .map(|tag| crate::store::normalise_tag(tag))
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        let mut existing = current.tags.clone();
+        existing.sort();
+        existing.dedup();
+        if wanted == existing {
+            effective.set_tags = None;
+        } else {
+            changes.push(FieldChange {
+                field: "tags".to_string(),
+                old: Some(existing.join(",")),
+                new: Some(wanted.join(",")),
+            });
+            effective.set_tags = Some(wanted);
+        }
+    }
     // Three-state defer: validate, then keep only a real change.
     match &effective.defer_until {
         Some(Some(value)) => {

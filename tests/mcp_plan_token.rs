@@ -401,3 +401,177 @@ fn plan_token_covers_transitions_and_mutations() {
     );
     assert_ne!(ok["isError"], true, "{ok}");
 }
+
+// plan_token binds inputs the preview text does not print (status,
+// description, note body, with_subtasks), and set_tags is a real update.
+#[test]
+fn plan_token_binds_unprinted_inputs_and_set_tags_apply() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+
+    // add_task: status / description are not in the preview line, but are in
+    // the token.
+    let dry = call(
+        "add_task",
+        json!({"title": "a", "status": "todo", "dry_run": true}),
+    );
+    let token = token_of(&dry);
+    let bad = call(
+        "add_task",
+        json!({"title": "a", "status": "done", "plan_token": token}),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+    let dry = call("add_task", json!({"title": "a", "dry_run": true}));
+    let token = token_of(&dry);
+    let bad = call(
+        "add_task",
+        json!({"title": "a", "description": "sneaked", "plan_token": token}),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "a mismatch must not insert");
+
+    // add_note: the body is bound, not just its length.
+    let id = add(dir.path(), &db, &log, "a");
+    let dry = call(
+        "add_note",
+        json!({"task_id": id, "note": "aaaa", "dry_run": true}),
+    );
+    let token = token_of(&dry);
+    let bad = call(
+        "add_note",
+        json!({"task_id": id, "note": "bbbb", "plan_token": token}),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+    let ok = call(
+        "add_note",
+        json!({"task_id": id, "note": "aaaa", "plan_token": token}),
+    );
+    assert_ne!(ok["isError"], true, "{ok}");
+
+    // update_task: set_tags applies (it used to be a no-op) and shows in the
+    // preview diff.
+    let dry = call(
+        "update_task",
+        json!({"task_id": id, "set_tags": ["Alpha", "#beta"], "dry_run": true}),
+    );
+    let text = dry["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        text.contains("tags:"),
+        "dry run must show the tag change: {text}"
+    );
+    let token = token_of(&dry);
+    let bad = call(
+        "update_task",
+        json!({"task_id": id, "set_tags": ["other"], "plan_token": token}),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+    let ok = call(
+        "update_task",
+        json!({"task_id": id, "set_tags": ["Alpha", "#beta"], "plan_token": token}),
+    );
+    assert_ne!(ok["isError"], true, "{ok}");
+    let task = call("get_task", json!({"task_id": id}));
+    assert_eq!(
+        task["structuredContent"]["tags"],
+        json!(["alpha", "beta"]),
+        "{task}"
+    );
+
+    // update_task note: same length, different text is refused.
+    let dry = call(
+        "update_task",
+        json!({"task_id": id, "note": "cccc", "dry_run": true}),
+    );
+    let token = token_of(&dry);
+    let bad = call(
+        "update_task",
+        json!({"task_id": id, "note": "dddd", "plan_token": token}),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+
+    // complete_task with expected_version: with_subtasks is bound by the token.
+    let version = call("get_task", json!({"task_id": id}))["structuredContent"]["version"]
+        .as_i64()
+        .unwrap();
+    call("add_subtask", json!({"parent_id": id, "title": "child"}));
+    let dry = call(
+        "complete_task",
+        json!({"task_ids": [id], "expected_version": version, "dry_run": true}),
+    );
+    let token = token_of(&dry);
+    let bad = call(
+        "complete_task",
+        json!({
+            "task_ids": [id],
+            "expected_version": version,
+            "with_subtasks": true,
+            "plan_token": token
+        }),
+    );
+    assert_eq!(code(&bad), "PLAN_TOKEN_MISMATCH", "{bad}");
+    let after = call("get_task", json!({"task_id": id}));
+    assert_eq!(after["structuredContent"]["status"], "todo", "{after}");
+}
+
+// archive_task with expected_version + with_subtasks used to ignore the
+// subtasks flag; it now archives the descendants and the preview says so.
+#[test]
+fn archive_task_with_expected_version_archives_subtasks() {
+    let (dir, db, log) = setup();
+    let call =
+        |tool: &str, args: serde_json::Value| call_tool_result(dir.path(), &db, &log, tool, args);
+    let id = add(dir.path(), &db, &log, "parent");
+    let child = call("add_subtask", json!({"parent_id": id, "title": "child"}));
+    assert_ne!(child["isError"], true, "{child}");
+    let version = call("get_task", json!({"task_id": id}))["structuredContent"]["version"]
+        .as_i64()
+        .unwrap();
+    let dry = call(
+        "archive_task",
+        json!({
+            "task_ids": [id],
+            "expected_version": version,
+            "with_subtasks": true,
+            "dry_run": true
+        }),
+    );
+    let text = dry["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(text.contains("subtasks"), "{text}");
+    let token = token_of(&dry);
+    let ok = call(
+        "archive_task",
+        json!({
+            "task_ids": [id],
+            "expected_version": version,
+            "with_subtasks": true,
+            "plan_token": token
+        }),
+    );
+    assert_ne!(ok["isError"], true, "{ok}");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let statuses: Vec<(String, String)> = conn
+        .prepare("SELECT id, status FROM tasks WHERE id LIKE '1%' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            ("1".to_string(), "archived".to_string()),
+            ("1.1".to_string(), "archived".to_string())
+        ]
+    );
+}

@@ -145,6 +145,7 @@ pub fn commit(store: &Store, plan: &Plan) -> Result<CommitOutcome> {
                 || !request.relates_add.is_empty()
                 || !request.relates_remove.is_empty()
                 || request.supersedes.is_some()
+                || request.set_tags.is_some()
                 || plan.note.is_some();
             if plan.changes.is_empty() && plan.transitions.is_empty() && !side_effects {
                 return Ok(CommitOutcome::Update { changed: 0 });

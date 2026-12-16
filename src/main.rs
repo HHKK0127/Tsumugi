@@ -1166,8 +1166,10 @@ fn run_command(
                 match verdict {
                     tsumugi::store::StartCheck::Ready { from_status, why } => {
                         let codes = why.iter().map(|w| w.code).collect::<Vec<_>>().join(",");
+                        let reason_hash =
+                            tsumugi::hash::sha256_hex(reason.as_deref().unwrap_or("").as_bytes());
                         let body = format!(
-                            "start_task\u{1f}{id}\u{1f}{from_status}\u{1f}{expected_version}\u{1f}{force}\u{1f}{codes}"
+                            "start_task\u{1f}{id}\u{1f}{from_status}\u{1f}{expected_version}\u{1f}{force}\u{1f}{codes}\u{1f}{reason_hash}"
                         );
                         let token = plan_token(project_id, &[expected_version], &body);
                         if dry_run {
@@ -1491,7 +1493,7 @@ fn run_command(
                     );
                 }
                 let body = format!(
-                    "add_subtask\u{1f}{parent}\u{1f}{title}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    "add_subtask\u{1f}{parent}\u{1f}{title}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
                     priority.as_deref().unwrap_or(""),
                     tags.join(","),
                     status.as_deref().unwrap_or(""),
@@ -1499,7 +1501,8 @@ fn run_command(
                     assignee.as_deref().unwrap_or(""),
                     tsumugi::hash::sha256_hex(description.as_deref().unwrap_or("").as_bytes()),
                     tsumugi::hash::sha256_hex(note.as_deref().unwrap_or("").as_bytes()),
-                    blocks.join(",")
+                    blocks.join(","),
+                    force
                 );
                 let token = plan_token(project_id, &versions, &body);
                 if dry_run {
@@ -1650,12 +1653,14 @@ fn run_command(
                 expected_version,
                 force,
             };
+            let note_hash = tsumugi::hash::sha256_hex(note.as_deref().unwrap_or("").as_bytes());
             match tsumugi::plan::update(&store, project_id, &id, request, note, dry_run) {
                 Ok(plan) => {
                     let version = store.get_task(project_id, &id)?.map(|t| t.version);
                     let versions: Vec<i64> = version.into_iter().collect();
                     let rendered = tsumugi::plan::render(&plan);
-                    let token = plan_token(project_id, &versions, &rendered);
+                    let body = format!("{rendered}\u{1f}{note_hash}");
+                    let token = plan_token(project_id, &versions, &body);
                     if dry_run {
                         outln!("{rendered}");
                         outln!("plan_token: {token}");
@@ -1817,6 +1822,7 @@ fn run_command(
                 project_id,
                 &id,
                 tsumugi::models::Status::Archived,
+                false,
                 reason.as_deref(),
                 Some(expected_version),
             )? {
@@ -1890,6 +1896,7 @@ fn run_command(
                 project_id,
                 &id,
                 tsumugi::models::Status::Todo,
+                false,
                 None,
                 expected_version,
             )? {

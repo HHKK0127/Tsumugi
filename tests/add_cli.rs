@@ -300,3 +300,59 @@ fn update_task_cli_conflicting_flags() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("OUTPUT_MODE_CONFLICT"), "{err}");
 }
+
+// `update_task --set-tag` replaces the tag set: the dry run shows the change,
+// the apply is not a no-op, and a different tag set with the same token is a
+// PLAN_TOKEN_MISMATCH.
+#[test]
+fn update_task_cli_set_tags_applies() {
+    let (_dir, root, db) = setup();
+    let (out, code) = run(&root, &db, &["add_task", "a", "--tag", "old", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (dry, code) = run(
+        &root,
+        &db,
+        &["update_task", "1", "--set-tag", "Alpha", "--dry-run"],
+    );
+    assert_eq!(code, 0, "{dry}");
+    assert!(
+        dry.contains("tags:"),
+        "dry run must show the tag change: {dry}"
+    );
+    let token = dry
+        .lines()
+        .find_map(|line| line.strip_prefix("plan_token: "))
+        .unwrap()
+        .trim()
+        .to_string();
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &[
+            "update_task",
+            "1",
+            "--set-tag",
+            "beta",
+            "--plan-token",
+            &token,
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+    let (out, code) = run(
+        &root,
+        &db,
+        &[
+            "update_task",
+            "1",
+            "--set-tag",
+            "Alpha",
+            "--plan-token",
+            &token,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let (show, _) = run(&root, &db, &["show", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&show).unwrap();
+    assert_eq!(v["tags"], serde_json::json!(["alpha"]), "{show}");
+}

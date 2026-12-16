@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`plan_token` covers every request input.** The MCP token hashed only the
+  preview lines, so changing fields the preview does not print (add_task
+  status/description/blocks, add_note body of the same length, update_task
+  note, complete/archive `with_subtasks`, start `reason`, export `reflow`, ...)
+  still matched the token. The token now also hashes a canonical fingerprint of
+  the tool arguments. The CLI token covers the note body, the force reason and
+  add_subtask's `--force` the same way.
+- **`update_task` `set_tags` actually applies.** `set_tags` alone was a silent
+  no-op: `apply::commit`'s no-change guard did not count it as a side effect
+  and the plan did not record a tag-set change. It is now a real diff line in
+  the dry run and commits on both the CLI and MCP.
+- **`archive_task` with `expected_version` honours `with_subtasks`.** The
+  store's versioned status change hardcoded `with_subtasks = false`; it now
+  takes the flag and archives descendants (the preview mentions them too).
+
 ## [0.2.7] - 2026-12-16
 
 ### Fixed

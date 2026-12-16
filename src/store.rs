@@ -1301,6 +1301,7 @@ impl Store {
         project_id: i64,
         task_id: &str,
         status: Status,
+        with_subtasks: bool,
         reason: Option<&str>,
         expected_version: Option<i64>,
     ) -> Result<CompleteOutcome> {
@@ -1308,7 +1309,7 @@ impl Store {
             project_id,
             &[task_id.to_string()],
             status,
-            false,
+            with_subtasks,
             Some((task_id, expected_version)),
             reason,
         )
