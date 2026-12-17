@@ -139,7 +139,7 @@ fn add(proj: &Path, db: &Path, log: &Path, title: &str) -> String {
 }
 
 fn version_of(proj: &Path, db: &Path, log: &Path, id: &str) -> i64 {
-    let result = call_tool_result(proj, db, log, "get_task", json!({"task_id": id}));
+    let result = call_tool_result(proj, db, log, "get_task", json!({"task_ids": [id]}));
     result["structuredContent"]["version"]
         .as_i64()
         .unwrap_or_else(|| panic!("no version for {id}: {result}"))
@@ -211,11 +211,11 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
     ),
     (
         "add_note",
-        &["dry_run", "note", "plan_token", "project", "task_id"],
+        &["body", "dry_run", "plan_token", "project", "task_ids"],
     ),
     (
         "compact_apply",
-        &["dry_run", "plan_token", "project", "summary", "task_id"],
+        &["dry_run", "plan_token", "project", "summary", "task_ids"],
     ),
     (
         "archive_task",
@@ -385,7 +385,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
     ),
     (
         "uncompact",
-        &["dry_run", "plan_token", "project", "task_id"],
+        &["dry_run", "plan_token", "project", "task_ids"],
     ),
     ("use_project", &["dry_run", "plan_token", "root"]),
     (
@@ -558,10 +558,10 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "add_note",
-        json!({"task_id": "1", "note": "n0"}),
+        json!({"task_ids": ["1"], "body": "n0"}),
         &[
-            ("task_id", Some(json!("1")), Some(json!("2"))),
-            ("note", Some(json!("n1")), Some(json!("n2"))),
+            ("task_ids", Some(json!(["1"])), Some(json!(["2"]))),
+            ("body", Some(json!("n1")), Some(json!("n2"))),
         ],
     );
 
@@ -587,7 +587,7 @@ fn every_field_changes_the_plan_token() {
             &db,
             &log,
             "compact_apply",
-            json!({"task_id": id, "summary": "pre"}),
+            json!({"task_ids": [id], "summary": "pre"}),
         );
         assert_ne!(r["isError"], true, "{id}: {r}");
     }
@@ -596,9 +596,13 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "compact_apply",
-        json!({"task_id": compact_a, "summary": "s0"}),
+        json!({"task_ids": [compact_a], "summary": "s0"}),
         &[
-            ("task_id", Some(json!(compact_a)), Some(json!(compact_b))),
+            (
+                "task_ids",
+                Some(json!([compact_a])),
+                Some(json!([compact_b])),
+            ),
             ("summary", Some(json!("s1")), Some(json!("s2"))),
         ],
     );
@@ -607,11 +611,11 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "uncompact",
-        json!({"task_id": uncompact_a}),
+        json!({"task_ids": [uncompact_a]}),
         &[(
-            "task_id",
-            Some(json!(uncompact_a)),
-            Some(json!(uncompact_b)),
+            "task_ids",
+            Some(json!([uncompact_a])),
+            Some(json!([uncompact_b])),
         )],
     );
 

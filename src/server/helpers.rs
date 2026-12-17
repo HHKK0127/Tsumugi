@@ -117,6 +117,22 @@ pub(super) fn resolve_single_task_id(
     Ok(ids.remove(0))
 }
 
+/// Optional single-task filter (activity): no field means no filter.
+pub(super) fn resolve_optional_single_task_id(
+    store: &Store,
+    task_ids: Option<&[String]>,
+    task_id: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    if task_ids.is_none() && task_id.is_none() {
+        return Ok(None);
+    }
+    let mut ids = resolve_task_ids(store, task_ids, task_id)?;
+    if ids.len() != 1 {
+        return Err("task_ids must contain exactly one task id");
+    }
+    Ok(Some(ids.remove(0)))
+}
+
 /// Resolve the new `body` string or the deprecated `note` string. Both
 /// together are rejected; the old alias emits `deprecated: note -> body`.
 pub(super) fn resolve_body(

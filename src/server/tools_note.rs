@@ -117,9 +117,20 @@ pub(super) struct DeleteTaskArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NoteArgs {
-    task_id: String,
+    /// Task ids (exactly one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Note body.
-    note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    /// Deprecated alias for `body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    note: Option<String>,
     /// Report the note that would be added without writing.
     #[serde(default)]
     dry_run: bool,
@@ -134,8 +145,13 @@ pub(super) struct NoteArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GetTaskArgs {
-    /// Task id (a leading `t#` or `#` is allowed).
-    task_id: String,
+    /// Task ids (exactly one; a leading `t#` or `#` is allowed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     #[serde(default)]
     project: Option<String>,
 }
@@ -154,9 +170,14 @@ pub(super) struct ActivityArgs {
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
-    /// Only entries for this task, plus project-level `replace` markers
-    /// (history before a `replace` row belongs to a different task reusing the id).
-    #[serde(default)]
+    /// Only entries for this task (array of one), plus project-level `replace`
+    /// markers (history before a `replace` row belongs to a different task
+    /// reusing the id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     task_id: Option<String>,
     /// Only entries at or after this ISO timestamp.
     #[serde(default)]
@@ -192,8 +213,13 @@ pub(super) struct CompactArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CompactApplyArgs {
-    /// Task id (a leading `t#` or `#` is allowed).
-    task_id: String,
+    /// Task ids (exactly one; a leading `t#` or `#` is allowed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Non-empty summary to keep as the only note.
     summary: String,
     /// Report what would change without writing.
@@ -210,8 +236,13 @@ pub(super) struct CompactApplyArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UncompactArgs {
-    /// Task id (a leading `t#` or `#` is allowed).
-    task_id: String,
+    /// Task ids (exactly one; a leading `t#` or `#` is allowed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Report what would change without writing.
     #[serde(default)]
     dry_run: bool,
@@ -565,7 +596,15 @@ impl TodoServer {
         Parameters(args): Parameters<GetTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let id = clean_id(&args.task_id);
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
+        let id = clean_id(&raw_id);
         match crate::ops::task_detail_json(&self.store, project_id, &root, &id).map_err(internal)? {
             Some(value) => {
                 let text = serde_json::to_string(&value).unwrap_or_default();
@@ -707,14 +746,27 @@ impl TodoServer {
         Parameters(args): Parameters<NoteArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
+        let body = match resolve_body(&self.store, args.body.as_deref(), args.note.as_deref()) {
+            Ok(Some(body)) => body,
+            Ok(None) => String::new(),
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
-        if args.note.trim().is_empty() {
+        let id = clean_id(&raw_id);
+        if body.trim().is_empty() {
             return error_result_details(
                 "VALIDATION",
-                "note body must not be empty",
+                "body must not be empty",
                 None,
-                json!({ "task_id": id }),
+                json!({ "task_ids": [id] }),
             );
         }
         if self
@@ -733,7 +785,7 @@ impl TodoServer {
         if args.dry_run || args.plan_token.is_some() {
             let lines = vec![format!(
                 "dry-run: would add a {}-char note to #{}",
-                args.note.chars().count(),
+                body.chars().count(),
                 id
             )];
             let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
@@ -747,7 +799,7 @@ impl TodoServer {
         }
         match self
             .store
-            .add_note(project_id, &id, &args.note)
+            .add_note(project_id, &id, &body)
             .map_err(internal)?
         {
             Some((note_id, _)) => {
@@ -771,7 +823,14 @@ impl TodoServer {
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
         let limit = args.limit.unwrap_or(50);
-        let task_id = args.task_id.as_deref().map(clean_id);
+        let task_id = match resolve_optional_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id.map(|value| clean_id(&value)),
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         if args.json {
             let rows = self
                 .store
@@ -937,8 +996,16 @@ impl TodoServer {
         Parameters(args): Parameters<CompactApplyArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
+        let id = clean_id(&raw_id);
         let summary = args.summary.clone();
         if args.dry_run || args.plan_token.is_some() {
             let plan = match self.store.compact_plan(project_id, &id, &summary) {
@@ -975,8 +1042,16 @@ impl TodoServer {
         Parameters(args): Parameters<UncompactArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
+        let id = clean_id(&raw_id);
         if args.dry_run || args.plan_token.is_some() {
             let plan = match self.store.uncompact_plan(project_id, &id) {
                 Ok(plan) => plan,
