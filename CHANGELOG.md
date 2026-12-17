@@ -4,33 +4,50 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.14] - 2026-12-17
 
 ### Added
 
-- **Body compaction (`compact` / `compact_apply` / `uncompact`).** `compact
-  --older-than <days>` lists old `done`/`archived` tasks with bodies
-  (description + notes) of at least `--min-chars` characters (default 200,
-  excluding `in_progress` and short bodies) and returns the body for the
-  caller to summarize. `compact_apply <id> --summary <text>` replaces the body
-  with a non-empty summary note (clearing description), archives the original
-  description+notes as JSON in `activity_log` (`action=compact`, full text),
-  preserves an `ai-todo:#N` `source_ref` marker, marks the task as
-  `compacted`, and refuses double compaction. `uncompact <id>` restores the
-  archived description+notes and records `action=uncompact`. Both mutating
-  commands support `--dry-run` / `--plan-token`; new invariants
-  `COMPACTED_SUMMARY_EMPTY` and `COMPACTED_ORIGINAL_MISSING` check summary and
-  archive integrity.
+- **Body compaction (`compact` / `compact_apply` / `uncompact`) CLI.** `compact
+  --older-than <days> [--min-chars N] [--limit N] [--offset N] [--json]`
+  lists old `done`/`archived` tasks whose body (description + notes) is at
+  least N chars (default 200; `in_progress` and short bodies excluded),
+  scoped to the current project, and returns the candidate bodies for a
+  summarizer. The response carries `total` and `truncated` (`--limit` default
+  10, 0 = all, `--offset` pages). `compact_apply <id> --summary <text>`
+  replaces the body with one non-empty summary note (clearing description),
+  archives the original description+notes as JSON in `activity_log`
+  (`action=compact`, full text), preserves an `ai-todo:#N` `source_ref`
+  marker, marks the task `compacted` (`show` exposes `compacted: true`), and
+  refuses double compaction. `uncompact <id>` restores description+notes
+  (with `created_at`) from the latest `compact` row. Both mutating commands
+  support `--dry-run`/`--plan-token`; new invariants
+  `COMPACTED_SUMMARY_EMPTY` and `COMPACTED_ORIGINAL_MISSING` check summary
+  and archive integrity.
+- **MCP compaction tools.** `compact`, `compact_apply`, and `uncompact` are
+  now exposed over MCP with the same arguments as the CLI (`compact` is
+  read-only without `dry_run`; `compact_apply`/`uncompact` accept `dry_run`
+  and `plan_token`). Tool count is now 37 in the default unfiltered tool
+  set.
+
+### Fixed
+
+- **`activity_log` replace boundary is centralized.** `after_replace_boundary`
+  in `store/compact.rs` is shared by `is_compacted_conn`,
+  `uncompact_state_conn`, `in_progress_since`, and the `COMPACTED_*`
+  invariants. A `--replace` boundary now resets both the `compacted` marker
+  and `elapsed_seconds`/`in_progress_since` for a reused task id, instead of
+  reading activity rows that belong to the replaced task.
 
 ### Changed
 
 - **`tools_note` server module.** Notes/activity/detail and lifecycle tools
   move out of `src/server/tools_task.rs` into `src/server/tools_note.rs`; its
-  router is combined with the existing routers in `src/server.rs` (tool count
-  stays 34, every server module is now below 50 KB). `tests/plan_gate.rs` now
-  scans `src/server.rs` plus all `src/server/*.rs` files instead of only the
-  module root. README clarifies that `--replace`'s `lossy:` activity notice
-  means existing `activity_log` rows remain while `notes` etc. are lost.
+  router is combined with the existing routers in `src/server.rs`, every
+  server module is below 50 KB, and `tests/plan_gate.rs` scans
+  `src/server.rs` plus all `src/server/*.rs` files. README clarifies that
+  `--replace`'s `lossy:` activity notice means existing `activity_log` rows
+  remain while `notes` etc. are lost.
 
 ## [0.2.13] - 2026-12-16
 
