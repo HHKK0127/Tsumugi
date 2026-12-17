@@ -30,8 +30,12 @@ pub(super) struct AddTaskArgs {
     /// Initial status (todo, in_progress, blocked, done, archived).
     #[serde(default)]
     status: Option<String>,
-    /// Optional first note to attach.
-    #[serde(default)]
+    /// Optional first note body to attach (replaces deprecated `note`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    /// Deprecated alias for `body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     note: Option<String>,
     /// Tasks this one is blocked by (same project; merged/deleted rejected).
     #[serde(default)]
@@ -57,8 +61,13 @@ pub(super) struct AddTaskArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StartTaskArgs {
-    /// Task id (e.g. "12" or "12.3").
-    task_id: String,
+    /// Task ids (exactly one; e.g. ["12"]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Start even if the task is not ready; requires a non-empty `reason`.
     #[serde(default)]
     force: bool,
@@ -109,7 +118,13 @@ pub(super) struct CompleteTaskArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateTaskArgs {
-    task_id: String,
+    /// Task ids (exactly one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -171,8 +186,12 @@ pub(super) struct UpdateTaskArgs {
     )]
     #[schemars(with = "Option<String>")]
     defer_until: Option<Option<String>>,
-    /// Append a note (delegates to the `add_note` path, not a silent no-op).
-    #[serde(default)]
+    /// Append a note body (delegates to the `add_note` path, not a silent no-op).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    /// Deprecated alias for `body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     note: Option<String>,
     #[serde(default)]
     project: Option<String>,
@@ -237,8 +256,13 @@ pub(super) struct MergeTasksArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UnmergeArgs {
-    /// Id of the merged task to unmerge.
-    task_id: String,
+    /// Id of the merged task to unmerge (exactly one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Report the restore without writing.
     #[serde(default)]
     dry_run: bool,
@@ -259,6 +283,10 @@ impl TodoServer {
         Parameters(args): Parameters<AddTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let body = match resolve_body(&self.store, args.body.as_deref(), args.note.as_deref()) {
+            Ok(body) => body,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
         if args.title.trim().is_empty() {
             return error_result_details(
@@ -340,7 +368,7 @@ impl TodoServer {
             args.assignee.as_deref(),
             &tags,
             args.parent_id.as_deref(),
-            args.note.as_deref(),
+            body.as_deref(),
             None,
             &blocks,
         ) {
@@ -378,6 +406,10 @@ impl TodoServer {
             );
         }
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let body = match resolve_body(&self.store, args.body.as_deref(), args.note.as_deref()) {
+            Ok(body) => body,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
         let parent = clean_id(args.parent_id.as_deref().unwrap_or_default());
         // The parent must exist. The check runs before the dry-run branch so
@@ -470,7 +502,7 @@ impl TodoServer {
             args.assignee.as_deref(),
             &tags,
             Some(parent.as_str()),
-            args.note.as_deref(),
+            body.as_deref(),
             None,
             &blocks,
         ) {
@@ -492,8 +524,16 @@ impl TodoServer {
         Parameters(args): Parameters<StartTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
+        let id = clean_id(&raw_id);
         if args.dry_run || args.plan_token.is_some() {
             let verdict = self
                 .store
@@ -796,19 +836,30 @@ impl TodoServer {
         Parameters(args): Parameters<UpdateTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
+        let note = match resolve_body(&self.store, args.body.as_deref(), args.note.as_deref()) {
+            Ok(body) => body,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
+        let id = clean_id(&raw_id);
         let dry_run = args.dry_run.unwrap_or(false);
-        // `note` is appended through the `add_note` path (its own version bump),
+        // `body` is appended through the `add_note` path (its own version bump),
         // not as an update field.
-        let note = args.note.clone();
         if let Some(body) = &note {
             if body.trim().is_empty() {
                 return error_result_details(
                     "VALIDATION",
-                    "note body must not be empty",
+                    "body must not be empty",
                     None,
-                    json!({ "task_id": id }),
+                    json!({ "task_ids": [id] }),
                 );
             }
         }
@@ -921,8 +972,16 @@ impl TodoServer {
         Parameters(args): Parameters<UnmergeArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
         let fingerprint = args_fingerprint(&args);
-        let id = clean_id(&args.task_id);
+        let id = clean_id(&raw_id);
         if args.dry_run || args.plan_token.is_some() {
             let Some(task) = self.store.get_task(project_id, &id).map_err(internal)? else {
                 return error_result_details(

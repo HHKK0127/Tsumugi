@@ -178,7 +178,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "dry_run",
             "due",
             "force",
-            "note",
+            "body",
             "parent_id",
             "plan_token",
             "priority",
@@ -198,7 +198,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "dry_run",
             "due",
             "force",
-            "note",
+            "body",
             "parent_id",
             "plan_token",
             "priority",
@@ -329,7 +329,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "plan_token",
             "project",
             "reason",
-            "task_id",
+            "task_ids",
         ],
     ),
     (
@@ -354,7 +354,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "task_ids",
         ],
     ),
-    ("unmerge", &["dry_run", "plan_token", "project", "task_id"]),
+    ("unmerge", &["dry_run", "plan_token", "project", "task_ids"]),
     (
         "update_task",
         &[
@@ -368,7 +368,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "due",
             "expected_version",
             "force",
-            "note",
+            "body",
             "parent_id",
             "plan_token",
             "priority",
@@ -379,7 +379,7 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "set_tags",
             "status",
             "supersedes",
-            "task_id",
+            "task_ids",
             "title",
         ],
     ),
@@ -532,7 +532,7 @@ fn every_field_changes_the_plan_token() {
         ("due", Some(json!("2026-01-01")), Some(json!("2026-01-02"))),
         ("assignee", Some(json!("a1")), Some(json!("a2"))),
         ("status", Some(json!("todo")), Some(json!("done"))),
-        ("note", Some(json!("n1")), Some(json!("n2"))),
+        ("body", Some(json!("n1")), Some(json!("n2"))),
         ("blocks", Some(json!(["2"])), Some(json!(["3"]))),
         ("force", Some(json!(false)), Some(json!(true))),
     ];
@@ -573,7 +573,7 @@ fn every_field_changes_the_plan_token() {
             &db,
             &log,
             "add_task",
-            json!({"title": title, "status": "done", "note": "body"}),
+            json!({"title": title, "status": "done", "body": "body"}),
         );
         assert_ne!(r["isError"], true, "{title}: {r}");
     }
@@ -657,9 +657,9 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "start_task",
-        json!({"task_id": "1", "force": true, "reason": "r0"}),
+        json!({"task_ids": ["1"], "force": true, "reason": "r0"}),
         &[
-            ("task_id", Some(json!("1")), Some(json!("2"))),
+            ("task_ids", Some(json!(["1"])), Some(json!(["2"]))),
             ("expected_version", None, Some(json!(v1))),
             ("force", Some(json!(false)), Some(json!(true))),
             ("reason", Some(json!("r0")), Some(json!("r1"))),
@@ -705,9 +705,9 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "update_task",
-        json!({"task_id": "1"}),
+        json!({"task_ids": ["1"]}),
         &[
-            ("task_id", Some(json!("1")), Some(json!("2"))),
+            ("task_ids", Some(json!(["1"])), Some(json!(["2"]))),
             ("title", Some(json!("t1")), Some(json!("t2"))),
             ("description", Some(json!("d1")), Some(json!("d2"))),
             ("status", Some(json!("blocked")), Some(json!("done"))),
@@ -730,7 +730,7 @@ fn every_field_changes_the_plan_token() {
                 Some(json!("2030-01-01T00:00:00Z")),
                 Some(json!("2031-01-01T00:00:00Z")),
             ),
-            ("note", Some(json!("n1")), Some(json!("n2"))),
+            ("body", Some(json!("n1")), Some(json!("n2"))),
         ],
     );
     assert_variants(
@@ -767,8 +767,8 @@ fn every_field_changes_the_plan_token() {
         &db,
         &log,
         "unmerge",
-        json!({"task_id": "4"}),
-        &[("task_id", Some(json!("4")), Some(json!("5")))],
+        json!({"task_ids": ["4"]}),
+        &[("task_ids", Some(json!(["4"])), Some(json!(["5"])))],
     );
     assert_variants(&proj, &db, &log, "hook_install", json!({}), &[]);
     assert_variants(&proj, &db, &log, "auto_archive", json!({}), &[]);

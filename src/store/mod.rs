@@ -231,6 +231,12 @@ impl Store {
         }
     }
 
+    /// Emit a `deprecated: old -> new` warning through the result warnings
+    /// channel (MCP appends it to the tool response).
+    pub(crate) fn warn_deprecated(&self, old: &str, new: &str) {
+        self.warn(format!("deprecated: {old} -> {new}"));
+    }
+
     fn note_recompute(&self, outcome: &Recompute) {
         if outcome.truncated {
             self.warn(crate::closure::truncated_warning(outcome.evaluated));

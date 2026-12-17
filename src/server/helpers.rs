@@ -36,8 +36,103 @@ pub(super) fn args_fingerprint<T: serde::Serialize>(args: &T) -> String {
         ] {
             map.remove(key);
         }
+        // Canonicalize deprecated aliases before hashing: old `task_id: "1"`
+        // and new `task_ids: ["1"]` (and `note`/`body`) must hash identically.
+        if let Some(old) = map.remove("task_id") {
+            if !old.is_null() && matches!(map.get("task_ids"), None | Some(serde_json::Value::Null))
+            {
+                let ids = match old {
+                    serde_json::Value::String(s) => vec![serde_json::Value::String(s)],
+                    serde_json::Value::Array(a) => a,
+                    other => vec![other],
+                };
+                map.insert("task_ids".to_string(), serde_json::Value::Array(ids));
+            }
+        }
+        if let Some(old) = map.remove("note") {
+            if !old.is_null() && matches!(map.get("body"), None | Some(serde_json::Value::Null)) {
+                map.insert("body".to_string(), old);
+            }
+        }
+        canonicalize_json_keys(&mut value);
     }
     serde_json::to_string(&value).unwrap_or_default()
+}
+
+fn canonicalize_json_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let entries = std::mem::take(map);
+            let mut sorted: Vec<(String, serde_json::Value)> = entries.into_iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            for (key, mut child) in sorted {
+                canonicalize_json_keys(&mut child);
+                map.insert(key, child);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for child in values {
+                canonicalize_json_keys(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolve the new `task_ids` array or the deprecated `task_id` string.
+/// Both together (even with an empty array) are rejected; the old alias emits
+/// `deprecated: task_id -> task_ids`.
+pub(super) fn resolve_task_ids(
+    store: &Store,
+    task_ids: Option<&[String]>,
+    task_id: Option<&str>,
+) -> Result<Vec<String>, &'static str> {
+    match (task_ids, task_id) {
+        (Some(_), Some(_)) => Err("task_id and task_ids cannot be combined"),
+        (Some(ids), None) => {
+            if ids.is_empty() {
+                Err("task_ids must not be empty")
+            } else {
+                Ok(ids.to_vec())
+            }
+        }
+        (None, Some(old)) => {
+            store.warn_deprecated("task_id", "task_ids");
+            Ok(vec![old.to_string()])
+        }
+        (None, None) => Err("task_ids is required"),
+    }
+}
+
+/// Resolve a single-target tool's id (`task_ids` must contain exactly one).
+pub(super) fn resolve_single_task_id(
+    store: &Store,
+    task_ids: Option<&[String]>,
+    task_id: Option<&str>,
+) -> Result<String, &'static str> {
+    let mut ids = resolve_task_ids(store, task_ids, task_id)?;
+    if ids.len() != 1 {
+        return Err("task_ids must contain exactly one task id");
+    }
+    Ok(ids.remove(0))
+}
+
+/// Resolve the new `body` string or the deprecated `note` string. Both
+/// together are rejected; the old alias emits `deprecated: note -> body`.
+pub(super) fn resolve_body(
+    store: &Store,
+    body: Option<&str>,
+    note: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    match (body, note) {
+        (Some(_), Some(_)) => Err("note and body cannot be combined"),
+        (Some(body), None) => Ok(Some(body.to_string())),
+        (None, Some(note)) => {
+            store.warn_deprecated("note", "body");
+            Ok(Some(note.to_string()))
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 /// Token for a preview-based dry run: the rendered preview lines, the request
