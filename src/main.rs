@@ -120,6 +120,12 @@ enum Command {
         /// Output JSON records instead of Markdown.
         #[arg(long)]
         json: bool,
+        /// Maximum candidates to return (default 10; 0 = all).
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Number of candidates to skip (for paging).
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
     /// Replace a task's notes with a summary (original archived in activity_log).
     #[command(name = "compact_apply")]
@@ -950,17 +956,19 @@ fn run_command(
             older_than,
             min_chars,
             json,
+            limit,
+            offset,
         } => {
             let (store, _config, _root, project_id) = open(root_override, db_path)?;
             let cutoff = (chrono::Utc::now() - chrono::Duration::days(older_than as i64))
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let candidates = match store.compact_candidates(project_id, &cutoff, min_chars) {
-                Ok(candidates) => candidates,
+            let page = match store.compact_page(project_id, &cutoff, min_chars, limit, offset) {
+                Ok(page) => page,
                 Err(err) => fail_coded(err),
             };
             if json {
-                let total = candidates.len();
-                let records: Vec<tsumugi::output::Record> = candidates
+                let records: Vec<tsumugi::output::Record> = page
+                    .records
                     .iter()
                     .map(|c| {
                         use serde_json::Value;
@@ -980,21 +988,24 @@ fn run_command(
                     tsumugi::output::render(
                         tsumugi::output::Mode::Json,
                         &records,
-                        total,
-                        false,
+                        page.total,
+                        page.truncated,
                         &[],
                     )
                 );
-            } else if candidates.is_empty() {
+            } else if page.total == 0 {
                 outln!("No compaction candidates.");
             } else {
                 outln!(
-                    "# {} compaction candidate(s) (older than {} day(s), min {} chars)",
-                    candidates.len(),
+                    "# compaction candidates: total={}, offset={}, shown={}, truncated={} (older than {} day(s), min {} chars)",
+                    page.total,
+                    offset,
+                    page.records.len(),
+                    page.truncated,
                     older_than,
                     min_chars
                 );
-                for c in &candidates {
+                for c in &page.records {
                     outln!(
                         "\n## #{} [{}] {} (updated {}, {} note(s), {} chars)",
                         c.id,
@@ -1005,6 +1016,9 @@ fn run_command(
                         c.chars
                     );
                     outln!("{}", c.body);
+                }
+                if page.truncated {
+                    outln!("\n_more candidates exist; pass --offset to page._");
                 }
             }
         }

@@ -298,6 +298,88 @@ fn compact_marker_respects_replace_boundary() {
     assert_eq!(task.notes[0].body, "fresh original body");
 }
 
+// 0.2.14 stage 2: --limit/--offset with total and truncated in the response.
+#[test]
+fn compact_pagination_reports_total_and_truncated() {
+    let (store, dir, root) = setup();
+    let pid = store.ensure_project(&root, None).unwrap();
+    let long = "p".repeat(300);
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let id = add(
+            &store,
+            pid,
+            &format!("page task {i}"),
+            "done",
+            None,
+            Some(&long),
+        );
+        set_updated(&store, &dir, &id, "2020-01-01T00:00:00Z");
+        ids.push(id);
+    }
+    let db = dir.path().join("t.db");
+
+    let (out, err, code) = run(
+        &root,
+        &db,
+        &[
+            "compact",
+            "--older-than",
+            "30",
+            "--limit",
+            "2",
+            "--offset",
+            "0",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let first: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(first["total"], 3, "{out}");
+    assert_eq!(first["truncated"], true, "{out}");
+    assert_eq!(first["records"].as_array().unwrap().len(), 2, "{out}");
+    let first_ids: Vec<String> = first["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+
+    let (out, err, code) = run(
+        &root,
+        &db,
+        &[
+            "compact",
+            "--older-than",
+            "30",
+            "--limit",
+            "2",
+            "--offset",
+            "2",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let second: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(second["total"], 3, "{out}");
+    assert_eq!(second["truncated"], false, "{out}");
+    let second_records = second["records"].as_array().unwrap();
+    assert_eq!(second_records.len(), 1, "{out}");
+    let second_id = second_records[0]["id"].as_str().unwrap();
+    assert!(!first_ids.iter().any(|id| id == second_id), "{out}");
+    assert!(ids.contains(&second_id.to_string()));
+
+    // Human output carries the same fields.
+    let (out, err, code) = run(
+        &root,
+        &db,
+        &["compact", "--older-than", "30", "--limit", "1"],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("total=3"), "{out}");
+    assert!(out.contains("truncated=true"), "{out}");
+}
+
 // 0.2.14 stage 1: activity_log boundary helper applies to in_progress_since
 // too (old task #1's status row must not leak into a --replace'd task #1).
 #[test]

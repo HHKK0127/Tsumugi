@@ -20,6 +20,14 @@ pub struct CompactCandidate {
     pub body: String,
 }
 
+/// Paginated `compact --older-than` result.
+#[derive(Debug, Clone)]
+pub struct CompactPage {
+    pub total: usize,
+    pub truncated: bool,
+    pub records: Vec<CompactCandidate>,
+}
+
 /// Read-only plan for `compact_apply`.
 #[derive(Debug, Clone)]
 pub struct CompactPlan {
@@ -292,6 +300,34 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// Paginated candidate list (`compact --older-than`). `limit == 0` means
+    /// all remaining records. `total` is the full candidate count and
+    /// `truncated` says whether more records follow this page.
+    pub fn compact_page(
+        &self,
+        project_id: i64,
+        cutoff: &str,
+        min_chars: usize,
+        limit: usize,
+        offset: usize,
+    ) -> Result<CompactPage> {
+        let all = self.compact_candidates(project_id, cutoff, min_chars)?;
+        let total = all.len();
+        let start = offset.min(total);
+        let end = if limit == 0 {
+            total
+        } else {
+            (start + limit).min(total)
+        };
+        let records = all[start..end].to_vec();
+        let truncated = end < total;
+        Ok(CompactPage {
+            total,
+            truncated,
+            records,
+        })
     }
 
     /// Whether a task is currently compacted (`compacted` marker).
