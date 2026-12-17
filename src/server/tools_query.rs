@@ -120,8 +120,13 @@ pub(super) struct ReadyArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UnblocksArgs {
-    /// The task whose completion is being considered.
-    task_id: String,
+    /// Task ids (exactly one) whose completion is being considered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    /// Deprecated alias for `task_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    task_id: Option<String>,
     /// Return the M5 output contract (single JSON object).
     #[serde(default)]
     json: bool,
@@ -676,7 +681,15 @@ impl TodoServer {
         Parameters(args): Parameters<UnblocksArgs>,
     ) -> Result<CallToolResult, McpError> {
         let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let id = clean_id(&args.task_id);
+        let raw_id = match resolve_single_task_id(
+            &self.store,
+            args.task_ids.as_deref(),
+            args.task_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(message) => return error_result_details("VALIDATION", message, None, json!({})),
+        };
+        let id = clean_id(&raw_id);
         let now = crate::models::now_iso();
         let (tasks, truncated) = self
             .store
