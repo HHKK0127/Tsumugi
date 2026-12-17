@@ -207,6 +207,36 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
           GROUP BY project_id, lower(trim(name)) HAVING COUNT(*) > 1",
         "delete or rename one of the colliding views",
     )?;
+    collect(
+        conn,
+        &mut out,
+        "COMPACTED_SUMMARY_EMPTY",
+        "WITH latest AS (
+             SELECT project_id, task_id, action, new_value,
+                    ROW_NUMBER() OVER (PARTITION BY project_id, task_id ORDER BY id DESC) AS rn
+               FROM activity_log
+              WHERE action IN ('compact','uncompact') AND task_id IS NOT NULL
+         )
+         SELECT project_id, task_id FROM latest
+          WHERE rn = 1 AND action = 'compact'
+            AND (new_value IS NULL OR trim(new_value) = '')",
+        "restore the summary or run `tsumugi uncompact <id>`",
+    )?;
+    collect(
+        conn,
+        &mut out,
+        "COMPACTED_ORIGINAL_MISSING",
+        "WITH latest AS (
+             SELECT project_id, task_id, action, old_value,
+                    ROW_NUMBER() OVER (PARTITION BY project_id, task_id ORDER BY id DESC) AS rn
+               FROM activity_log
+              WHERE action IN ('compact','uncompact') AND task_id IS NOT NULL
+         )
+         SELECT project_id, task_id FROM latest
+          WHERE rn = 1 AND action = 'compact'
+            AND (old_value IS NULL OR trim(old_value) = '')",
+        "restore the archived original notes from backup or run `tsumugi uncompact <id>` after repair",
+    )?;
     check_saved_views_runnable(conn, &mut out)?;
     check_defer_format(conn, &mut out)?;
     collect_warn(

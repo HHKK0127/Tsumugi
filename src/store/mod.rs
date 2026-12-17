@@ -196,6 +196,8 @@ mod relations;
 pub(crate) use relations::*;
 mod mutate;
 pub use mutate::*;
+mod compact;
+pub use compact::*;
 
 impl Store {
     pub fn new(conn: Connection) -> Self {

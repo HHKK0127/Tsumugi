@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Body compaction (`compact` / `compact_apply` / `uncompact`).** `compact
+  --older-than <days>` lists old `done`/`archived` tasks with bodies
+  (description + notes) of at least `--min-chars` characters (default 200,
+  excluding `in_progress` and short bodies) and returns the body for the
+  caller to summarize. `compact_apply <id> --summary <text>` replaces the body
+  with a non-empty summary note (clearing description), archives the original
+  description+notes as JSON in `activity_log` (`action=compact`, full text),
+  preserves an `ai-todo:#N` `source_ref` marker, marks the task as
+  `compacted`, and refuses double compaction. `uncompact <id>` restores the
+  archived description+notes and records `action=uncompact`. Both mutating
+  commands support `--dry-run` / `--plan-token`; new invariants
+  `COMPACTED_SUMMARY_EMPTY` and `COMPACTED_ORIGINAL_MISSING` check summary and
+  archive integrity.
+
 ### Changed
 
 - **`tools_note` server module.** Notes/activity/detail and lifecycle tools

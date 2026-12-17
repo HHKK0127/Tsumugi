@@ -108,6 +108,46 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// List old done/archived tasks with long notes eligible for compaction.
+    #[command(name = "compact")]
+    Compact {
+        /// Only tasks whose updated_at is older than this many days.
+        #[arg(long)]
+        older_than: u32,
+        /// Minimum total note characters to report (default 200).
+        #[arg(long, default_value_t = 200)]
+        min_chars: usize,
+        /// Output JSON records instead of Markdown.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace a task's notes with a summary (original archived in activity_log).
+    #[command(name = "compact_apply")]
+    CompactApply {
+        /// Task id.
+        id: String,
+        /// Non-empty summary to keep as the only note.
+        #[arg(long)]
+        summary: String,
+        /// Report what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Refuse to write unless this matches the plan_token from --dry-run.
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
+    },
+    /// Restore the original notes of a compacted task.
+    #[command(name = "uncompact")]
+    Uncompact {
+        /// Task id.
+        id: String,
+        /// Report what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Refuse to write unless this matches the plan_token from --dry-run.
+        #[arg(long = "plan-token")]
+        plan_token: Option<String>,
+    },
     /// List candidate duplicate task pairs (archived included by default).
     #[command(name = "duplicates")]
     Duplicates {
@@ -904,6 +944,169 @@ fn run_command(
                     eprintln!("error: VALIDATION: {}", validation_error(&err));
                     std::process::exit(2);
                 }
+            }
+        }
+        Command::Compact {
+            older_than,
+            min_chars,
+            json,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let cutoff = (chrono::Utc::now() - chrono::Duration::days(older_than as i64))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let candidates = match store.compact_candidates(project_id, &cutoff, min_chars) {
+                Ok(candidates) => candidates,
+                Err(err) => fail_coded(err),
+            };
+            if json {
+                let total = candidates.len();
+                let records: Vec<tsumugi::output::Record> = candidates
+                    .iter()
+                    .map(|c| {
+                        use serde_json::Value;
+                        tsumugi::output::record(vec![
+                            ("id", Value::from(c.id.clone())),
+                            ("title", Value::from(c.title.clone())),
+                            ("status", Value::from(c.status.clone())),
+                            ("updated_at", Value::from(c.updated_at.clone())),
+                            ("note_count", Value::from(c.note_count)),
+                            ("chars", Value::from(c.chars)),
+                            ("body", Value::from(c.body.clone())),
+                        ])
+                    })
+                    .collect();
+                outln!(
+                    "{}",
+                    tsumugi::output::render(
+                        tsumugi::output::Mode::Json,
+                        &records,
+                        total,
+                        false,
+                        &[],
+                    )
+                );
+            } else if candidates.is_empty() {
+                outln!("No compaction candidates.");
+            } else {
+                outln!(
+                    "# {} compaction candidate(s) (older than {} day(s), min {} chars)",
+                    candidates.len(),
+                    older_than,
+                    min_chars
+                );
+                for c in &candidates {
+                    outln!(
+                        "\n## #{} [{}] {} (updated {}, {} note(s), {} chars)",
+                        c.id,
+                        c.status,
+                        c.title,
+                        c.updated_at,
+                        c.note_count,
+                        c.chars
+                    );
+                    outln!("{}", c.body);
+                }
+            }
+        }
+        Command::CompactApply {
+            id,
+            summary,
+            dry_run,
+            plan_token: expected_token,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run || expected_token.is_some() {
+                let plan = match store.compact_plan(project_id, &id, &summary) {
+                    Ok(plan) => plan,
+                    Err(err) => fail_coded(err),
+                };
+                let lines = vec![format!(
+                    "dry-run: would compact #{}: {} note(s) ({} chars) -> summary ({} chars)",
+                    plan.id, plan.notes, plan.old_chars, plan.summary_chars
+                )];
+                let versions: Vec<i64> = store
+                    .task_states(project_id, std::slice::from_ref(&id))
+                    .map_err(|e| anyhow::anyhow!(e))?
+                    .iter()
+                    .map(|state| state.version)
+                    .collect();
+                let body = format!(
+                    "compact_apply\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    plan.id,
+                    tsumugi::hash::sha256_hex(plan.summary.as_bytes()),
+                    plan.notes,
+                    plan.old_chars,
+                    lines.join("\n")
+                );
+                let token = plan_token(project_id, &versions, &body);
+                if dry_run {
+                    for line in &lines {
+                        outln!("{line}");
+                    }
+                    outln!("plan_token: {token}");
+                    return Ok(());
+                }
+                verify_plan_token(&expected_token, &token);
+            }
+            match store.compact_apply(project_id, &id, &summary) {
+                Ok(outcome) => outln!(
+                    "compacted #{}: {} note(s) ({} chars) -> summary ({} chars)",
+                    outcome.id,
+                    outcome.notes,
+                    outcome.old_chars,
+                    outcome.summary_chars
+                ),
+                Err(err) => fail_coded(err),
+            }
+        }
+        Command::Uncompact {
+            id,
+            dry_run,
+            plan_token: expected_token,
+        } => {
+            let (store, _config, _root, project_id) = open(root_override, db_path)?;
+            let id = tsumugi::id::clean(&id);
+            if dry_run || expected_token.is_some() {
+                let plan = match store.uncompact_plan(project_id, &id) {
+                    Ok(plan) => plan,
+                    Err(err) => fail_coded(err),
+                };
+                let lines = vec![format!(
+                    "dry-run: would uncompact #{}: restore {} note(s) ({} chars)",
+                    plan.id, plan.notes, plan.chars
+                )];
+                let versions: Vec<i64> = store
+                    .task_states(project_id, std::slice::from_ref(&id))
+                    .map_err(|e| anyhow::anyhow!(e))?
+                    .iter()
+                    .map(|state| state.version)
+                    .collect();
+                let body = format!(
+                    "uncompact\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    plan.id,
+                    plan.notes,
+                    plan.chars,
+                    lines.join("\n")
+                );
+                let token = plan_token(project_id, &versions, &body);
+                if dry_run {
+                    for line in &lines {
+                        outln!("{line}");
+                    }
+                    outln!("plan_token: {token}");
+                    return Ok(());
+                }
+                verify_plan_token(&expected_token, &token);
+            }
+            match store.uncompact(project_id, &id) {
+                Ok(outcome) => outln!(
+                    "uncompacted #{}: restored {} note(s) ({} chars)",
+                    outcome.id,
+                    outcome.notes,
+                    outcome.chars
+                ),
+                Err(err) => fail_coded(err),
             }
         }
         Command::Duplicates {
@@ -2587,6 +2790,12 @@ fn verify_plan_token(expected: &Option<String>, actual: &str) {
             std::process::exit(2);
         }
     }
+}
+
+/// Report a CLI error with its coded form (`error: CODE: message`, exit 2).
+fn fail_coded(err: anyhow::Error) -> ! {
+    eprintln!("error: {err}");
+    std::process::exit(2);
 }
 
 fn complete_failure(outcome: tsumugi::store::CompleteOutcome, json: bool) -> ! {

@@ -170,6 +170,14 @@ tsumugi add_note 18 "本文" --json
 # 適用には --plan-token か --yes が必要。--dry-run は削除/取り込み件数と plan_token を出す）
 tsumugi import_markdown docs/todo.md --dry-run
 tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
+
+# 古い done/archived の長文を圧縮（候補と本文を表示。要約は呼び出し側で生成）
+tsumugi compact --older-than 30 --min-chars 200
+# 要約で置換（原文は activity_log に退避。dry-run で plan_token を確認）
+tsumugi compact_apply 18 --summary "要約" --dry-run
+tsumugi compact_apply 18 --summary "要約" --plan-token <PLAN_TOKEN>
+# 退避した原文から戻す
+tsumugi uncompact 18
 ```
 
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
@@ -178,6 +186,7 @@ tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
 - `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` を適用するには `--plan-token` か `--yes` のどちらかが必須です（`--dry-run` は不要）。どちらも無ければ `VALIDATION` で止まり何も書きません。`--replace` は**このプロジェクト内の全行（サブタスク・ゴミ箱の `deleted_at` 行・`merged` 行を含む）を物理削除**してから取り込みます。ゴミ箱から戻したいものがあるなら `--replace` の前に `restore_task` で戻してください。他プロジェクトには影響しません。削除に伴い notes / tags / sources / blockers / aliases は CASCADE で消え、これらは復元できません。`lossy:` 表示の `activity` は「既存の `activity_log` の該当行は残るが、`notes` 等は失われる」という意味です。`activity_log` の既存行は残ります（削除したタスクの `task_id` を指す行は参照先を失ったまま、または同じ id で再取り込みされたタスクに紐づいたまま残る。`ACTIVITY_ORPHAN_PROJECT` はプロジェクト欠落のみ検査）。`--replace` は `action=replace` の行を残します。それより前の履歴は、同じ id の別タスクのものです（id は再利用されるため）。この行の `new_value` は `deleted=<削除件数> imported=<取り込み件数>` です。プロジェクト全体の `activity` には全件の `replace` 行が残り、`activity --task <id>` と `show` の activity には最新の `replace` 行だけが現れます。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
+- `compact --older-than <days>` は、`done`/`archived` で最終更新が days 日より古く、本文（description + notes）が `--min-chars`（既定200）文字以上の未圧縮タスクを候補として**本文付きで**表示します（要約は生成しません）。`in_progress` や短い本文は対象外で、`source_ref` の有無ではなく本文の長さで判定します。`compact_apply <ID> --summary <TEXT>` は本文を非空の要約1件のノートに置換し（description はクリア）、原文は `activity_log` の `action=compact` 行に JSON で退避します（200文字切り詰めなし）。`source_ref`（`ai-todo:#N`）がある場合は要約ノートの先頭にマーカーを保持し、`show` には `"compacted": true` が入ります。二重圧縮は `VALIDATION` で拒否します。`uncompact <ID>` は最新の `compact` 行から description と notes（作成時刻を含む）を復元し `action=uncompact` を記録します（圧縮後に本文が変わっている場合は上書き防止で拒否）。`compact_apply` と `uncompact` は `--dry-run`/`--plan-token` を持ち、不一致は `PLAN_TOKEN_MISMATCH`（exit 2・書き込みゼロ）です。圧縮済みタスクの要約が空、または退避原文が空の状態は不変条件 `COMPACTED_SUMMARY_EMPTY` / `COMPACTED_ORIGINAL_MISSING` で検出します。
 - `--ready` は ready 集合との積（`ready` と同じ条件を共有）、`--tag` は完全一致（複数は AND）。`--all` は status の既定を解除するだけで、`--ready` はさらに積になります。`--max-title N`（既定 120、0 で無制限）は切り詰めて末尾に `…` と `title_truncated:true` を付けます（`get_active_tasks` も同じ既定・同じ挙動）。**全文は `show <id>` で取ってください**。
 - `add_task` / `add_note` の CLI も同じ処理（重複タイトルのガード・`t#`/ゼロ埋めの正規化）を通ります。`--json` は `id` / `display_id` / `version` を返します。`--dry-run` は**プレビューのみ**で、採番される `id` / `version` は出しません（`add` は plan/apply を通らないため）。
 - `blocked` は**実効**（自分の分＋祖先継承）です。表示の正しさに直結します。
@@ -376,6 +385,13 @@ tsumugi add_note 18 "body" --json
 # applying it requires --plan-token or --yes; --dry-run prints delete/import counts and plan_token)
 tsumugi import_markdown docs/todo.md --dry-run
 tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
+
+# Compact old done/archived long bodies (prints candidates + body; the caller
+# generates the summary)
+tsumugi compact --older-than 30 --min-chars 200
+tsumugi compact_apply 18 --summary "summary" --dry-run
+tsumugi compact_apply 18 --summary "summary" --plan-token <PLAN_TOKEN>
+tsumugi uncompact 18
 ```
 
 - `list` defaults to JSON and includes an `etag`; pass `--etag <prev>` and an
@@ -423,6 +439,23 @@ tsumugi import_markdown docs/todo.md --replace --plan-token <PLAN_TOKEN>
   file with note lines (`> `) is refused unless `--allow-lossy` is passed (the
   notes are then dropped). `--dry-run` prints the delete count (with
   `--replace`), the import count, and a `plan_token`.
+- `compact --older-than <days>` lists `done`/`archived` tasks whose `updated_at`
+  is older than that many days and whose body (description + notes) is at least
+  `--min-chars` characters (default 200), returning the candidate body itself
+  (it does not generate summaries). `in_progress` tasks and short bodies are
+  excluded; `source_ref` tasks follow the same body-length rule.
+  `compact_apply <ID> --summary <TEXT>` replaces the body with one non-empty
+  summary note (clearing `description`) and archives the original as JSON in
+  an `activity_log` row (`action=compact`, full untruncated text).
+  A `source_ref` marker (`ai-todo:#N`) is preserved at the head of the summary
+  note, and `show` reports `"compacted": true`. Double compaction is refused
+  with `VALIDATION`. `uncompact <ID>` restores description + notes (including
+  their `created_at`) from the latest `compact` row and records
+  `action=uncompact`; it refuses if the body changed after compaction.
+  Both `compact_apply` and `uncompact` support `--dry-run`/`--plan-token`
+  (`PLAN_TOKEN_MISMATCH`, exit 2, zero writes). Invariants
+  `COMPACTED_SUMMARY_EMPTY` and `COMPACTED_ORIGINAL_MISSING` flag an empty
+  summary or missing archived original.
 - `--ready` intersects with the ready set (sharing the `ready` conditions);
   `--tag` is an exact match (multiple tags AND). `--all` only lifts the default
   status filter, and `--ready` stacks on top. `--max-title N` (default 120,

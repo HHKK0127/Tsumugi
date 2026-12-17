@@ -51,6 +51,7 @@ pub fn task_detail_json(
         "source_ref": source_ref,
         "archived_reason": task.archived_reason,
         "defer_until": task.defer_until,
+        "compacted": store.is_compacted(project_id, &task.id)?,
         "in_progress_since": in_progress_since,
         "elapsed_seconds": elapsed_seconds,
         "notes": task
