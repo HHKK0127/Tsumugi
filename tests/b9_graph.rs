@@ -314,6 +314,76 @@ fn all_tools_visible_by_default() {
     assert_eq!(names.len(), 37, "{names:?}");
 }
 
+// B9/0.3.0: TSUMUGI_TOOLS presets are opt-in; the default stays all 37.
+#[test]
+fn tool_presets_select_documented_sets() {
+    let (read, call) = list_and_call(&[("TSUMUGI_TOOLS", "read")], "add_task");
+    let read_set: std::collections::BTreeSet<String> = read.into_iter().collect();
+    let expected_read: std::collections::BTreeSet<String> = [
+        "activity",
+        "errors",
+        "find_duplicates",
+        "get_active_tasks",
+        "get_task",
+        "list_projects",
+        "list_tasks",
+        "project_info",
+        "ready",
+        "stats",
+        "unblocks",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(read_set, expected_read);
+    for excluded in [
+        "compact",
+        "compact_apply",
+        "uncompact",
+        "graph",
+        "critical_path",
+        "add_task",
+    ] {
+        assert!(!read_set.contains(excluded), "{excluded} leaked into read");
+    }
+    let err = call["error"]["message"].as_str().unwrap_or_default();
+    assert!(err.contains("tool not found"), "{call}");
+
+    let (readwrite, _) = list_and_call(&[("TSUMUGI_TOOLS", "readwrite")], "ready");
+    assert_eq!(readwrite.len(), 25, "{readwrite:?}");
+    for included in ["get_task", "add_task", "update_task", "add_note", "views"] {
+        assert!(
+            readwrite.contains(&included.to_string()),
+            "{included} missing from readwrite"
+        );
+    }
+    for excluded in [
+        "compact",
+        "compact_apply",
+        "uncompact",
+        "graph",
+        "critical_path",
+        "hook_install",
+        "import_markdown",
+        "export_markdown",
+    ] {
+        assert!(
+            !readwrite.contains(&excluded.to_string()),
+            "{excluded} leaked into readwrite"
+        );
+    }
+
+    let (full, _) = list_and_call(&[("TSUMUGI_TOOLS", "full")], "ready");
+    assert_eq!(full.len(), 37, "{full:?}");
+    assert!(full.contains(&"compact".to_string()));
+    assert!(full.contains(&"graph".to_string()));
+
+    // A preset token composes with explicit names in a comma list.
+    let (composed, _) = list_and_call(&[("TSUMUGI_TOOLS", "read,graph")], "graph");
+    assert_eq!(composed.len(), 12, "{composed:?}");
+    assert!(composed.contains(&"graph".to_string()));
+}
+
 // Point 2: the validator actually rejects raw hostile characters, so the
 // escaping tests above are meaningful. Each raw character must fail.
 #[test]

@@ -89,7 +89,9 @@ const BASE_INSTRUCTIONS: &str = "Persistent, project-scoped TODO tracking backed
         - Blocked work: the error names the blocker(s); pass force=true only when intended.\n\
         - Pick work with `ready`, then start_task. complete_task may require a reason.\n\
         - update_task takes expected_version for optimistic locking.\n\
+        - Single-task tools take `task_ids` (e.g. [\"12\"]); note text uses `body` (e.g. {\"task_ids\":[\"12\"],\"body\":\"...\"}). Old `task_id`/`note` still work with a deprecation warning until 0.4.0.\n\
         - Tasks live under the current project; call project_info to see which one.\n\
+        - `TSUMUGI_TOOLS` accepts comma-separated tool names or the presets `read`, `readwrite`, `full` (default: all tools).\n\
         - Full tool/CLI details: run `tsumugi --help`.";
 
 /// Lock the config mutex, recovering from poisoning. A panic while holding the
@@ -100,24 +102,86 @@ fn lock_config(config: &Mutex<Config>) -> std::sync::MutexGuard<'_, Config> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Read-only preset: common inspection tools only. The compaction family and
+/// the rarely needed `graph` / `critical_path` are intentionally excluded.
+const TOOLS_READ: &[&str] = &[
+    "activity",
+    "errors",
+    "find_duplicates",
+    "get_active_tasks",
+    "get_task",
+    "list_projects",
+    "list_tasks",
+    "project_info",
+    "ready",
+    "stats",
+    "unblocks",
+];
+
+/// Day-to-day preset: read tools plus task/note/view mutations. Admin,
+/// import/export, compaction and graph tools stay in `full`.
+const TOOLS_READWRITE: &[&str] = &[
+    "activity",
+    "add_note",
+    "add_subtask",
+    "add_task",
+    "archive_task",
+    "complete_task",
+    "delete_task",
+    "errors",
+    "find_duplicates",
+    "get_active_tasks",
+    "get_task",
+    "list_projects",
+    "list_tasks",
+    "merge_tasks",
+    "project_info",
+    "purge_task",
+    "ready",
+    "restore_task",
+    "start_task",
+    "stats",
+    "unarchive_task",
+    "unblocks",
+    "unmerge",
+    "update_task",
+    "views",
+];
+
+/// Expand one `TSUMUGI_TOOLS` token: preset names expand to their tool list,
+/// anything else is kept verbatim for the unknown-name check.
+fn expand_tool_token(token: &str, all: &[String]) -> Vec<String> {
+    match token {
+        "read" => TOOLS_READ.iter().map(|s| s.to_string()).collect(),
+        "readwrite" => TOOLS_READWRITE.iter().map(|s| s.to_string()).collect(),
+        "full" => all.to_vec(),
+        other => vec![other.to_string()],
+    }
+}
+
 /// Apply `TSUMUGI_TOOLS` at registration time (B9-3): unknown names fail the
 /// build, everything else is disabled so it is invisible and uncallable.
-/// Returns the instructions string (with the filter note when active).
+/// Presets (`read`, `readwrite`, `full`) expand before validation; an
+/// unfiltered server exposes all tools. Returns the instructions string (with
+/// the filter note when active).
 fn apply_tool_filter(router: &mut ToolRouter<TodoServer>) -> AnyResult<String> {
     let mut instructions = BASE_INSTRUCTIONS.to_string();
     let Ok(spec) = std::env::var("TSUMUGI_TOOLS") else {
         return Ok(instructions);
     };
-    let wanted: Vec<String> = spec
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
     let all: Vec<String> = router
         .list_all()
         .iter()
         .map(|t| t.name.to_string())
         .collect();
+    let mut wanted: Vec<String> = Vec::new();
+    for token in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for name in expand_tool_token(token, &all) {
+            if !wanted.contains(&name) {
+                wanted.push(name);
+            }
+        }
+    }
     for name in &wanted {
         if !all.contains(name) {
             anyhow::bail!("error: UNKNOWN_TOOL_FILTER: {name:?} is not a tool");

@@ -28,7 +28,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
   `purge_task` / `add_note` / `ready` / `unblocks` / `critical_path` / `graph` / `stats` / `find_duplicates` /
   `merge_tasks` / `unmerge` / `sync_comments` / `import_comments` / `activity` / `views` / `export_markdown` /
   `import_markdown` / `project_info` / `list_projects` / `use_project` / `hook_install` / `auto_archive` /
-  `errors` / `compact` / `compact_apply` / `uncompact` など（`server.rs` 参照。`TSUMUGI_TOOLS` で公開ツールを絞り込み可）
+  `errors` / `compact` / `compact_apply` / `uncompact` など（`server.rs` 参照。`TSUMUGI_TOOLS` でプリセット `read` / `readwrite` / `full` またはカンマ区切りの許可リストを指定可能）
 - **ページングと出力形式**: `list_tasks` / `get_active_tasks` / `stats` は `limit`（既定50、0で無制限）と
   `offset`、`format:"json"` に対応
 - **完了理由**: `complete_task` の `reason?`。`config.require_reason=true` で空を拒否
@@ -38,7 +38,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 エージェントに書かせる前提で、壊さない・戻せることを優先しています。
 
 - **dry-run は明示的に指定**: 変更系ツールの多くは既定で書き込み、`dry_run: true` を渡すと「何が起きるか」だけを返します（プレビューは本番と同じ検証を通ります）。`apply` を持つ3ツール（`auto_archive` / `sync_comments` / `import_comments`）は `apply` が既定 false で、`apply=true` を渡すまで書き込みません。`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
-- **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違い・旧名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします
+- **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違いや削除済みの引数名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします。例外は 0.3.0 のみの移行エイリアス `task_id` / `note` で、隠し引数として受理しつつ `warnings`（非 JSON は `warn:` 行）に `deprecated:` を付けます（0.4.0 で削除）
 - **生の JSON-RPC**: `initialize` を先に送る通常のハンドシェイクなら各リクエストの `_meta` は不要。`initialize` 無しの自己完結リクエスト（2026-07-28 以降のインラインライフサイクル。`discover` を含む）は `_meta` に `io.modelcontextprotocol/protocolVersion` と `io.modelcontextprotocol/clientCapabilities` が必要で、無いと `INVALID_PARAMS`（-32602）。最小例: `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 - **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`restore_task` で復元、`purge` は明示したときだけ物理削除（`force` なしでは論理削除済みのみ）
@@ -78,6 +78,25 @@ ai-todo（前身の MCP サーバー）からの呼び出し対応:
 | `modify_task` | `update_task`（`expected_version` 必須） |
 | `note` | `add_note` |
 | `#NNN`（裸） | `t#NNN`（`resolve` で現IDへ） |
+
+### 0.3.0 の引数移行
+
+0.3.0 の破壊的変更です。旧名は **0.3.0 のみ**互換エイリアスとして受理し、`deprecated: task_id -> task_ids` / `deprecated: note -> body` の警告を返します（0.4.0 で削除）。
+
+| 旧 | 新 |
+| --- | --- |
+| `task_id: "12"` | `task_ids: ["12"]`（1件だけのツールでも配列） |
+| `note: "本文"` | `body: "本文"`（`add_task` / `add_subtask` / `update_task` / `add_note`） |
+
+新旧を同時に指定した場合は `VALIDATION` です。`plan_token` はエイリアスを正規化した後の引数から計算するため、旧名と新名で同じトークンになります。ツールスキーマには新名だけが現れます。
+
+### ツールの絞り込み（`TSUMUGI_TOOLS`）
+
+未指定時は全37ツールを公開します（既定を絞るのは 0.4.0 以降）。`TSUMUGI_TOOLS` には次のプリセット、カンマ区切りのツール名、またはその組み合わせ（例: `read,graph`）を指定できます。未知名は起動時に `UNKNOWN_TOOL_FILTER` で失敗します。
+
+- `read`（11）: `activity` / `errors` / `find_duplicates` / `get_active_tasks` / `get_task` / `list_projects` / `list_tasks` / `project_info` / `ready` / `stats` / `unblocks`。読み取り専用ですが `compact` 系と `graph` / `critical_path` は含みません。
+- `readwrite`（25）: `read` に `add_task` / `add_subtask` / `start_task` / `complete_task` / `update_task` / `merge_tasks` / `unmerge` / `archive_task` / `unarchive_task` / `delete_task` / `restore_task` / `purge_task` / `add_note` / `views` を加えた日常操作用。管理・入出力・圧縮・グラフ系は含みません。
+- `full`（37）: 全ツール。
 
 ## インストール
 
@@ -275,14 +294,17 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
   `critical_path`, `graph`, `stats`, `find_duplicates`, `merge_tasks`, `unmerge`,
   `sync_comments`, `import_comments`, `activity`, `views`, `export_markdown`,
   `import_markdown`, `project_info`, `list_projects`, `use_project`, `hook_install`,
-  `auto_archive`, `errors`, `compact`, `compact_apply`, `uncompact` (see `server.rs`; `TSUMUGI_TOOLS` narrows the exposed set).
+  `auto_archive`, `errors`, `compact`, `compact_apply`, `uncompact` (see `server.rs`; `TSUMUGI_TOOLS` accepts the `read` / `readwrite` / `full` presets or a comma-separated allow-list).
 - **Paging & formats**: `limit` / `offset` / `format:"json"` on `list_tasks`,
   `get_active_tasks`, `stats`.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.
 - **Strict arguments**: tool arguments are strict (`deny_unknown_fields`); a
   misspelled or retired key is `INVALID_PARAMS` (-32602) and the message lists
   the accepted names. Argument errors are a JSON-RPC **protocol** error
-  (-32602), so a client that only checks `isError` misses them.
+  (-32602), so a client that only checks `isError` misses them. Exception:
+  in 0.3.0 only the migration aliases `task_id` / `note` are accepted as hidden
+  arguments with a `deprecated:` warning in `warnings` (or a `warn:` line);
+  they are removed in 0.4.0.
 - **Raw JSON-RPC**: with a normal `initialize` handshake, per-request `_meta`
   is optional. A self-contained request without `initialize` (the 2026-07-28
   inline lifecycle, including `discover`) must carry `_meta` with
@@ -306,6 +328,25 @@ Call mapping from ai-todo (the predecessor MCP server):
 | `modify_task` | `update_task` (`expected_version` required) |
 | `note` | `add_note` |
 | `#NNN` (bare) | `t#NNN` (map to the current id with `resolve`) |
+
+### Migrating to 0.3.0 arguments
+
+This is the 0.3.0 breaking change. The old names are accepted as compatibility aliases **only in 0.3.0**, with `deprecated: task_id -> task_ids` / `deprecated: note -> body` warnings (removed in 0.4.0).
+
+| Old | New |
+| --- | --- |
+| `task_id: "12"` | `task_ids: ["12"]` (an array even for single-target tools) |
+| `note: "body text"` | `body: "body text"` (`add_task` / `add_subtask` / `update_task` / `add_note`) |
+
+Passing both old and new names is `VALIDATION`. `plan_token` is computed after alias normalization, so the old and new spellings produce the same token. Tool schemas expose only the new names.
+
+### Tool presets (`TSUMUGI_TOOLS`)
+
+With no setting all 37 tools are exposed (narrowing the default is deferred to 0.4.0). `TSUMUGI_TOOLS` accepts the following presets, a comma-separated tool list, or a combination (e.g. `read,graph`). An unknown name fails startup with `UNKNOWN_TOOL_FILTER`.
+
+- `read` (11): `activity`, `errors`, `find_duplicates`, `get_active_tasks`, `get_task`, `list_projects`, `list_tasks`, `project_info`, `ready`, `stats`, `unblocks`. Read-only, intentionally excluding the compaction family and `graph` / `critical_path`.
+- `readwrite` (25): `read` plus `add_task`, `add_subtask`, `start_task`, `complete_task`, `update_task`, `merge_tasks`, `unmerge`, `archive_task`, `unarchive_task`, `delete_task`, `restore_task`, `purge_task`, `add_note`, `views` for day-to-day work. Admin, import/export, compaction and graph tools stay in `full`.
+- `full` (37): every tool.
 
 ### Install
 

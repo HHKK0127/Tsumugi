@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Breaking
+
+- **Unified MCP argument names.** `task_id` -> `task_ids` (always an array,
+  including single-target tools such as `start_task`, `update_task`,
+  `get_task`, `add_note`, `activity`, `unblocks`, `compact_apply`,
+  `uncompact`, `unmerge`) and `note` -> `body` (`add_task`, `add_subtask`,
+  `update_task`, `add_note`). Tool schemas expose only the new names.
+- **`plan_token` hashing canonicalizes aliases and key order.** Old and new
+  spellings of the same request produce the same token.
+
+### Added
+
+- **`TSUMUGI_TOOLS` presets.** `TSUMUGI_TOOLS=read` exposes 11 common read-only
+  tools (the compaction family and `graph` / `critical_path` are excluded),
+  `readwrite` exposes 25 day-to-day read/write tools, and `full` exposes all
+  37. Presets compose with comma-separated tool names; the default remains all
+  37 tools in 0.3.0 (narrowing the default is deferred to 0.4.0).
+
+### Deprecated
+
+- **Old MCP argument names `task_id` and `note` are accepted only in 0.3.0.**
+  They remain as hidden `Option` aliases until 0.4.0, emit
+  `deprecated: task_id -> task_ids` / `deprecated: note -> body` through the
+  result warnings (`warnings` in JSON envelopes, `warn:` lines otherwise), and
+  specifying both old and new names is `VALIDATION`. A schema guard test
+  asserts no tool exposes the old names.
+
 ## [0.2.14] - 2026-12-17
 
 ### Added

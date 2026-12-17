@@ -44,7 +44,8 @@ enum Command {
     /// Run the MCP server over stdio (default).
     ///
     /// `TSUMUGI_TOOLS=ready,list_tasks` limits the exposed tools to that
-    /// comma-separated allow-list (an unknown name fails startup).
+    /// comma-separated allow-list; `read`, `readwrite` and `full` are presets
+    /// (an unknown name fails startup).
     Serve,
     /// Import/refresh TODO comments from git.
     #[command(name = "sync")]
