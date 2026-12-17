@@ -212,10 +212,13 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
         &mut out,
         "COMPACTED_SUMMARY_EMPTY",
         "WITH latest AS (
-             SELECT project_id, task_id, action, new_value,
-                    ROW_NUMBER() OVER (PARTITION BY project_id, task_id ORDER BY id DESC) AS rn
-               FROM activity_log
-              WHERE action IN ('compact','uncompact') AND task_id IS NOT NULL
+             SELECT a.project_id, a.task_id, a.action, a.new_value,
+                    ROW_NUMBER() OVER (PARTITION BY a.project_id, a.task_id ORDER BY a.id DESC) AS rn
+               FROM activity_log a
+              WHERE a.action IN ('compact','uncompact') AND a.task_id IS NOT NULL
+                AND a.id > COALESCE((SELECT MAX(r.id) FROM activity_log r
+                                      WHERE r.project_id = a.project_id
+                                        AND r.task_id IS NULL AND r.action = 'replace'), 0)
          )
          SELECT project_id, task_id FROM latest
           WHERE rn = 1 AND action = 'compact'
@@ -227,10 +230,13 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
         &mut out,
         "COMPACTED_ORIGINAL_MISSING",
         "WITH latest AS (
-             SELECT project_id, task_id, action, old_value,
-                    ROW_NUMBER() OVER (PARTITION BY project_id, task_id ORDER BY id DESC) AS rn
-               FROM activity_log
-              WHERE action IN ('compact','uncompact') AND task_id IS NOT NULL
+             SELECT a.project_id, a.task_id, a.action, a.old_value,
+                    ROW_NUMBER() OVER (PARTITION BY a.project_id, a.task_id ORDER BY a.id DESC) AS rn
+               FROM activity_log a
+              WHERE a.action IN ('compact','uncompact') AND a.task_id IS NOT NULL
+                AND a.id > COALESCE((SELECT MAX(r.id) FROM activity_log r
+                                      WHERE r.project_id = a.project_id
+                                        AND r.task_id IS NULL AND r.action = 'replace'), 0)
          )
          SELECT project_id, task_id FROM latest
           WHERE rn = 1 AND action = 'compact'

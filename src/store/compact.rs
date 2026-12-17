@@ -116,6 +116,9 @@ fn is_compacted_conn(conn: &Connection, project_id: i64, task_id: &str) -> Resul
         .query_row(
             "SELECT action FROM activity_log
               WHERE project_id = ?1 AND task_id = ?2 AND action IN ('compact','uncompact')
+                AND id > COALESCE((SELECT MAX(r.id) FROM activity_log r
+                                   WHERE r.project_id = ?1 AND r.task_id IS NULL
+                                     AND r.action = 'replace'), 0)
               ORDER BY id DESC LIMIT 1",
             params![project_id, task_id],
             |r| r.get(0),
@@ -361,6 +364,9 @@ fn uncompact_state_conn(
         .query_row(
             "SELECT action, old_value, new_value FROM activity_log
               WHERE project_id = ?1 AND task_id = ?2 AND action IN ('compact','uncompact')
+                AND id > COALESCE((SELECT MAX(r.id) FROM activity_log r
+                                   WHERE r.project_id = ?1 AND r.task_id IS NULL
+                                     AND r.action = 'replace'), 0)
               ORDER BY id DESC LIMIT 1",
             params![project_id, task_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

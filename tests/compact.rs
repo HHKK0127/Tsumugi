@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::Value;
 use tsumugi::db;
-use tsumugi::store::Store;
+use tsumugi::store::{ImportedTask, Store};
 
 fn setup() -> (Store, tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -247,6 +247,55 @@ fn compact_apply_archives_and_uncompact_restores() {
     assert!(violations
         .iter()
         .any(|v| v.check == "COMPACTED_ORIGINAL_MISSING"));
+}
+
+// 0.3.0 A11: a `--replace` boundary resets the compacted marker; old compact
+// activity rows before the replace row belong to the replaced task.
+#[test]
+fn compact_marker_respects_replace_boundary() {
+    let (store, _dir, root) = setup();
+    let pid = store.ensure_project(&root, None).unwrap();
+    let id = add(
+        &store,
+        pid,
+        "old task",
+        "done",
+        None,
+        Some(&"o".repeat(300)),
+    );
+    store.compact_apply(pid, &id, "old summary").unwrap();
+    assert!(store.is_compacted(pid, &id).unwrap());
+
+    store
+        .apply_import(
+            pid,
+            true,
+            &[ImportedTask {
+                id: id.clone(),
+                title: "replacement task".to_string(),
+                status: "done".to_string(),
+                parent_id: None,
+                sources: Vec::new(),
+            }],
+        )
+        .unwrap();
+    let fresh = store.get_task(pid, &id).unwrap().unwrap();
+    assert_eq!(fresh.title, "replacement task");
+    assert!(
+        !store.is_compacted(pid, &id).unwrap(),
+        "pre-replace compact marker must not mark the replacement task"
+    );
+    let err = store.uncompact(pid, &id).unwrap_err().to_string();
+    assert!(err.contains("not compacted"), "{err}");
+
+    // The replacement task can be compacted and uncompacted normally.
+    store.add_note(pid, &id, "fresh original body").unwrap();
+    let outcome = store.compact_apply(pid, &id, "fresh summary").unwrap();
+    assert_eq!(outcome.notes, 1);
+    let restored = store.uncompact(pid, &id).unwrap();
+    assert_eq!(restored.notes, 1);
+    let task = store.get_task(pid, &id).unwrap().unwrap();
+    assert_eq!(task.notes[0].body, "fresh original body");
 }
 
 #[test]
