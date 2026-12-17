@@ -110,19 +110,30 @@ fn archived_text(archived: &ArchivedBody) -> String {
     task_body(archived.description.as_deref(), &notes)
 }
 
+/// SQL predicate keeping `activity_log` rows after the project's latest
+/// project-level `replace` marker. Task ids are reused by `--replace`, so rows
+/// before that marker belong to a different task. `alias` aliases
+/// `activity_log`; `project_expr` is its project id expression.
+pub(crate) fn after_replace_boundary(alias: &str, project_expr: &str) -> String {
+    format!(
+        "{alias}.id > COALESCE((SELECT MAX(r.id) FROM activity_log r
+                                 WHERE r.project_id = {project_expr}
+                                   AND r.task_id IS NULL AND r.action = 'replace'), 0)"
+    )
+}
+
 /// Whether the task's latest compaction event is `compact` (not `uncompact`).
 fn is_compacted_conn(conn: &Connection, project_id: i64, task_id: &str) -> Result<bool> {
+    let sql = format!(
+        "SELECT a.action FROM activity_log a
+          WHERE a.project_id = ?1 AND a.task_id = ?2
+            AND a.action IN ('compact','uncompact')
+            AND {}
+          ORDER BY a.id DESC LIMIT 1",
+        after_replace_boundary("a", "?1")
+    );
     let action: Option<String> = conn
-        .query_row(
-            "SELECT action FROM activity_log
-              WHERE project_id = ?1 AND task_id = ?2 AND action IN ('compact','uncompact')
-                AND id > COALESCE((SELECT MAX(r.id) FROM activity_log r
-                                   WHERE r.project_id = ?1 AND r.task_id IS NULL
-                                     AND r.action = 'replace'), 0)
-              ORDER BY id DESC LIMIT 1",
-            params![project_id, task_id],
-            |r| r.get(0),
-        )
+        .query_row(&sql, params![project_id, task_id], |r| r.get(0))
         .optional()?;
     Ok(action.as_deref() == Some("compact"))
 }
@@ -360,17 +371,18 @@ fn uncompact_state_conn(
     if exists.is_none() {
         return Err(coded("NOT_FOUND", format!("task #{task_id} not found")));
     }
+    let sql = format!(
+        "SELECT a.action, a.old_value, a.new_value FROM activity_log a
+          WHERE a.project_id = ?1 AND a.task_id = ?2
+            AND a.action IN ('compact','uncompact')
+            AND {}
+          ORDER BY a.id DESC LIMIT 1",
+        after_replace_boundary("a", "?1")
+    );
     let row: Option<(String, Option<String>, Option<String>)> = conn
-        .query_row(
-            "SELECT action, old_value, new_value FROM activity_log
-              WHERE project_id = ?1 AND task_id = ?2 AND action IN ('compact','uncompact')
-                AND id > COALESCE((SELECT MAX(r.id) FROM activity_log r
-                                   WHERE r.project_id = ?1 AND r.task_id IS NULL
-                                     AND r.action = 'replace'), 0)
-              ORDER BY id DESC LIMIT 1",
-            params![project_id, task_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .query_row(&sql, params![project_id, task_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
     let Some((action, old_value, new_value)) = row else {
         return Err(coded(

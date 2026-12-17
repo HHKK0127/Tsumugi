@@ -207,40 +207,44 @@ pub fn run_all(conn: &Connection) -> Result<Vec<Violation>> {
           GROUP BY project_id, lower(trim(name)) HAVING COUNT(*) > 1",
         "delete or rename one of the colliding views",
     )?;
-    collect(
-        conn,
-        &mut out,
-        "COMPACTED_SUMMARY_EMPTY",
+    let summary_empty_sql = format!(
         "WITH latest AS (
              SELECT a.project_id, a.task_id, a.action, a.new_value,
                     ROW_NUMBER() OVER (PARTITION BY a.project_id, a.task_id ORDER BY a.id DESC) AS rn
                FROM activity_log a
               WHERE a.action IN ('compact','uncompact') AND a.task_id IS NOT NULL
-                AND a.id > COALESCE((SELECT MAX(r.id) FROM activity_log r
-                                      WHERE r.project_id = a.project_id
-                                        AND r.task_id IS NULL AND r.action = 'replace'), 0)
+                AND {}
          )
          SELECT project_id, task_id FROM latest
           WHERE rn = 1 AND action = 'compact'
             AND (new_value IS NULL OR trim(new_value) = '')",
-        "restore the summary or run `tsumugi uncompact <id>`",
-    )?;
+        crate::store::after_replace_boundary("a", "a.project_id")
+    );
     collect(
         conn,
         &mut out,
-        "COMPACTED_ORIGINAL_MISSING",
+        "COMPACTED_SUMMARY_EMPTY",
+        &summary_empty_sql,
+        "restore the summary or run `tsumugi uncompact <id>`",
+    )?;
+    let original_missing_sql = format!(
         "WITH latest AS (
              SELECT a.project_id, a.task_id, a.action, a.old_value,
                     ROW_NUMBER() OVER (PARTITION BY a.project_id, a.task_id ORDER BY a.id DESC) AS rn
                FROM activity_log a
               WHERE a.action IN ('compact','uncompact') AND a.task_id IS NOT NULL
-                AND a.id > COALESCE((SELECT MAX(r.id) FROM activity_log r
-                                      WHERE r.project_id = a.project_id
-                                        AND r.task_id IS NULL AND r.action = 'replace'), 0)
+                AND {}
          )
          SELECT project_id, task_id FROM latest
           WHERE rn = 1 AND action = 'compact'
             AND (old_value IS NULL OR trim(old_value) = '')",
+        crate::store::after_replace_boundary("a", "a.project_id")
+    );
+    collect(
+        conn,
+        &mut out,
+        "COMPACTED_ORIGINAL_MISSING",
+        &original_missing_sql,
         "restore the archived original notes from backup or run `tsumugi uncompact <id>` after repair",
     )?;
     check_saved_views_runnable(conn, &mut out)?;

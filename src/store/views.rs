@@ -60,15 +60,16 @@ impl Store {
     /// by `show` to report `in_progress_since` / `elapsed_seconds`.
     pub fn in_progress_since(&self, project_id: i64, id: &str) -> Result<Option<String>> {
         let conn = self.lock();
+        let sql = format!(
+            "SELECT a.at FROM activity_log a
+              WHERE a.project_id = ?1 AND a.task_id = ?2 AND a.action = 'status'
+                AND a.new_value = 'in_progress'
+                AND {}
+              ORDER BY a.id DESC LIMIT 1",
+            super::compact::after_replace_boundary("a", "?1")
+        );
         Ok(conn
-            .query_row(
-                "SELECT at FROM activity_log
-                  WHERE project_id = ?1 AND task_id = ?2 AND action = 'status'
-                    AND new_value = 'in_progress'
-                  ORDER BY id DESC LIMIT 1",
-                params![project_id, id],
-                |r| r.get(0),
-            )
+            .query_row(&sql, params![project_id, id], |r| r.get(0))
             .optional()?)
     }
 

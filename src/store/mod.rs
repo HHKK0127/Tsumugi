@@ -197,6 +197,7 @@ pub(crate) use relations::*;
 mod mutate;
 pub use mutate::*;
 mod compact;
+pub(crate) use compact::after_replace_boundary;
 pub use compact::*;
 
 impl Store {
