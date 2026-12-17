@@ -255,14 +255,31 @@ fn plan_module_has_no_writer() {
 }
 
 // M6-45: no raw `!apply` remains; the MCP tools go through `resolve_dry_run`.
+// Scan the module root and every server submodule (tools_task/query/admin/...).
 #[test]
 fn dry_run_is_resolved_centrally() {
-    let server = include_str!("../src/server.rs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("server.rs")];
+    for entry in std::fs::read_dir(root.join("server")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut server = String::new();
+    for path in &files {
+        server.push_str(&std::fs::read_to_string(path).unwrap());
+        server.push('\n');
+    }
     assert!(
         !server.contains("!apply"),
         "server must not derive dry-run from apply"
     );
-    assert!(server.contains("resolve_dry_run"));
+    assert!(
+        server.contains("resolve_dry_run"),
+        "server modules must call resolve_dry_run"
+    );
 }
 
 // Supplement: `import_comments(force=true)` actually creates the duplicate.

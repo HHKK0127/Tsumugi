@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! MCP `query` tools.
+//! MCP query tools.
 
 use super::*;
 use rmcp::{tool, tool_router};
@@ -207,26 +207,6 @@ pub(super) struct ViewsArgs {
     plan_token: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ActivityArgs {
-    /// Return the M5 output contract (single JSON object).
-    #[serde(default)]
-    json: bool,
-    /// Only entries for this task, plus project-level `replace` markers
-    /// (history before a `replace` row belongs to a different task reusing the id).
-    #[serde(default)]
-    task_id: Option<String>,
-    /// Only entries at or after this ISO timestamp.
-    #[serde(default)]
-    since: Option<String>,
-    /// Maximum entries to return (default 50).
-    #[serde(default)]
-    limit: Option<usize>,
-    #[serde(default)]
-    project: Option<String>,
-}
-
 #[tool_router(router = tool_router_query, vis = "pub(super)")]
 impl TodoServer {
     #[tool(description = "List tasks as a Markdown tree.")]
@@ -377,95 +357,6 @@ impl TodoServer {
             body.push_str(&format!("\n\n{note}"));
         }
         text_result(format!("## Active tasks in `{root}`\n\n{body}"))
-    }
-
-    #[tool(description = "Show the activity log (newest first).")]
-    async fn activity(
-        &self,
-        Parameters(args): Parameters<ActivityArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
-        let limit = args.limit.unwrap_or(50);
-        let task_id = args.task_id.as_deref().map(clean_id);
-        if args.json {
-            let rows = self
-                .store
-                .activity(
-                    project_id,
-                    task_id.as_deref(),
-                    args.since.as_deref(),
-                    usize::MAX,
-                )
-                .map_err(internal)?;
-            let records: Vec<crate::output::Record> = rows
-                .iter()
-                .map(|row| {
-                    use serde_json::Value;
-                    crate::output::record(vec![
-                        ("at", Value::from(row.at.clone())),
-                        ("actor", Value::from(row.actor.clone())),
-                        ("action", Value::from(row.action.clone())),
-                        (
-                            "field",
-                            row.field.clone().map(Value::from).unwrap_or(Value::Null),
-                        ),
-                        (
-                            "old_value",
-                            row.old_value
-                                .clone()
-                                .map(Value::from)
-                                .unwrap_or(Value::Null),
-                        ),
-                        (
-                            "new_value",
-                            row.new_value
-                                .clone()
-                                .map(Value::from)
-                                .unwrap_or(Value::Null),
-                        ),
-                        (
-                            "task_id",
-                            row.task_id.clone().map(Value::from).unwrap_or(Value::Null),
-                        ),
-                    ])
-                })
-                .collect();
-            let (slice, total, truncated) = crate::output::paginate(records, Some(limit), None);
-            return text_result(crate::output::render(
-                crate::output::Mode::Json,
-                &slice,
-                total,
-                truncated,
-                &[],
-            ));
-        }
-        let rows = self
-            .store
-            .activity(project_id, task_id.as_deref(), args.since.as_deref(), limit)
-            .map_err(internal)?;
-        if rows.is_empty() {
-            return text_result("No activity.");
-        }
-        let lines: Vec<String> = rows
-            .iter()
-            .map(|row| {
-                let mut line = format!("{}  {}  {}", row.at, row.actor, row.action);
-                if let Some(field) = &row.field {
-                    line.push_str(&format!("  {field}"));
-                }
-                match (&row.old_value, &row.new_value) {
-                    (Some(old), Some(new)) => line.push_str(&format!("  {old} -> {new}")),
-                    (None, Some(new)) => line.push_str(&format!("  {new}")),
-                    (Some(old), None) => line.push_str(&format!("  {old}")),
-                    _ => {}
-                }
-                if let Some(task_id) = &row.task_id {
-                    line.push_str(&format!("  #{task_id}"));
-                }
-                line
-            })
-            .collect();
-        text_result(lines.join("\n"))
     }
 
     #[tool(description = "Save, list, or delete named views (query strings).")]

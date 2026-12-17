@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **`tools_note` server module.** Notes/activity/detail and lifecycle tools
+  move out of `src/server/tools_task.rs` into `src/server/tools_note.rs`; its
+  router is combined with the existing routers in `src/server.rs` (tool count
+  stays 34, every server module is now below 50 KB). `tests/plan_gate.rs` now
+  scans `src/server.rs` plus all `src/server/*.rs` files instead of only the
+  module root. README clarifies that `--replace`'s `lossy:` activity notice
+  means existing `activity_log` rows remain while `notes` etc. are lost.
+
 ## [0.2.13] - 2026-12-16
 
 ### Changed

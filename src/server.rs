@@ -25,10 +25,10 @@ use serde_json::json;
 // upstream wrapper turns the same failure into a plain `isError` tool result,
 // which loses the error code. serde's `deny_unknown_fields` message already
 // lists the accepted field names.
-// Dry-run resolution for apply/dry_run tools goes through `crate::plan::resolve_dry_run`.
 // Submodules (router methods are combined in one place).
 mod helpers;
 mod tools_admin;
+mod tools_note;
 mod tools_query;
 mod tools_task;
 pub use helpers::*;
@@ -166,7 +166,10 @@ impl TodoServer {
     }
 
     fn tool_router() -> ToolRouter<Self> {
-        Self::tool_router_task() + Self::tool_router_query() + Self::tool_router_admin()
+        Self::tool_router_task()
+            + Self::tool_router_note()
+            + Self::tool_router_query()
+            + Self::tool_router_admin()
     }
 }
 
