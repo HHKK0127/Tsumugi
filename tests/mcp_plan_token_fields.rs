@@ -121,9 +121,7 @@ fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     (dir, proj, db, log)
 }
 
-fn add(proj: &Path, db: &Path, log: &Path, title: &str) -> String {
-    let result = call_tool_result(proj, db, log, "add_task", json!({"title": title}));
-    assert_ne!(result["isError"], true, "{result}");
+fn id_of(proj: &Path, db: &Path, title: &str) -> String {
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.query_row(
         "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id
@@ -132,6 +130,12 @@ fn add(proj: &Path, db: &Path, log: &Path, title: &str) -> String {
         |row| row.get(0),
     )
     .unwrap()
+}
+
+fn add(proj: &Path, db: &Path, log: &Path, title: &str) -> String {
+    let result = call_tool_result(proj, db, log, "add_task", json!({"title": title}));
+    assert_ne!(result["isError"], true, "{result}");
+    id_of(proj, db, title)
 }
 
 fn version_of(proj: &Path, db: &Path, log: &Path, id: &str) -> i64 {
@@ -208,6 +212,10 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
     (
         "add_note",
         &["dry_run", "note", "plan_token", "project", "task_id"],
+    ),
+    (
+        "compact_apply",
+        &["dry_run", "plan_token", "project", "summary", "task_id"],
     ),
     (
         "archive_task",
@@ -375,6 +383,10 @@ const EXPECTED_FIELDS: &[(&str, &[&str])] = &[
             "title",
         ],
     ),
+    (
+        "uncompact",
+        &["dry_run", "plan_token", "project", "task_id"],
+    ),
     ("use_project", &["dry_run", "plan_token", "root"]),
     (
         "views",
@@ -478,7 +490,7 @@ fn dry_run_tool_fields_match_the_hardcoded_list() {
         .map(|(name, _)| name.to_string())
         .collect();
     assert_eq!(with_dry_run, expected_tools);
-    assert_eq!(with_dry_run.len(), 21);
+    assert_eq!(with_dry_run.len(), 23);
 }
 
 #[test]
@@ -551,6 +563,56 @@ fn every_field_changes_the_plan_token() {
             ("task_id", Some(json!("1")), Some(json!("2"))),
             ("note", Some(json!("n1")), Some(json!("n2"))),
         ],
+    );
+
+    // compact_apply needs done/archived tasks with a body; uncompact needs
+    // compacted ones. Tasks 8/9 are done+noted; 10/11 are then compacted.
+    for title in ["compact-a", "compact-b", "uncompact-a", "uncompact-b"] {
+        let r = call_tool_result(
+            &proj,
+            &db,
+            &log,
+            "add_task",
+            json!({"title": title, "status": "done", "note": "body"}),
+        );
+        assert_ne!(r["isError"], true, "{title}: {r}");
+    }
+    let compact_a = id_of(&proj, &db, "compact-a");
+    let compact_b = id_of(&proj, &db, "compact-b");
+    let uncompact_a = id_of(&proj, &db, "uncompact-a");
+    let uncompact_b = id_of(&proj, &db, "uncompact-b");
+    for id in [&uncompact_a, &uncompact_b] {
+        let r = call_tool_result(
+            &proj,
+            &db,
+            &log,
+            "compact_apply",
+            json!({"task_id": id, "summary": "pre"}),
+        );
+        assert_ne!(r["isError"], true, "{id}: {r}");
+    }
+    assert_variants(
+        &proj,
+        &db,
+        &log,
+        "compact_apply",
+        json!({"task_id": compact_a, "summary": "s0"}),
+        &[
+            ("task_id", Some(json!(compact_a)), Some(json!(compact_b))),
+            ("summary", Some(json!("s1")), Some(json!("s2"))),
+        ],
+    );
+    assert_variants(
+        &proj,
+        &db,
+        &log,
+        "uncompact",
+        json!({"task_id": uncompact_a}),
+        &[(
+            "task_id",
+            Some(json!(uncompact_a)),
+            Some(json!(uncompact_b)),
+        )],
     );
 
     assert_variants(

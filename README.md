@@ -23,12 +23,12 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 - **楽観ロック**: 各タスクが `version` を持ち、`update_task` の `expected_version` で競合を検出
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`purge=true`/`purge_task` で物理削除、`restore_task` で復元
 - **プロジェクト自動判定**: `--root` > `TSUMUGI_PROJECT` > マーカー探索 > 設定の既定値 > cwd（ホーム分裂を回避）
-- **MCPツール（34個）**: `add_task` / `add_subtask` / `get_task` / `list_tasks` / `get_active_tasks` / `start_task` /
+- **MCPツール（37個）**: `add_task` / `add_subtask` / `get_task` / `list_tasks` / `get_active_tasks` / `start_task` /
   `complete_task` / `archive_task` / `unarchive_task` / `update_task` / `delete_task` / `restore_task` /
   `purge_task` / `add_note` / `ready` / `unblocks` / `critical_path` / `graph` / `stats` / `find_duplicates` /
   `merge_tasks` / `unmerge` / `sync_comments` / `import_comments` / `activity` / `views` / `export_markdown` /
   `import_markdown` / `project_info` / `list_projects` / `use_project` / `hook_install` / `auto_archive` /
-  `errors` など（`server.rs` 参照。`TSUMUGI_TOOLS` で公開ツールを絞り込み可）
+  `errors` / `compact` / `compact_apply` / `uncompact` など（`server.rs` 参照。`TSUMUGI_TOOLS` で公開ツールを絞り込み可）
 - **ページングと出力形式**: `list_tasks` / `get_active_tasks` / `stats` は `limit`（既定50、0で無制限）と
   `offset`、`format:"json"` に対応
 - **完了理由**: `complete_task` の `reason?`。`config.require_reason=true` で空を拒否
@@ -268,14 +268,14 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
   `purge=true` / `purge_task` removes permanently.
 - **Project resolution**: `--root` > `TSUMUGI_PROJECT` > nearest marker dir > configured
   default > cwd (prevents the "home split").
-- **MCP tools (34)**: `add_task`, `add_subtask`, `get_task`, `list_tasks`,
+- **MCP tools (37)**: `add_task`, `add_subtask`, `get_task`, `list_tasks`,
   `get_active_tasks`, `start_task`, `complete_task`, `archive_task`,
   `unarchive_task`, `update_task`,
   `delete_task`, `restore_task`, `purge_task`, `add_note`, `ready`, `unblocks`,
   `critical_path`, `graph`, `stats`, `find_duplicates`, `merge_tasks`, `unmerge`,
   `sync_comments`, `import_comments`, `activity`, `views`, `export_markdown`,
   `import_markdown`, `project_info`, `list_projects`, `use_project`, `hook_install`,
-  `auto_archive`, `errors` (see `server.rs`; `TSUMUGI_TOOLS` narrows the exposed set).
+  `auto_archive`, `errors`, `compact`, `compact_apply`, `uncompact` (see `server.rs`; `TSUMUGI_TOOLS` narrows the exposed set).
 - **Paging & formats**: `limit` / `offset` / `format:"json"` on `list_tasks`,
   `get_active_tasks`, `stats`.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.

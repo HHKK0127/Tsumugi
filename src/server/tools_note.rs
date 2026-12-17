@@ -2,6 +2,7 @@
 //! MCP note/activity, detail inspection and lifecycle tools.
 
 use super::*;
+use chrono::{Duration, SecondsFormat, Utc};
 use rmcp::{tool, tool_router};
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -165,6 +166,61 @@ pub(super) struct ActivityArgs {
     limit: Option<usize>,
     #[serde(default)]
     project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompactArgs {
+    /// Only tasks whose updated_at is older than this many days.
+    older_than: u32,
+    /// Minimum total body characters to report (default 200).
+    #[serde(default)]
+    min_chars: Option<usize>,
+    /// Maximum candidates to return (default 10; 0 = all).
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Number of candidates to skip (for paging; default 0).
+    #[serde(default)]
+    offset: Option<usize>,
+    /// Return the M5 JSON output contract.
+    #[serde(default)]
+    json: bool,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompactApplyArgs {
+    /// Task id (a leading `t#` or `#` is allowed).
+    task_id: String,
+    /// Non-empty summary to keep as the only note.
+    summary: String,
+    /// Report what would change without writing.
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UncompactArgs {
+    /// Task id (a leading `t#` or `#` is allowed).
+    task_id: String,
+    /// Report what would change without writing.
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    project: Option<String>,
+    /// The `plan_token` returned by a previous `dry_run`; a mismatch is
+    /// `PLAN_TOKEN_MISMATCH` and writes nothing (optional).
+    #[serde(default)]
+    plan_token: Option<String>,
 }
 
 #[tool_router(router = tool_router_note, vis = "pub(super)")]
@@ -795,5 +851,156 @@ impl TodoServer {
             })
             .collect();
         text_result(lines.join("\n"))
+    }
+    #[tool(
+        description = "List old done/archived tasks with long bodies (description+notes) as compaction candidates; returns candidate bodies for a summarizer."
+    )]
+    async fn compact(
+        &self,
+        Parameters(args): Parameters<CompactArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let days = match Duration::try_days(args.older_than as i64) {
+            Some(days) => days,
+            None => {
+                return error_result_details(
+                    "VALIDATION",
+                    "older_than is too large",
+                    None,
+                    json!({ "older_than": args.older_than }),
+                )
+            }
+        };
+        let cutoff = (Utc::now() - days).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let min_chars = args.min_chars.unwrap_or(200);
+        let limit = args.limit.unwrap_or(10);
+        let offset = args.offset.unwrap_or(0);
+        let page = self
+            .store
+            .compact_page(project_id, &cutoff, min_chars, limit, offset)
+            .map_err(internal)?;
+        if args.json {
+            let records: Vec<crate::output::Record> = page
+                .records
+                .iter()
+                .map(|c| {
+                    use serde_json::Value;
+                    crate::output::record(vec![
+                        ("id", Value::from(c.id.clone())),
+                        ("title", Value::from(c.title.clone())),
+                        ("status", Value::from(c.status.clone())),
+                        ("updated_at", Value::from(c.updated_at.clone())),
+                        ("note_count", Value::from(c.note_count)),
+                        ("chars", Value::from(c.chars)),
+                        ("body", Value::from(c.body.clone())),
+                    ])
+                })
+                .collect();
+            return text_result(crate::output::render(
+                crate::output::Mode::Json,
+                &records,
+                page.total,
+                page.truncated,
+                &[],
+            ));
+        }
+        if page.total == 0 {
+            return text_result("No compaction candidates.");
+        }
+        let mut lines = vec![format!(
+            "# compaction candidates: total={}, offset={}, shown={}, truncated={} (older than {} day(s), min {} chars)",
+            page.total,
+            offset,
+            page.records.len(),
+            page.truncated,
+            args.older_than,
+            min_chars
+        )];
+        for c in &page.records {
+            lines.push(format!(
+                "\n## #{} [{}] {} (updated {}, {} note(s), {} chars)",
+                c.id, c.status, c.title, c.updated_at, c.note_count, c.chars
+            ));
+            lines.push(c.body.clone());
+        }
+        if page.truncated {
+            lines.push("\n_more candidates exist; pass `offset` to page._".to_string());
+        }
+        text_result(lines.join("\n"))
+    }
+
+    #[tool(
+        description = "Replace a done/archived task's body (description+notes) with a non-empty summary; the original is archived in activity_log and can be restored with uncompact."
+    )]
+    async fn compact_apply(
+        &self,
+        Parameters(args): Parameters<CompactApplyArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let fingerprint = args_fingerprint(&args);
+        let id = clean_id(&args.task_id);
+        let summary = args.summary.clone();
+        if args.dry_run || args.plan_token.is_some() {
+            let plan = match self.store.compact_plan(project_id, &id, &summary) {
+                Ok(plan) => plan,
+                Err(err) => return commit_error(&err),
+            };
+            let lines = vec![format!(
+                "dry-run: would compact #{}: {} note(s) ({} chars) -> summary ({} chars)",
+                plan.id, plan.notes, plan.old_chars, plan.summary_chars
+            )];
+            let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+            let token = preview_token(project_id, &versions, &lines, &fingerprint);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
+        }
+        match self.store.compact_apply(project_id, &id, &summary) {
+            Ok(outcome) => text_result(format!(
+                "compacted #{}: {} note(s) ({} chars) -> summary ({} chars)",
+                outcome.id, outcome.notes, outcome.old_chars, outcome.summary_chars
+            )),
+            Err(err) => commit_error(&err),
+        }
+    }
+
+    #[tool(
+        description = "Restore a compacted task's original description+notes from activity_log."
+    )]
+    async fn uncompact(
+        &self,
+        Parameters(args): Parameters<UncompactArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (project_id, _root, _) = self.resolve(args.project.as_deref()).map_err(internal)?;
+        let fingerprint = args_fingerprint(&args);
+        let id = clean_id(&args.task_id);
+        if args.dry_run || args.plan_token.is_some() {
+            let plan = match self.store.uncompact_plan(project_id, &id) {
+                Ok(plan) => plan,
+                Err(err) => return commit_error(&err),
+            };
+            let lines = vec![format!(
+                "dry-run: would uncompact #{}: restore {} note(s) ({} chars)",
+                plan.id, plan.notes, plan.chars
+            )];
+            let versions = versions_of(&self.store, project_id, std::slice::from_ref(&id))?;
+            let token = preview_token(project_id, &versions, &lines, &fingerprint);
+            if args.dry_run {
+                return dry_run_result(project_id, lines, token);
+            }
+            if let Some(result) = plan_token_mismatch(&args.plan_token, &token) {
+                return result;
+            }
+        }
+        match self.store.uncompact(project_id, &id) {
+            Ok(outcome) => text_result(format!(
+                "uncompacted #{}: restored {} note(s) ({} chars)",
+                outcome.id, outcome.notes, outcome.chars
+            )),
+            Err(err) => commit_error(&err),
+        }
     }
 }

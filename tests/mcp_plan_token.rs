@@ -143,7 +143,7 @@ fn status_of(dir: &Path, db: &Path, log: &Path, id: &str) -> String {
 }
 
 // Completeness: every tool whose input schema has `dry_run` also accepts
-// `plan_token` (21 tools: 20 arg structs, AddTaskArgs serves add_task and
+// `plan_token` (23 tools: 22 arg structs, AddTaskArgs serves add_task and
 // add_subtask).
 #[test]
 fn every_dry_run_tool_accepts_plan_token() {
@@ -173,6 +173,7 @@ fn every_dry_run_tool_accepts_plan_token() {
         "update_task",
         "delete_task",
         "add_note",
+        "compact_apply",
         "import_comments",
         "sync_comments",
         "hook_install",
@@ -182,6 +183,7 @@ fn every_dry_run_tool_accepts_plan_token() {
         "import_markdown",
         "merge_tasks",
         "unmerge",
+        "uncompact",
         "use_project",
     ]
     .into_iter()
