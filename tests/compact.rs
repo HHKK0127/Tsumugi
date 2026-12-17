@@ -380,6 +380,76 @@ fn compact_pagination_reports_total_and_truncated() {
     assert!(out.contains("truncated=true"), "{out}");
 }
 
+// 0.2.14 stage 3: compact is scoped to the current project only.
+#[test]
+fn compact_is_project_scoped() {
+    let (store, dir, root) = setup();
+    let pid = store.ensure_project(&root, None).unwrap();
+    let long = "s".repeat(300);
+    let current = add(&store, pid, "current old task", "done", None, Some(&long));
+    set_updated(&store, &dir, &current, "2020-01-01T00:00:00Z");
+
+    let other_pid = store.ensure_project("/other/project", None).unwrap();
+    // Give the other project a distinct task id (2) so leakage is visible.
+    let _ = store
+        .add_task(
+            other_pid,
+            "other placeholder",
+            None,
+            Some("todo"),
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let other = store
+        .add_task(
+            other_pid,
+            "other old task",
+            None,
+            Some("done"),
+            None,
+            None,
+            None,
+            &[],
+            None,
+            Some(&long),
+            None,
+        )
+        .unwrap()
+        .id;
+    assert_eq!(other, "2");
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET updated_at = '2020-01-01T00:00:00Z'
+              WHERE project_id = ?1 AND id = ?2",
+            rusqlite::params![other_pid, other],
+        )
+        .unwrap();
+    }
+
+    let all = store
+        .compact_candidates(pid, "2021-01-01T00:00:00Z", 100)
+        .unwrap();
+    let ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
+    assert!(ids.contains(&current.as_str()), "{ids:?}");
+    assert!(!ids.contains(&"2"), "{ids:?}");
+    assert_eq!(ids.len(), 1, "other project must not leak: {ids:?}");
+
+    let db = dir.path().join("t.db");
+    let (out, err, code) = run(&root, &db, &["compact", "--older-than", "30", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["total"], 1, "{out}");
+    assert_eq!(value["records"][0]["id"], current.as_str());
+    assert_eq!(value["records"][0]["title"], "current old task");
+}
+
 // 0.2.14 stage 1: activity_log boundary helper applies to in_progress_since
 // too (old task #1's status row must not leak into a --replace'd task #1).
 #[test]
