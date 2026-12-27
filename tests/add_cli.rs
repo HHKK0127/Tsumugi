@@ -379,3 +379,57 @@ fn add_subtask_cli_dry_run_validates_blocks() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("NOT_FOUND"), "{err}");
 }
+
+// 0.3.0 review feedback: the CLI add_task twin accepts --assignee and binds it
+// into the dry-run plan_token.
+#[test]
+fn add_task_assignee_applies_and_is_bound_to_the_plan_token() {
+    let (_dir, root, db) = setup();
+    let (out, code) = run(
+        &root,
+        &db,
+        &[
+            "add_task",
+            "assigned task",
+            "--assignee",
+            "agent:main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let (shown, code) = run(&root, &db, &["show", "1"]);
+    assert_eq!(code, 0, "{shown}");
+    let task: serde_json::Value = serde_json::from_str(shown.trim()).unwrap();
+    assert_eq!(task["assignee"], "agent:main", "{shown}");
+
+    let (dry, code) = run(
+        &root,
+        &db,
+        &[
+            "add_task",
+            "second",
+            "--assignee",
+            "agent:a",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{dry}");
+    let value: serde_json::Value = serde_json::from_str(dry.trim()).unwrap();
+    assert_eq!(value["assignee"], "agent:a", "{dry}");
+    let token = value["plan_token"].as_str().unwrap().to_string();
+    let (err, code) = run_err(
+        &root,
+        &db,
+        &[
+            "add_task",
+            "second",
+            "--assignee",
+            "agent:b",
+            "--plan-token",
+            &token,
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+}

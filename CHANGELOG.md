@@ -19,19 +19,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Invalid MCP argument errors are more actionable.** `INVALID_PARAMS`
-  keeps serde's message and appends every unexpected key
-  (`- unexpected: \`content\``), missing required fields
-  (`- missing: \`title\``), and a compact expected schema
-  (`Expected: { task_ids?: string[]; body?: string; ... }`), so a mistyped
+  keeps serde's message and appends every unexpected key (e.g.
+  `- unexpected: content`), missing required fields (e.g.
+  `- missing: title`), and a compact expected schema (e.g.
+  `Expected: { task_ids?: string[]; body?: string; ... }`), so a mistyped
   key can be identified without fetching the full tool schema.
 
 ### Added
 
-- **`TSUMUGI_TOOLS` presets.** `TSUMUGI_TOOLS=read` exposes 11 common read-only
-  tools (the compaction family and `graph` / `critical_path` are excluded),
-  `readwrite` exposes 25 day-to-day read/write tools, and `full` exposes all
-  37. Presets compose with comma-separated tool names; the default remains all
-  37 tools in 0.3.0 (narrowing the default is deferred to 0.4.0).
+- **`TSUMUGI_TOOLS` presets.** `TSUMUGI_TOOLS=read` exposes 11 common
+  read-only tools (the compaction family and `graph` / `critical_path` are
+  excluded), `readwrite` exposes 25 day-to-day read/write tools, and `full`
+  exposes all 37. Presets compose with comma-separated tool names; the
+  default remains all 37 tools in 0.3.0 (narrowing the default is deferred to
+  0.4.0).
+- **CLI `add_task --assignee`.** The CLI twin of `add_task` now accepts
+  `--assignee` like the MCP tool; the value is included in the dry-run
+  `plan_token` and the JSON preview.
 
 ### Deprecated
 

@@ -289,6 +289,9 @@ enum Command {
         /// One of low, medium, high, urgent.
         #[arg(long)]
         priority: Option<String>,
+        /// Assignee.
+        #[arg(long)]
+        assignee: Option<String>,
         /// Tag (repeatable; with or without a leading '#').
         #[arg(long = "tag")]
         tags: Vec<String>,
@@ -1673,6 +1676,7 @@ fn run_command(
         Command::AddTask {
             title,
             priority,
+            assignee,
             tags,
             json,
             dry_run,
@@ -1698,9 +1702,10 @@ fn run_command(
                 // `add` has no target version; the inputs (and the absence of a
                 // duplicate, checked above) are the whole plan.
                 let body = format!(
-                    "add_task\u{1f}{title}\u{1f}{}\u{1f}{}",
+                    "add_task\u{1f}{title}\u{1f}{}\u{1f}{}\u{1f}{}",
                     priority.as_deref().unwrap_or(""),
-                    tags.join(",")
+                    tags.join(","),
+                    assignee.as_deref().unwrap_or("")
                 );
                 let token = plan_token(project_id, &[], &body);
                 if dry_run {
@@ -1712,13 +1717,18 @@ fn run_command(
                                 "would": "add_task",
                                 "title": title,
                                 "priority": priority,
+                                "assignee": assignee,
                                 "tags": tags,
                                 "plan_token": token,
                             })
                         );
                     } else {
+                        let assignee_note = assignee
+                            .as_deref()
+                            .map(|value| format!(", assignee {value:?}"))
+                            .unwrap_or_default();
                         outln!(
-                            "dry-run: would add {:?} (priority {}, tags {:?})",
+                            "dry-run: would add {:?} (priority {}, tags {:?}{assignee_note})",
                             title,
                             priority.as_deref().unwrap_or("medium"),
                             tags
@@ -1736,7 +1746,7 @@ fn run_command(
                 None,
                 priority.as_deref(),
                 None,
-                None,
+                assignee.as_deref(),
                 &tags,
                 None,
                 None,

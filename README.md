@@ -182,7 +182,7 @@ tsumugi complete_task 18 --expected-version 4 --reason "..."
 tsumugi list --ready --tag esm
 
 # 追加（CLI）
-tsumugi add_task "タイトル" --priority high --tag esm --json
+tsumugi add_task "タイトル" --priority high --assignee agent:main --tag esm --json
 tsumugi add_note 18 "本文" --json
 
 # Markdown を取り込む（空のプロジェクト前提。--replace はこのプロジェクト内のタスクを全削除してから取り込む。
@@ -421,7 +421,7 @@ tsumugi complete_task 18 --expected-version 4 --reason "..."
 tsumugi list --ready --tag esm
 
 # Add (CLI)
-tsumugi add_task "title" --priority high --tag esm --json
+tsumugi add_task "title" --priority high --assignee agent:main --tag esm --json
 tsumugi add_note 18 "body" --json
 
 # Import Markdown (empty project; --replace deletes this project's tasks first;

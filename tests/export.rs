@@ -690,3 +690,46 @@ fn gid_and_idw_never_shrink_without_reflow() {
         idw = next_idw;
     }
 }
+
+// Review follow-up: `export --check` returns nonzero (exit 1) when the file is
+// out of date and 0 once it is current, without writing.
+#[test]
+fn export_check_cli_exit_code_reflects_out_of_date() {
+    let (store, _d, root, pid) = setup();
+    add(&store, pid, "one");
+    drop(store);
+    let db_path = _d.path().join("t.db");
+    let config_home = _d.path().join("cfg");
+    let run = |args: &[&str]| -> std::process::Output {
+        let mut full = vec!["--root", root.to_str().unwrap()];
+        full.extend_from_slice(args);
+        Command::new(env!("CARGO_BIN_EXE_tsumugi"))
+            .args(&full)
+            .env("TSUMUGI_DB", &db_path)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&["export", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("out of date"),
+        "{out:?}"
+    );
+    assert!(!root.join("docs/todo.md").exists(), "check must not write");
+
+    let exported = run(&["export"]);
+    assert!(exported.status.success(), "{exported:?}");
+    let current = run(&["export", "--check"]);
+    assert!(current.status.success(), "{current:?}");
+
+    let added = run(&["add_task", "later"]);
+    assert!(added.status.success(), "{added:?}");
+    let stale = run(&["export", "--check"]);
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("out of date"),
+        "{stale:?}"
+    );
+}
