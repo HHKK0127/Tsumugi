@@ -147,3 +147,76 @@ fn every_tool_rejects_unknown_arguments_with_invalid_params() {
             .collect::<Vec<_>>()
     );
 }
+
+// 0.3.0 review feedback: protocol errors should show both the unexpected key
+// that was sent and the expected schema, not only one missing field.
+#[test]
+fn invalid_arguments_report_unexpected_missing_and_expected_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let log = dir.path().join("errors.log");
+    let call = |tool: &str, args: serde_json::Value| -> serde_json::Value {
+        let mut child = Command::new(bin())
+            .env("TSUMUGI_DB", &db)
+            .env("TSUMUGI_ERROR_LOG", &log)
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for msg in [
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                          "clientInfo":{"name":"t","version":"1"}}}),
+            serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":tool,"arguments":args}}),
+        ] {
+            writeln!(stdin, "{msg}").unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                if value.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                    return value;
+                }
+            }
+        }
+        serde_json::Value::Null
+    };
+
+    let note = call(
+        "add_note",
+        serde_json::json!({"task_ids": ["1"], "content": "wrong key"}),
+    );
+    assert_eq!(note["error"]["code"], -32602, "{note}");
+    let message = note["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("unknown field `content`"), "{message}");
+    assert!(message.contains("- unexpected: `content`"), "{message}");
+    assert!(
+        message.contains(
+            "Expected: { task_ids?: string[]; body?: string; dry_run?: boolean; project?: string; plan_token?: string }"
+        ),
+        "{message}"
+    );
+
+    let task = call("add_task", serde_json::json!({"content": "wrong key"}));
+    assert_eq!(task["error"]["code"], -32602, "{task}");
+    let message = task["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("- unexpected: `content`"), "{message}");
+    assert!(message.contains("- missing: `title`"), "{message}");
+    assert!(message.contains("Expected: { title: string;"), "{message}");
+
+    let list = call(
+        "list_tasks",
+        serde_json::json!({"task_id": "1", "content": "x"}),
+    );
+    let message = list["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("- unexpected: `task_id`, `content`"),
+        "{message}"
+    );
+}

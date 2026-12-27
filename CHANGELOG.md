@@ -16,6 +16,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`plan_token` hashing canonicalizes aliases and key order.** Old and new
   spellings of the same request produce the same token.
 
+### Changed
+
+- **Invalid MCP argument errors are more actionable.** `INVALID_PARAMS`
+  keeps serde's message and appends every unexpected key
+  (`- unexpected: \`content\``), missing required fields
+  (`- missing: \`title\``), and a compact expected schema
+  (`Expected: { task_ids?: string[]; body?: string; ... }`), so a mistyped
+  key can be identified without fetching the full tool schema.
+
 ### Added
 
 - **`TSUMUGI_TOOLS` presets.** `TSUMUGI_TOOLS=read` exposes 11 common read-only

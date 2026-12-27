@@ -151,6 +151,167 @@ pub(super) fn resolve_body(
     }
 }
 
+/// Build a protocol-error message for invalid tool arguments. On top of
+/// serde's message, list every unexpected key, required fields missing from
+/// the request, and a compact type signature derived from the tool's schema.
+pub(super) fn invalid_params_message<T>(
+    value: &serde_json::Value,
+    error: &serde_json::Error,
+) -> String
+where
+    T: schemars::JsonSchema + serde::de::DeserializeOwned,
+{
+    let original = error.to_string();
+    let mut unexpected = Vec::new();
+    let mut probe = value.clone();
+    for _ in 0..32 {
+        match serde_json::from_value::<T>(probe.clone()) {
+            Ok(_) => break,
+            Err(err) => {
+                let message = err.to_string();
+                let Some(field) = unknown_field_name(&message) else {
+                    break;
+                };
+                if unexpected.contains(&field) {
+                    break;
+                }
+                let Some(map) = probe.as_object_mut() else {
+                    break;
+                };
+                if map.remove(&field).is_none() {
+                    break;
+                }
+                unexpected.push(field);
+            }
+        }
+    }
+    let schema =
+        serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<T>()).ok();
+    let missing = missing_required_fields(value, schema.as_ref());
+    let expected = schema.as_ref().and_then(expected_schema_expression);
+
+    let mut out = format!("INVALID_PARAMS: {original}");
+    if !unexpected.is_empty() {
+        out.push_str(&format!(
+            "\n- unexpected: {}",
+            unexpected
+                .iter()
+                .map(|field| format!("`{field}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let missing_already_reported = unexpected.is_empty() && original.contains("missing field");
+    if !missing.is_empty() && !missing_already_reported {
+        out.push_str(&format!(
+            "\n- missing: {}",
+            missing
+                .iter()
+                .map(|field| format!("`{field}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(expected) = expected {
+        out.push_str(&format!("\nExpected: {expected}"));
+    }
+    out
+}
+
+fn unknown_field_name(message: &str) -> Option<String> {
+    let rest = message.split("unknown field `").nth(1)?;
+    let name = rest.split('`').next()?;
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn missing_required_fields(
+    value: &serde_json::Value,
+    schema: Option<&serde_json::Value>,
+) -> Vec<String> {
+    let Some(required) = schema
+        .and_then(|schema| schema.get("required"))
+        .and_then(|required| required.as_array())
+    else {
+        return Vec::new();
+    };
+    let Some(provided) = value.as_object() else {
+        return Vec::new();
+    };
+    required
+        .iter()
+        .filter_map(|field| field.as_str())
+        .filter(|field| !provided.contains_key(*field))
+        .map(str::to_string)
+        .collect()
+}
+
+fn expected_schema_expression(schema: &serde_json::Value) -> Option<String> {
+    let properties = schema.get("properties")?.as_object()?;
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(|required| required.as_array())
+        .map(|required| required.iter().filter_map(|field| field.as_str()).collect())
+        .unwrap_or_default();
+    let fields: Vec<String> = properties
+        .iter()
+        .map(|(name, property)| {
+            let is_required = required.contains(&name.as_str());
+            let mut ty = schema_type_name(property);
+            if !is_required && property_allows_null(property) {
+                ty = ty.trim_end_matches(" | null").to_string();
+            }
+            format!("{name}{}: {ty}", if is_required { "" } else { "?" })
+        })
+        .collect();
+    Some(format!("{{ {} }}", fields.join("; ")))
+}
+
+fn property_allows_null(property: &serde_json::Value) -> bool {
+    match property.get("type") {
+        Some(serde_json::Value::String(ty)) => ty == "null",
+        Some(serde_json::Value::Array(types)) => types.iter().any(|ty| ty == "null"),
+        _ => false,
+    }
+}
+
+fn schema_type_name(property: &serde_json::Value) -> String {
+    let types: Vec<&str> = match property.get("type") {
+        Some(serde_json::Value::String(ty)) => vec![ty.as_str()],
+        Some(serde_json::Value::Array(types)) => {
+            types.iter().filter_map(|ty| ty.as_str()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let nullable = types.contains(&"null");
+    let non_null: Vec<&str> = types.into_iter().filter(|ty| *ty != "null").collect();
+    let base = match non_null.as_slice() {
+        [ty] => match *ty {
+            "array" => format!(
+                "{}[]",
+                property
+                    .get("items")
+                    .map(schema_type_name)
+                    .unwrap_or_else(|| "unknown".to_string())
+            ),
+            "integer" | "number" => "number".to_string(),
+            "boolean" => "boolean".to_string(),
+            other => other.to_string(),
+        },
+        [] if nullable => "null".to_string(),
+        [] => "unknown".to_string(),
+        many => many.join(" | "),
+    };
+    if nullable && !base.contains("null") {
+        format!("{base} | null")
+    } else {
+        base
+    }
+}
+
 /// Token for a preview-based dry run: the rendered preview lines, the request
 /// inputs, the project and the versions of the target tasks.
 pub(super) fn preview_token(

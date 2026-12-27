@@ -38,7 +38,7 @@ Tsumugi は **SQLite に保存する TODO トラッカー**を MCP サーバー�
 エージェントに書かせる前提で、壊さない・戻せることを優先しています。
 
 - **dry-run は明示的に指定**: 変更系ツールの多くは既定で書き込み、`dry_run: true` を渡すと「何が起きるか」だけを返します（プレビューは本番と同じ検証を通ります）。`apply` を持つ3ツール（`auto_archive` / `sync_comments` / `import_comments`）は `apply` が既定 false で、`apply=true` を渡すまで書き込みません。`apply` と `dry_run` が矛盾すれば `conflicting apply/dry_run` で拒否
-- **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違いや削除済みの引数名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします。例外は 0.3.0 のみの移行エイリアス `task_id` / `note` で、隠し引数として受理しつつ `warnings`（非 JSON は `warn:` 行）に `deprecated:` を付けます（0.4.0 で削除）
+- **未知引数の拒否**: ツールの引数は厳格（`deny_unknown_fields`）。綴り間違いや削除済みの引数名は `INVALID_PARAMS`（-32602）で拒否し、エラーメッセージに**受理する引数名**を列挙します。0.3.0 からは送信された余分なキー（`- unexpected: ...`）、不足している必須キー（`- missing: ...`）、スキーマから生成した期待引数（`Expected: { ... }`）も併記します。引数不正は JSON-RPC の**プロトコルエラー**（`-32602`）で返るため、`isError` だけを見る実装は取りこぼします。例外は 0.3.0 のみの移行エイリアス `task_id` / `note` で、隠し引数として受理しつつ `warnings`（非 JSON は `warn:` 行）に `deprecated:` を付けます（0.4.0 で削除）
 - **生の JSON-RPC**: `initialize` を先に送る通常のハンドシェイクなら各リクエストの `_meta` は不要。`initialize` 無しの自己完結リクエスト（2026-07-28 以降のインラインライフサイクル。`discover` を含む）は `_meta` に `io.modelcontextprotocol/protocolVersion` と `io.modelcontextprotocol/clientCapabilities` が必要で、無いと `INVALID_PARAMS`（-32602）。最小例: `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 - **Plan → apply の一本化**: 走査・判定は `src/plan.rs`（純粋）、書き込みは `src/apply.rs` の1箇所。dry-run と本番が同じ経路を通るため「dry-run では成功したのに本番で違う」が起きない
 - **論理削除**: `delete_task` は `deleted_at` を立てるだけ。`restore_task` で復元、`purge` は明示したときだけ物理削除（`force` なしでは論理削除済みのみ）
@@ -300,11 +300,13 @@ per project, and existing `TODO`/`FIXME` comments can be imported as tasks.
 - **Completion reason**: `complete_task(reason?)`; `config.require_reason` rejects empty.
 - **Strict arguments**: tool arguments are strict (`deny_unknown_fields`); a
   misspelled or retired key is `INVALID_PARAMS` (-32602) and the message lists
-  the accepted names. Argument errors are a JSON-RPC **protocol** error
-  (-32602), so a client that only checks `isError` misses them. Exception:
-  in 0.3.0 only the migration aliases `task_id` / `note` are accepted as hidden
-  arguments with a `deprecated:` warning in `warnings` (or a `warn:` line);
-  they are removed in 0.4.0.
+  the accepted names. Since 0.3.0 the error also shows unexpected keys
+  (`- unexpected: ...`), missing required keys (`- missing: ...`), and the
+  expected arguments derived from the schema (`Expected: { ... }`). Argument
+  errors are a JSON-RPC **protocol** error (-32602), so a client that only
+  checks `isError` misses them. Exception: in 0.3.0 only the migration aliases
+  `task_id` / `note` are accepted as hidden arguments with a `deprecated:`
+  warning in `warnings` (or a `warn:` line); they are removed in 0.4.0.
 - **Raw JSON-RPC**: with a normal `initialize` handshake, per-request `_meta`
   is optional. A self-contained request without `initialize` (the 2026-07-28
   inline lifecycle, including `discover`) must carry `_meta` with

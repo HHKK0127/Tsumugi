@@ -45,12 +45,17 @@ impl<T: JsonSchema> JsonSchema for Parameters<T> {
     }
 }
 
-impl<S, T: DeserializeOwned> FromContextPart<ToolCallContext<'_, S>> for Parameters<T> {
+impl<S, T: DeserializeOwned + JsonSchema> FromContextPart<ToolCallContext<'_, S>>
+    for Parameters<T>
+{
     fn from_context_part(context: &mut ToolCallContext<S>) -> Result<Self, McpError> {
         let arguments = context.arguments.take().unwrap_or_default();
-        serde_json::from_value(serde_json::Value::Object(arguments))
+        let value = serde_json::Value::Object(arguments);
+        serde_json::from_value(value.clone())
             .map(Parameters)
-            .map_err(|error| McpError::invalid_params(format!("INVALID_PARAMS: {error}"), None))
+            .map_err(|error| {
+                McpError::invalid_params(invalid_params_message::<T>(&value, &error), None)
+            })
     }
 }
 
