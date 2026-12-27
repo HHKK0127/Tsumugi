@@ -270,7 +270,7 @@ impl TodoServer {
                     return error_result_details(
                         "VALIDATION",
                         "expected_version requires exactly one task id",
-                        Some("pass a single task_id, or omit expected_version"),
+                        Some("pass exactly one task_ids entry, or omit expected_version"),
                         json!({ "task_ids": ids }),
                     );
                 }
@@ -350,7 +350,7 @@ impl TodoServer {
                 return error_result_details(
                     "VALIDATION",
                     "expected_version requires exactly one task id",
-                    Some("pass a single task_id, or omit expected_version"),
+                    Some("pass exactly one task_ids entry, or omit expected_version"),
                     json!({ "task_ids": ids }),
                 );
             }
@@ -410,7 +410,7 @@ impl TodoServer {
                     return error_result_details(
                         "VALIDATION",
                         "expected_version requires exactly one task id",
-                        Some("pass a single task_id, or omit expected_version"),
+                        Some("pass exactly one task_ids entry, or omit expected_version"),
                         json!({ "task_ids": ids }),
                     );
                 }
@@ -478,7 +478,7 @@ impl TodoServer {
                 return error_result_details(
                     "VALIDATION",
                     "expected_version requires exactly one task id",
-                    Some("pass a single task_id, or omit expected_version"),
+                    Some("pass exactly one task_ids entry, or omit expected_version"),
                     json!({ "task_ids": ids }),
                 );
             }

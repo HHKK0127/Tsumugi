@@ -705,7 +705,7 @@ impl TodoServer {
                     return error_result_details(
                         "VALIDATION",
                         "expected_version requires exactly one task id",
-                        Some("pass a single task_id, or omit expected_version"),
+                        Some("pass exactly one task_ids entry, or omit expected_version"),
                         json!({ "task_ids": ids }),
                     );
                 }
@@ -785,7 +785,7 @@ impl TodoServer {
                 return error_result_details(
                     "VALIDATION",
                     "expected_version requires exactly one task id",
-                    Some("pass a single task_id, or omit expected_version"),
+                    Some("pass exactly one task_ids entry, or omit expected_version"),
                     json!({ "task_ids": ids }),
                 );
             }
@@ -883,7 +883,7 @@ impl TodoServer {
             expected_version: args.expected_version,
             force: args.force.unwrap_or(false),
         };
-        // `note` is written by `plan::commit` in the same transaction as the
+        // `body` is written by `plan::commit` in the same transaction as the
         // field update (a separate `add_note` would break atomicity).
         match crate::plan::update(&self.store, project_id, &id, request, note, dry_run) {
             Ok(plan) => {
