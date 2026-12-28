@@ -196,7 +196,7 @@ impl Paths {
     }
 }
 
-/// Canonicalise a path that may not exist yet (its parent is used as the base).
+/// Verify the sandbox root can be written by creating and removing a probe.
 fn ensure_writable(root: &Path) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static PROBE: AtomicU64 = AtomicU64::new(0);
@@ -219,6 +219,7 @@ fn ensure_writable(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Canonicalise a path that may not exist yet (its parent is used as the base).
 fn absolute(path: &Path) -> Result<PathBuf> {
     if let Ok(canon) = path.canonicalize() {
         return Ok(canon);
