@@ -20,6 +20,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Sandbox safety valve uses real conditions.** `SandboxPaths::assert_disjoint`
+  no longer requires the sandbox root under `std::env::temp_dir()` / `TMPDIR`;
+  it rejects overlap with the project (either direction) or the real database,
+  escaping paths, and non-writable roots. Legitimate temporary directories
+  such as `$RUNNER_TEMP` work without setting `TMPDIR`, and the Nightly
+  workflow drops that workaround.
 - **`doctor` ERROR_BURST ignores `PLAN_TOKEN_MISMATCH`.** Repeated stale
   plan-token retries are normal optimistic-lock behaviour and no longer emit
   the `ERROR_BURST` warning; real error bursts still warn.

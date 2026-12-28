@@ -83,34 +83,27 @@ impl Paths {
     }
 
     /// Refuse to run if any sandbox path could collide with *real_db* (or, when
-    /// `None`, the configured database), or if the sandbox is not under the
-    /// temp directory (`TMPDIR` / `std::env::temp_dir()`) / is inside the
-    /// project. This is the safety valve: a sandbox must never be able to write
-    /// the real ledger or the repo.
-    ///
-    /// TODO(0.3.0): the temp-dir requirement is a proxy. Replace it with the
-    /// real conditions (no prefix overlap with the real DB, not under the
-    /// project, writable) so a legitimate temp dir such as `$RUNNER_TEMP` is
-    /// accepted without setting `TMPDIR`.
+    /// `None`, the configured database), overlaps the project, or is not
+    /// writable. This is the safety valve: a sandbox must never be able to
+    /// write the real ledger or the repo. The root may live anywhere writable
+    /// (for example `$RUNNER_TEMP`) as long as those conditions hold.
     pub fn assert_disjoint(&self, real_db: Option<&Path>) -> Result<()> {
         let root = absolute(&self.root)?;
-        let temp = absolute(&std::env::temp_dir())?;
-        if !root.starts_with(&temp) {
-            bail!(
-                "refusing to run: the sandbox root {} is not under the temp dir (`TMPDIR` / `std::env::temp_dir()`) {}",
-                root.display(),
-                temp.display()
-            );
-        }
         if let Ok(cwd) = std::env::current_dir() {
-            if let Ok(cwd) = cwd.canonicalize() {
-                if root.starts_with(&cwd) {
-                    bail!(
-                        "refusing to run: the sandbox root {} is inside the project {}",
-                        root.display(),
-                        cwd.display()
-                    );
-                }
+            let cwd = absolute(&cwd)?;
+            if root.starts_with(&cwd) {
+                bail!(
+                    "refusing to run: the sandbox root {} is inside the project {}",
+                    root.display(),
+                    cwd.display()
+                );
+            }
+            if cwd.starts_with(&root) {
+                bail!(
+                    "refusing to run: the sandbox root {} contains the project {}",
+                    root.display(),
+                    cwd.display()
+                );
             }
         }
         let configured = real_db
@@ -122,6 +115,13 @@ impl Paths {
                 "refusing to run: the real database {} is inside the sandbox {}",
                 real.display(),
                 root.display()
+            );
+        }
+        if root.starts_with(&real) {
+            bail!(
+                "refusing to run: the sandbox root {} overlaps the real database {}",
+                root.display(),
+                real.display()
             );
         }
         for path in [
@@ -148,6 +148,7 @@ impl Paths {
                 );
             }
         }
+        ensure_writable(&root)?;
         Ok(())
     }
 
@@ -196,6 +197,28 @@ impl Paths {
 }
 
 /// Canonicalise a path that may not exist yet (its parent is used as the base).
+fn ensure_writable(root: &Path) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE: AtomicU64 = AtomicU64::new(0);
+    let nonce = PROBE.fetch_add(1, Ordering::Relaxed);
+    let probe = root.join(format!(
+        ".tsumugi-write-check-{}-{nonce}",
+        std::process::id()
+    ));
+    if let Err(err) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        bail!(
+            "refusing to run: sandbox root {} is not writable: {err}",
+            root.display()
+        );
+    }
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
 fn absolute(path: &Path) -> Result<PathBuf> {
     if let Ok(canon) = path.canonicalize() {
         return Ok(canon);
