@@ -206,4 +206,28 @@ fn deprecated_aliases_warn_and_match_new_tokens() {
         a["structuredContent"]["plan_token"], b["structuredContent"]["plan_token"],
         "aliases must hash identically: {a} vs {b}"
     );
+
+    // ID spellings are normalized before hashing too: 1 / #1 / t#1 / 001 and
+    // the deprecated task_id alias all produce the same dry-run token.
+    let mut tokens = Vec::new();
+    for args in [
+        json!({"task_ids": ["1"], "dry_run": true}),
+        json!({"task_ids": ["#1"], "dry_run": true}),
+        json!({"task_ids": ["t#1"], "dry_run": true}),
+        json!({"task_ids": ["001"], "dry_run": true}),
+        json!({"task_id": "#1", "dry_run": true}),
+    ] {
+        let result = call("start_task", args);
+        assert_ne!(result["isError"], true, "{result}");
+        tokens.push(
+            result["structuredContent"]["plan_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+    assert!(
+        tokens.iter().all(|token| token == &tokens[0]),
+        "id spellings must hash identically: {tokens:?}"
+    );
 }

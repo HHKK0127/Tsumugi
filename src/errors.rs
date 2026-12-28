@@ -547,6 +547,15 @@ fn is_secret_key(key: &str) -> bool {
 /// replayed), secret keys redacted, long strings cut to 80 chars. Keys are
 /// emitted sorted so a log line is byte-stable regardless of JSON key order.
 pub fn normalize_args(args: &serde_json::Value) -> Option<NormalizedArgs> {
+    normalize_args_with_limit(args, MAX_ARG_STRING_CHARS)
+}
+
+/// Like [`normalize_args`] but with a configurable per-string character limit
+/// (`0` keeps full strings).
+pub fn normalize_args_with_limit(
+    args: &serde_json::Value,
+    max_chars: usize,
+) -> Option<NormalizedArgs> {
     let serde_json::Value::Object(map) = args else {
         return None;
     };
@@ -554,7 +563,10 @@ pub fn normalize_args(args: &serde_json::Value) -> Option<NormalizedArgs> {
     let mut out: std::collections::BTreeMap<String, serde_json::Value> =
         std::collections::BTreeMap::new();
     for (key, value) in map {
-        out.insert(key.clone(), normalize_arg_value(key, value, &mut truncated));
+        out.insert(
+            key.clone(),
+            normalize_arg_value(key, value, &mut truncated, max_chars),
+        );
     }
     serde_json::to_string(&out)
         .ok()
@@ -565,15 +577,16 @@ fn normalize_arg_value(
     key: &str,
     value: &serde_json::Value,
     truncated: &mut bool,
+    max_chars: usize,
 ) -> serde_json::Value {
     if is_secret_key(key) {
         return serde_json::Value::String("***".to_string());
     }
     match value {
         serde_json::Value::String(s) => {
-            if s.chars().count() > MAX_ARG_STRING_CHARS {
+            if max_chars > 0 && s.chars().count() > max_chars {
                 *truncated = true;
-                serde_json::Value::String(truncate_chars(s, MAX_ARG_STRING_CHARS))
+                serde_json::Value::String(truncate_chars(s, max_chars))
             } else {
                 serde_json::Value::String(s.clone())
             }
@@ -581,14 +594,14 @@ fn normalize_arg_value(
         serde_json::Value::Array(items) => serde_json::Value::Array(
             items
                 .iter()
-                .map(|v| normalize_arg_value(key, v, truncated))
+                .map(|v| normalize_arg_value(key, v, truncated, max_chars))
                 .collect(),
         ),
         serde_json::Value::Object(map) => {
             let mut out: std::collections::BTreeMap<String, serde_json::Value> =
                 std::collections::BTreeMap::new();
             for (k, v) in map {
-                out.insert(k.clone(), normalize_arg_value(k, v, truncated));
+                out.insert(k.clone(), normalize_arg_value(k, v, truncated, max_chars));
             }
             serde_json::to_value(out).unwrap_or(serde_json::Value::Null)
         }

@@ -54,9 +54,53 @@ pub(super) fn args_fingerprint<T: serde::Serialize>(args: &T) -> String {
                 map.insert("body".to_string(), old);
             }
         }
+        normalize_fingerprint_ids(&mut value);
         canonicalize_json_keys(&mut value);
     }
     serde_json::to_string(&value).unwrap_or_default()
+}
+
+/// Task-id fields accept `1`, `#1`, `t#1`, and zero-padded spellings; hash
+/// the canonical id so equivalent dry-run/apply requests get the same token.
+fn normalize_fingerprint_ids(value: &mut serde_json::Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    for (key, child) in map.iter_mut() {
+        if matches!(
+            key.as_str(),
+            "task_ids"
+                | "task_id"
+                | "merge_ids"
+                | "keep_id"
+                | "parent_id"
+                | "blocks"
+                | "blockers_add"
+                | "blockers_remove"
+                | "relates_add"
+                | "relates_remove"
+                | "supersedes"
+        ) {
+            normalize_id_value(child);
+        }
+    }
+}
+
+fn normalize_id_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = crate::id::clean(text),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                normalize_id_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values_mut() {
+                normalize_id_value(child);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn canonicalize_json_keys(value: &mut serde_json::Value) {
@@ -394,7 +438,9 @@ pub(super) fn plan_token_mismatch(
     }
     Some(error_result_details(
         "PLAN_TOKEN_MISMATCH",
-        &format!("the state changed since the dry run (expected {expected}, now {actual})"),
+        &format!(
+            "the state or arguments changed since the dry run (expected {expected}, now {actual})"
+        ),
         Some("re-run with dry_run=true and pass the new plan_token"),
         json!({ "expected": expected, "actual": actual }),
     ))
@@ -779,7 +825,9 @@ impl TodoServer {
             _ => return,
         };
         let root = self.resolve(None).ok().map(|(_, root, _)| root);
-        let normalized = args.and_then(crate::errors::normalize_args);
+        let max_arg_chars = lock_config(&self.config).error_args_max_chars;
+        let normalized =
+            args.and_then(|args| crate::errors::normalize_args_with_limit(args, max_arg_chars));
         self.logger.record(crate::errors::RecordInput {
             tool,
             code,

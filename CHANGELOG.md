@@ -13,8 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `get_task`, `add_note`, `activity`, `unblocks`, `compact_apply`,
   `uncompact`, `unmerge`) and `note` -> `body` (`add_task`, `add_subtask`,
   `update_task`, `add_note`). Tool schemas expose only the new names.
-- **`plan_token` hashing canonicalizes aliases and key order.** Old and new
-  spellings of the same request produce the same token.
+- **`plan_token` hashing canonicalizes aliases, task-id spellings, and key
+  order.** Old/new argument spellings, `1` / `#1` / `t#1` / zero-padded IDs,
+  and equivalent requests produce the same token. `PLAN_TOKEN_MISMATCH`
+  messages now say "state or arguments changed".
 
 ### Changed
 
@@ -36,6 +38,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **CLI `add_task --assignee`.** The CLI twin of `add_task` now accepts
   `--assignee` like the MCP tool; the value is included in the dry-run
   `plan_token` and the JSON preview.
+- **Configurable error-log argument truncation.** `config.json` accepts
+  `error_args_max_chars` (default 80, `0` = unlimited) so long reasons and
+  arguments can be retained for `errors` / `triage` diagnosis.
 
 ### Deprecated
 

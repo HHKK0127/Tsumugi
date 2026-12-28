@@ -165,6 +165,14 @@ pub struct Config {
     /// Maximum new tasks a single `sync_comments` run will create.
     #[serde(default = "default_sync_max_new")]
     pub sync_max_new: usize,
+    /// Maximum characters per string value stored in error-log `args`
+    /// (default 80; 0 = unlimited).
+    #[serde(default = "default_error_args_max_chars")]
+    pub error_args_max_chars: usize,
+}
+
+fn default_error_args_max_chars() -> usize {
+    80
 }
 
 impl Default for Config {
@@ -182,6 +190,7 @@ impl Default for Config {
             export_id_width: None,
             auto_merge: false,
             sync_max_new: default_sync_max_new(),
+            error_args_max_chars: default_error_args_max_chars(),
         }
     }
 }

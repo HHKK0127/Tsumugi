@@ -96,6 +96,10 @@ fn plan_token_matches_or_refuses() {
     let (_out, err, code) = run(&root, &db, &["add_task", "second", "--plan-token", &bogus]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("PLAN_TOKEN_MISMATCH"), "{err}");
+    assert!(
+        err.contains("state or arguments changed"),
+        "message should say both state and arguments: {err}"
+    );
     {
         let store = open(&db);
         let pid = store.ensure_project(&root, None).unwrap();

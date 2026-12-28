@@ -2809,7 +2809,7 @@ fn verify_plan_token(expected: &Option<String>, actual: &str) {
     if let Some(expected) = expected {
         if expected.as_str() != actual {
             eprintln!(
-                "error: PLAN_TOKEN_MISMATCH: the state changed since the dry-run \
+                "error: PLAN_TOKEN_MISMATCH: the state or arguments changed since the dry-run \
                  (expected {expected}, now {actual}); re-run --dry-run"
             );
             std::process::exit(2);

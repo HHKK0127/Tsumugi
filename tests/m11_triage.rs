@@ -160,6 +160,23 @@ fn corrupt_ledger_is_recovered() {
     assert!(!recovered2);
 }
 
+// Review follow-up: the error-log args truncation limit is configurable.
+#[test]
+fn args_truncation_limit_is_configurable() {
+    let args = serde_json::json!({"reason": "0123456789abcdef"});
+    let cfg: tsumugi::config::Config =
+        serde_json::from_str(r#"{"error_args_max_chars": 5}"#).unwrap();
+    assert_eq!(cfg.error_args_max_chars, 5);
+    let short = errors::normalize_args_with_limit(&args, cfg.error_args_max_chars).unwrap();
+    assert!(short.truncated);
+    assert!(short.json.contains("01234…"), "{}", short.json);
+    assert!(!short.json.contains("abcdef"), "{}", short.json);
+
+    let full = errors::normalize_args_with_limit(&args, 0).unwrap();
+    assert!(!full.truncated, "0 means unlimited");
+    assert!(full.json.contains("0123456789abcdef"), "{}", full.json);
+}
+
 // M11-12: secret-looking keys are redacted in stored args.
 #[test]
 fn args_secrets_are_redacted() {

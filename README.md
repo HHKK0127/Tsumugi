@@ -202,7 +202,7 @@ tsumugi uncompact 18
 - `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
-- `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
+- `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`task_ids` などのタスクIDは `1` / `#1` / `t#1` / `001` の表記を正規化してからハッシュするため、同じ対象なら同じトークンになります。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。
 - 日付: `due` は free text で検証されません（ISO `YYYY-MM-DD` は推奨）。`defer_until` は厳密な UTC `YYYY-MM-DDTHH:MM:SSZ` で、不正なら `INVALID_TIMESTAMP` で弾きます。
 - `import_markdown <PATH>` は MCP と同じ取り込み（format 1/2）。空のプロジェクトが前提で、既存内容を置き換えるには `--replace` が必要です。`--replace` を適用するには `--plan-token` か `--yes` のどちらかが必須です（`--dry-run` は不要）。どちらも無ければ `VALIDATION` で止まり何も書きません。`--replace` は**このプロジェクト内の全行（サブタスク・ゴミ箱の `deleted_at` 行・`merged` 行を含む）を物理削除**してから取り込みます。ゴミ箱から戻したいものがあるなら `--replace` の前に `restore_task` で戻してください。他プロジェクトには影響しません。削除に伴い notes / tags / sources / blockers / aliases は CASCADE で消え、これらは復元できません。`lossy:` 表示の `activity` は「既存の `activity_log` の該当行は残るが、`notes` 等は失われる」という意味です。`activity_log` の既存行は残ります（削除したタスクの `task_id` を指す行は参照先を失ったまま、または同じ id で再取り込みされたタスクに紐づいたまま残る。`ACTIVITY_ORPHAN_PROJECT` はプロジェクト欠落のみ検査）。`--replace` は `action=replace` の行を残します。それより前の履歴は、同じ id の別タスクのものです（id は再利用されるため）。この行の `new_value` は `deleted=<削除件数> imported=<取り込み件数>` です。プロジェクト全体の `activity` には全件の `replace` 行が残り、`activity --task <id>` と `show` の activity には最新の `replace` 行だけが現れます。Markdown からはノート・activity・ブロッカー・merge 履歴を復元できないため、ノート行（`> `）を含むファイルは `--allow-lossy` を明示しない限り拒否され、指定時はノートを落として取り込みます。`--dry-run` は削除件数（`--replace` 時）・取り込み件数と `plan_token` を出します。
 - `compact --older-than <days>` は、`done`/`archived` で最終更新が days 日より古く、本文（description + notes）が `--min-chars`（既定200）文字以上の未圧縮タスクを候補として**本文付きで**表示します（要約は生成しません）。`in_progress` や短い本文は対象外で、`source_ref` の有無ではなく本文の長さで判定します。`compact_apply <ID> --summary <TEXT>` は本文を非空の要約1件のノートに置換し（description はクリア）、原文は `activity_log` の `action=compact` 行に JSON で退避します（200文字切り詰めなし）。`source_ref`（`ai-todo:#N`）がある場合は要約ノートの先頭にマーカーを保持し、`show` には `"compacted": true` が入ります。二重圧縮は `VALIDATION` で拒否します。`uncompact <ID>` は最新の `compact` 行から description と notes（作成時刻を含む）を復元し `action=uncompact` を記録します（圧縮後に本文が変わっている場合は上書き防止で拒否）。`compact_apply` と `uncompact` は `--dry-run`/`--plan-token` を持ち、不一致は `PLAN_TOKEN_MISMATCH`（exit 2・書き込みゼロ）です。圧縮済みタスクの要約が空、または退避原文が空の状態は不変条件 `COMPACTED_SUMMARY_EMPTY` / `COMPACTED_ORIGINAL_MISSING` で検出します。
@@ -241,9 +241,12 @@ OpenCode 用のサイドバー例は [examples/opencode/tsumugi-sidebar/](https:
   "ignore_dirs": [".git", "node_modules", "target", "dist", "build"],
   "require_reason": false,
   "auto_archive_days": null,
-  "stale_days": 14
+  "stale_days": 14,
+  "error_args_max_chars": 80
 }
 ```
+
+`error_args_max_chars` はエラーログの `args` に保存する各文字列の最大文字数です（既定80、0で無制限）。長い `reason` や引数を `errors` / `triage` で追跡したいときに引き上げます。
 
 ## 生成物とドキュメント
 
@@ -451,8 +454,9 @@ tsumugi uncompact 18
   never auto-`--force`.
 - `--dry-run` prints a `plan_token` (a hash of the plan, the project and the
   versions it was built from). An apply with `--plan-token <t>` replans and
-  refuses with `PLAN_TOKEN_MISMATCH` (exit 2, **zero writes**) when the token
-  differs. The token is a **guard that the state you reviewed is still the
+  refuses with `PLAN_TOKEN_MISMATCH` (exit 2, **zero writes**) when the state
+  or arguments differ; task-id spellings (`1` / `#1` / `t#1` / `001`) are
+  normalized before hashing. The token is a **guard that the state you reviewed is still the
   state being applied** — not an optimisation and not a security boundary;
   omitting it replans and re-validates as before. On MCP, all 21 tools with
   `dry_run` return `structuredContent.plan_token` and accept `plan_token` on the

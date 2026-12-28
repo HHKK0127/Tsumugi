@@ -215,6 +215,11 @@ fn add_task_plan_token_roundtrip_and_mismatch() {
         json!({"title": "alpha", "plan_token": "0".repeat(64)}),
     );
     assert_eq!(code(&wrong), "PLAN_TOKEN_MISMATCH", "{wrong}");
+    let wrong_text = wrong["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        wrong_text.contains("state or arguments changed"),
+        "message should say both state and arguments: {wrong_text}"
+    );
     let list = call_tool_result(dir.path(), &db, &log, "list_tasks", json!({"json": true}));
     let text = list["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
