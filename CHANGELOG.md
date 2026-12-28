@@ -20,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`doctor` ERROR_BURST ignores `PLAN_TOKEN_MISMATCH`.** Repeated stale
+  plan-token retries are normal optimistic-lock behaviour and no longer emit
+  the `ERROR_BURST` warning; real error bursts still warn.
 - **Invalid MCP argument errors are more actionable.** `INVALID_PARAMS`
   keeps serde's message and appends every unexpected key (e.g.
   `- unexpected: content`), missing required fields (e.g.
@@ -29,6 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`list` JSON snapshot includes `assignee`.** The per-row `assignee` is
+  included in the JSON snapshot and therefore moves the deterministic `etag`
+  when it changes.
 - **`TSUMUGI_TOOLS` presets.** `TSUMUGI_TOOLS=read` exposes 11 common
   read-only tools (the compaction family and `graph` / `critical_path` are
   excluded), `readwrite` exposes 25 day-to-day read/write tools, and `full`

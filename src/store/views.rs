@@ -195,9 +195,10 @@ impl Store {
                     title: r.get(1)?,
                     status: r.get(2)?,
                     priority: r.get(3)?,
-                    version: r.get(4)?,
-                    blocked: r.get::<_, i64>(5)? != 0,
-                    deferred: r.get::<_, i64>(6)? != 0,
+                    assignee: r.get(4)?,
+                    version: r.get(5)?,
+                    blocked: r.get::<_, i64>(6)? != 0,
+                    deferred: r.get::<_, i64>(7)? != 0,
                     tags: Vec::new(),
                 })
             })?;
@@ -269,7 +270,7 @@ pub(super) fn list_sql(status_count: usize, ready: bool, tag_count: usize) -> St
     }
     format!(
         "{cte}
-         SELECT t.id, t.title, t.status, t.priority, t.version,
+         SELECT t.id, t.title, t.status, t.priority, t.assignee, t.version,
                 (EXISTS (SELECT 1 FROM open_blocker ob WHERE ob.tid = t.id)
                  OR EXISTS (SELECT 1 FROM manual_block mb WHERE mb.tid = t.id)) AS blocked,
                 (e.eff_defer IS NOT NULL) AS deferred

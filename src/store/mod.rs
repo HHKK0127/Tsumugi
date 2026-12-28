@@ -475,6 +475,7 @@ pub struct ListRow {
     pub title: String,
     pub status: String,
     pub priority: String,
+    pub assignee: Option<String>,
     pub tags: Vec<String>,
     pub blocked: bool,
     pub deferred: bool,

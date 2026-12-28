@@ -199,7 +199,7 @@ tsumugi compact_apply 18 --summary "要約" --plan-token <PLAN_TOKEN>
 tsumugi uncompact 18
 ```
 
-- `list` は JSON を既定にし、`etag` を含みます。同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
+- `list` は JSON を既定にし、`assignee` を各行に含めます。`etag` も含み、同じ状態なら `--etag <prev>` が `{"unchanged":true}` を返すので、ポーリング側は再描画を省けます。`etag` は**プロジェクト＋フィルタ＋全行の正規化 JSON**から計算する決定的な値で、時刻・乱数・プロセス依存は入りません。
 - 更新は `show` で読んだ `version` を `update_task` / `start_task` / `complete_task` の `expected_version` に渡します。`VERSION_CONFLICT` が返ったら終了コード 2 です。`show` で読み直して再取得してください。
 - `start_task` / `complete_task` は成功時に `{"id","status","version"}` を1個の JSON で返し、拒否時は終了コード 2 と `{"error":{"code","message","details"}}` を返します（`VERSION_CONFLICT` / `NOT_READY` / `NOT_FOUND` など）。`NOT_READY` の `details.why` が理由（例 `BLOCKED_BY`）です。**拒否を握りつぶさず、自動で `--force` しない**でください。
 - `--dry-run` は `plan_token`（plan 内容＋プロジェクト＋対象 version のハッシュ）を返します。`task_ids` などのタスクIDは `1` / `#1` / `t#1` / `001` の表記を正規化してからハッシュするため、同じ対象なら同じトークンになります。`--plan-token <t>` を付けた実行は plan を計算し直し、一致しなければ `PLAN_TOKEN_MISMATCH`（exit 2、**書き込みゼロ**）で止まります。トークンは**最適化ではなく、dry-run で見た状態との一致保証**です（安全境界ではありません）。省略すれば従来どおり再計画・再検証して書き込みます。MCP の `dry_run` を持つ全21ツールも `dry_run: true` の `structuredContent.plan_token` を返し、書き込み時の `plan_token` 引数で同じ照合をします（不一致は `PLAN_TOKEN_MISMATCH`、書き込みゼロ、省略時は従来どおり）。

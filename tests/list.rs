@@ -461,3 +461,44 @@ fn plain_flags_mark_blocked_and_deferred() {
     assert_eq!(flags("deferred"), "D", "{out}");
     assert_eq!(flags("both"), "BD", "{out}");
 }
+
+#[test]
+fn assignee_is_in_the_json_snapshot_and_etag() {
+    let (_dir, root, db) = setup();
+    {
+        let store = Store::new(db::connect(&db).unwrap());
+        let pid = store.ensure_project(&root, None).unwrap();
+        store
+            .add_task(
+                pid,
+                "assigned task",
+                None,
+                None,
+                None,
+                None,
+                Some("lane:re"),
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let (v1, code) = run(&root, &db, &[]);
+    assert_eq!(code, 0, "{v1}");
+    assert_eq!(v1["tasks"][0]["assignee"], "lane:re", "{v1}");
+    let etag1 = v1["etag"].as_str().unwrap().to_string();
+
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE tasks SET assignee = 'lane:ai' WHERE id = '1'", [])
+        .unwrap();
+    let (v2, code) = run(&root, &db, &[]);
+    assert_eq!(code, 0, "{v2}");
+    assert_eq!(v2["tasks"][0]["assignee"], "lane:ai", "{v2}");
+    assert_ne!(
+        etag1,
+        v2["etag"].as_str().unwrap(),
+        "assignee must move the etag"
+    );
+}

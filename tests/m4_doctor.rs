@@ -509,3 +509,47 @@ fn id_sort_mismatch_is_reported() {
 /// Unused import guard: `Path` is used by helpers above.
 #[allow(dead_code)]
 fn _uses(_: &Path) {}
+
+// 0.3.0 review follow-up: expected stale-token retries do not count as ERROR_BURST.
+#[test]
+fn plan_token_mismatch_does_not_trigger_error_burst() {
+    let f = healthy();
+    let logger = logger(&f);
+    for _ in 0..4 {
+        logger.record(RecordInput {
+            tool: "complete_task",
+            code: ErrorCode::PlanTokenMismatch,
+            message: "state or arguments changed",
+            task_id: Some("1"),
+            args: None,
+            args_truncated: false,
+            project_root: None,
+            backtrace: None,
+            schema_version: 7,
+        });
+    }
+    let diagnostics = diagnose(&f, false);
+    assert!(
+        !codes(&diagnostics).contains(&"ERROR_BURST"),
+        "stale plan-token retries must not warn: {diagnostics:?}"
+    );
+
+    for _ in 0..3 {
+        logger.record(RecordInput {
+            tool: "list_tasks",
+            code: ErrorCode::Validation,
+            message: "bad args",
+            task_id: None,
+            args: None,
+            args_truncated: false,
+            project_root: None,
+            backtrace: None,
+            schema_version: 7,
+        });
+    }
+    let diagnostics = diagnose(&f, false);
+    assert!(
+        codes(&diagnostics).contains(&"ERROR_BURST"),
+        "real bursts must still warn: {diagnostics:?}"
+    );
+}

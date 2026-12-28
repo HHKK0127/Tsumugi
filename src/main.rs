@@ -1257,6 +1257,7 @@ fn run_command(
                             title: task.title.clone(),
                             status: task.status.clone(),
                             priority: task.priority.clone(),
+                            assignee: task.assignee.clone(),
                             tags: task.tags.clone(),
                             blocked: store
                                 .is_blocked(project_id, &task.id, &now)
@@ -1383,6 +1384,7 @@ fn run_command(
                         "title": title,
                         "status": r.status,
                         "priority": r.priority,
+                        "assignee": r.assignee,
                         "tags": r.tags,
                         "blocked": r.blocked,
                         "version": r.version,

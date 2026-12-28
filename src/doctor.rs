@@ -613,9 +613,13 @@ fn check_errors(logger: &Logger, ledger_path: &Path, out: &mut Vec<Diagnostic>) 
         ));
     }
 
-    // Same code three or more times in a day.
+    // Same code three or more times in a day. Stale plan-token retries are
+    // expected optimistic-lock behaviour, so they do not count as a burst.
     let mut by_code: HashMap<&str, usize> = HashMap::new();
     for record in &recent {
+        if record.code == "PLAN_TOKEN_MISMATCH" {
+            continue;
+        }
         *by_code.entry(record.code.as_str()).or_default() += 1;
     }
     for (code, count) in by_code {
